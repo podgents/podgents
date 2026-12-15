@@ -189,3 +189,112 @@ func TestWebKeyToKeysym(t *testing.T) {
 		t.Fatalf("Unicode CJK keysym = %#x", got)
 	}
 }
+
+func TestStaticScreenSkipsDuplicateEncodesAndBacksOff(t *testing.T) {
+	disp := newFakeDisplay(640, 400)
+	srv := NewServer(disp, "tok")
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/?pacing=ack&maxFps=15"
+	hdr := http.Header{"Authorization": []string{"Bearer tok"}}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read initial frame: %v", err)
+	}
+	var msg frameMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]any{"type": "ack", "seq": msg.Seq}); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
+
+	// Let static backoff settle; at 15 FPS without backoff this window would trigger ~15 captures.
+	time.Sleep(850 * time.Millisecond)
+	staticCaptures := disp.captures.Load()
+	if staticCaptures > 8 {
+		t.Fatalf("expected static-screen capture backoff <= 8 captures in 850ms, got %d", staticCaptures)
+	}
+
+	// Input wakes the capture loop immediately so screen updates arrive promptly.
+	disp.setColor(color.RGBA{R: 12, G: 90, B: 220, A: 255})
+	start := time.Now()
+	if err := conn.WriteJSON(map[string]any{
+		"type": "input_mouse", "eventType": "mouseMoved", "x": 40, "y": 40,
+	}); err != nil {
+		t.Fatalf("input: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, _, err := conn.ReadMessage(); err != nil {
+		t.Fatalf("expected immediate wake after input, got err: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("input wake took %v, expected < 400ms", elapsed)
+	}
+}
+
+func BenchmarkStaticFrameBroadcast(b *testing.B) {
+	img := image.NewRGBA(image.Rect(0, 0, 1280, 800))
+	for i := 0; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 32
+		img.Pix[i+1] = 64
+		img.Pix[i+2] = 96
+		img.Pix[i+3] = 255
+	}
+	disp := &staticBenchDisplay{img: img}
+	srv := NewServer(disp, "")
+	client := &viewerClient{
+		maxFPS:   4,
+		maxWidth: 800,
+		quality:  72,
+	}
+	state := &captureState{encodedCache: make(map[encodeKey]string, 2)}
+	now := time.Now()
+	// Prime initial raw hash on client as if initial frame was already sent.
+	rawHash := srv.captureAndPrimeForBench(state, client, img, now)
+	_ = rawHash
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		srv.captureAndBroadcast(state, []*viewerClient{client}, now.Add(time.Second))
+	}
+}
+
+type staticBenchDisplay struct {
+	img *image.RGBA
+}
+
+func (d *staticBenchDisplay) Capture() (*image.RGBA, int, int, error) {
+	return d.img, d.img.Bounds().Dx(), d.img.Bounds().Dy(), nil
+}
+func (d *staticBenchDisplay) MouseEvent(InputMouse) error       { return nil }
+func (d *staticBenchDisplay) KeyboardEvent(InputKeyboard) error { return nil }
+func (d *staticBenchDisplay) Close() error                      { return nil }
+
+func (s *Server) captureAndPrimeForBench(state *captureState, c *viewerClient, img *image.RGBA, now time.Time) uint64 {
+	b := img.Bounds()
+	state.hasRawHash = true
+	state.lastRawW = b.Dx()
+	state.lastRawH = b.Dy()
+	// Run once with forceNext=false after seeding hash via captureAndBroadcast with no conn.
+	c.lastSentAt = now
+	c.hasRawHash = true
+	c.lastRawW = b.Dx()
+	c.lastRawH = b.Dy()
+	// Compute matching hash by hashing img.Pix directly through Server's seed.
+	var h uint64
+	s.captureAndBroadcast(state, nil, now)
+	h = state.lastRawHash
+	c.lastRawHash = h
+	return h
+}

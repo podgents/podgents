@@ -117,8 +117,8 @@ func hashTopicState(topic topicPromptRow, participants []promptParticipant, repo
 	}
 	b.WriteString("repos=" + strings.TrimSpace(reposBlock) + "\n")
 	for _, p := range participants {
-		fmt.Fprintf(&b, "member=%s|%s|%s|%s|%s\n",
-			p.Kind, p.ID, p.Role, p.Name, roleLine(p.Description))
+		fmt.Fprintf(&b, "member=%s|%s|%t|%s|%s|%s\n",
+			p.Kind, p.ID, p.IsBot, p.Role, p.Name, roleLine(p.Description))
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return "sha256:" + hex.EncodeToString(sum[:])

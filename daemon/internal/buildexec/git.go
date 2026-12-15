@@ -11,7 +11,11 @@ import (
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 )
 
-const maxConflictFileBytes = 256 * 1024
+const (
+	maxConflictFileBytes     = 256 * 1024
+	binaryConflictKeepOurs   = "__podgents_binary__:ours"
+	binaryConflictKeepTheirs = "__podgents_binary__:theirs"
+)
 
 type checkoutResult struct {
 	WorkDir       string
@@ -257,11 +261,23 @@ func (b *builder) checkoutIntegration(ctx context.Context, workDir string, env [
 				if !within(workDir, absPath) {
 					return nil, &Failure{Stage: "merging", Code: "path_invalid", Message: "冲突文件路径越界: " + relPath}
 				}
-				if err := b.fs.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
-					return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法写入冲突解决结果"}
-				}
-				if err := b.fs.WriteFile(absPath, []byte(resolutions[relPath]), 0o644); err != nil {
-					return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法写入冲突解决结果: " + relPath}
+				resolvedValue := resolutions[relPath]
+				switch resolvedValue {
+				case binaryConflictKeepOurs:
+					if _, coErr := runGitRaw("checkout", "--ours", "--", relPath); coErr != nil {
+						return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法采用主干二进制文件: " + relPath}
+					}
+				case binaryConflictKeepTheirs:
+					if _, coErr := runGitRaw("checkout", "--theirs", "--", relPath); coErr != nil {
+						return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法采用分支二进制文件: " + relPath}
+					}
+				default:
+					if err := b.fs.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+						return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法写入冲突解决结果"}
+					}
+					if err := b.fs.WriteFile(absPath, []byte(resolvedValue), 0o644); err != nil {
+						return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法写入冲突解决结果: " + relPath}
+					}
 				}
 				if _, addErr := runGitRaw("add", "--", relPath); addErr != nil {
 					return nil, &Failure{Stage: "merging", Code: "conflict_apply_failed", Message: "无法暂存冲突解决文件: " + relPath}
@@ -433,7 +449,7 @@ func resolveBuildPaths(workDir, contextDir, dockerfile string) (string, string, 
 	}
 	dockerfilePath := dockerfile
 	if !filepath.IsAbs(dockerfilePath) {
-		dockerfilePath = filepath.Join(contextPath, dockerfile)
+		dockerfilePath = filepath.Join(base, dockerfile)
 	}
 	dockerfilePath, err = filepath.Abs(dockerfilePath)
 	if err != nil || !within(base, dockerfilePath) {

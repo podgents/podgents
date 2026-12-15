@@ -9,10 +9,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/routing"
+	"github.com/podgents/podgents/server/internal/topic"
 )
 
 // Context assembly has two parts:
@@ -33,6 +35,7 @@ type promptSource struct {
 	AuthorKind string
 	AuthorID   string
 	Body       string
+	BlocksRaw  []byte
 	CreatedAt  time.Time
 	Truncated  bool
 }
@@ -49,6 +52,9 @@ type attachmentRef struct {
 
 // promptContext is the result of one assembly.
 type promptContext struct {
+	TopicTitle          string
+	TopicKind           string
+	BotEnabled          bool
 	Prefix              string
 	PrefixHash          string
 	TopicStateHash      string
@@ -87,8 +93,16 @@ func estimateTokens(text string) int {
 // actually needs; keeping names and versions still lets the run record's effective skill
 // versions be cross-checked.
 func buildPrefix(execution *agent.Execution, budget int) string {
+	return buildPrefixFor(execution, budget, false)
+}
+
+func buildPrefixFor(execution *agent.Execution, budget int, isBot bool) string {
 	var builder strings.Builder
-	builder.WriteString("你是 PodGents 空间内的 Agent「")
+	if isBot {
+		builder.WriteString("你是 PodGents 空间内的 Bot「")
+	} else {
+		builder.WriteString("你是 PodGents 空间内的 Agent「")
+	}
 	builder.WriteString(execution.Name)
 	builder.WriteString("」。\n\n## 角色\n")
 	builder.WriteString(strings.TrimSpace(execution.RolePrompt))
@@ -125,21 +139,35 @@ func buildPrefix(execution *agent.Execution, budget int) string {
 	// Permission point summary: tells the agent which operations this run's user granted. It is a
 	// snapshot taken at run start and is informational only; every tool request is still checked
 	// against the latest grants, so a revoked point does not keep passing because it is listed.
+	grantPage := "Agent 页「我的授权」"
+	if isBot {
+		grantPage = "Bot 配置「我的授权」"
+	}
 	if summary := formatPermissionSummary(execution.PermissionPoints); summary != "" {
 		builder.WriteString(fmt.Sprintf("- 已授予权限点：%s（实际以每次请求的实时判定为准；未列出的可提权点需单次批准）。\n", summary))
 	} else {
 		builder.WriteString("- 尚未授予任何权限点：不要假定可执行平台操作；需要时直接调用，" +
-			"可提权的点按返回的 `operation_id` 申请批准，不可提权的点请使用者在 Agent 页「我的授权」补勾。\n")
+			"可提权的点按返回的 `operation_id` 申请批准，不可提权的点请使用者在 " + grantPage + "补勾。\n")
 	}
 	builder.WriteString("- 平台操作统一走 `podgents` CLI（凭据已在 `PODGENTS_SERVER`、`PODGENTS_TOKEN`、`PODGENTS_WORKSPACE`，" +
 		"免登录免 `--workspace`，`podgents help --output json` 查命令）；禁止用 curl/kubectl/Docker 绕过平台。\n")
 	builder.WriteString("- 授权按每次请求实时判定，旧会话里的工具说明不构成授权；被拒时读 `reason`：" +
 		"可提权的点返回 `elevation_required` + `operation_id`（批准后带 `--operation-id <id>` 重试同一操作），" +
-		"`role_required`/`app_not_authorized` 不走提权，不可提权的点返回 `forbidden`（请使用者在 Agent 页「我的授权」补勾），" +
+		"`role_required`/`app_not_authorized` 不走提权，不可提权的点返回 `forbidden`（请使用者在 " + grantPage + "补勾），" +
 		"`agent_human_only` 等平台限制如实回报勿绕过。\n")
 	builder.WriteString("- `git clone` 自动复用空间仓库缓存（默认分离 HEAD，需分支请自建）；只依据上下文与真实工具输出作答，附件缺失如实说明。\n")
 	builder.WriteString("- 交付文件：`podgents file upload --file <路径>` 后用 `![说明](attachment:<file_id>)` 或 `[文件名](attachment:<file_id>)` 引用；" +
 		"话题发文件用 `podgents topic message post --attach <路径>`。\n")
+	builder.WriteString("- 富消息形态：发言可附 `--blocks-file ./blocks.json`、`--form-file ./form.json` 或 `--card <kind>:<id>[:compact|standard]`（正文可用 `:::block <id>` 原地嵌入），" +
+		"支持控制台卡片（`entity_card`/`card_grid`/`monitoring`/`stats`）、交互式提问表单（`form`，支持单选/选项卡/多选/下拉/文本/数字/滑块/开关/日期/空间实体选择）、" +
+		"风险确认（`confirm`）、快捷按钮（`actions`）、KPI 指标（`metrics`）、图表（`chart`）、提示（`callout`）、键值（`key_value`）、清单（`checklist`）、时间线（`timeline`）、代码变更（`diff`）、折叠块（`collapsible`）、多标签（`tabs`），以及 Markdown 内原生 ```mermaid 图表。\n")
+	if isBot {
+		builder.WriteString("\n## 长期记忆\n")
+		builder.WriteString("把记忆当成写给「下周失忆后的自己」看的便签，而不是工作流水账。\n")
+		builder.WriteString("- 何时顺手记：出现让你「噢，原来如此 / 下次不能再这样 / 原来对方习惯这样」的瞬间——尤其是对方纠正了你、明确了偏好或红线、交代了持久背景，或你刚踩坑验证出一条可复用套路——不等对方说「记住」，顺手落一条。\n")
+		builder.WriteString("- 失忆测试（防流水账）：下周开新会话忘了它，会多问一遍或再踩同一个坑吗？会才记；单次任务进度、临时报错、客套寒暄，或看一眼代码/待办/归档就能查到的现状，一律不记。\n")
+		builder.WriteString("- 放哪与怎么改：每次对话都用得上的长期偏好与核心约定，精炼写进 `MEMORY.md`（像桌面便利贴）；具体事实、分工、排障经验用 `bot memory remember` 存成独立条目（像档案柜，按需联想）。旧说法变了就用 `--supersedes` 或直接更新，不要新旧堆叠。\n")
+	}
 	return builder.String()
 }
 
@@ -312,6 +340,7 @@ type promptParticipant struct {
 	// Description is the member's one-line duty summary from the agent config; including it in
 	// the roster tells other members who is suited for what.
 	Description string
+	IsBot       bool
 }
 
 // promptRepository is one workspace repository registered from a daemon cache report. Only the
@@ -359,10 +388,13 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, workspaceID, topicID s
 func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topicID string) ([]promptParticipant, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.participant_kind, p.participant_id::text, p.role, coalesce(u.display_name, a.name, ''),
-		       coalesce(a.description, '')
+		       coalesce(a.description, ''), coalesce(ab.enabled, false)
 		FROM topic_participants p
 		LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
 		LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+		LEFT JOIN agent_bots ab
+		  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+		 AND ab.agent_id = p.participant_id AND ab.enabled = true
 		WHERE p.workspace_id = $1 AND p.topic_id = $2 AND p.removed_at IS NULL
 		ORDER BY (p.role = 'owner') DESC, p.added_at`, workspaceID, topicID)
 	if err != nil {
@@ -372,7 +404,7 @@ func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topic
 	out := make([]promptParticipant, 0, 8)
 	for rows.Next() {
 		var item promptParticipant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description, &item.IsBot); err != nil {
 			return nil, unavailable()
 		}
 		out = append(out, item)
@@ -448,7 +480,7 @@ func hasPermissionPoint(points []string, point v1.PermissionPoint) bool {
 
 func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID string, maxSequence int64) ([]promptSource, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, sequence, author_kind, author_id, body, created_at
+		SELECT id, sequence, author_kind, author_id, body, blocks, created_at
 		FROM topic_messages
 		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3 AND withdrawn_at IS NULL
 		ORDER BY sequence DESC
@@ -461,7 +493,7 @@ func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID s
 	for rows.Next() {
 		var item promptSource
 		if err := rows.Scan(&item.MessageID, &item.Sequence, &item.AuthorKind, &item.AuthorID,
-			&item.Body, &item.CreatedAt); err != nil {
+			&item.Body, &item.BlocksRaw, &item.CreatedAt); err != nil {
 			return nil, unavailable()
 		}
 		item.CreatedAt = item.CreatedAt.UTC()
@@ -542,19 +574,9 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 			budget = 4000
 		}
 	}
-	prefix := buildPrefix(execution, budget)
-	sum := sha256.Sum256([]byte(prefix))
-	prefixHash := "sha256:" + hex.EncodeToString(sum[:])
-
 	topicRow, err := s.loadTopicPromptRow(ctx, workspaceID, topicID)
 	if err != nil {
 		return promptContext{}, err
-	}
-	// Dynamic budget is the total budget minus the estimated prefix, with at least 400 tokens
-	// left for messages and inputs.
-	dynamicBudget := budget - estimateTokens(prefix)
-	if dynamicBudget < 400 {
-		dynamicBudget = 400
 	}
 
 	history, err := s.loadPromptMessages(ctx, workspaceID, topicID, run.InputWatermark)
@@ -564,6 +586,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 
 	inputMessageIDs := make([]string, 0, len(inputs))
 	inputBodies := make([]string, 0, len(inputs))
+	rawInputTexts := make([]string, 0, len(inputs))
 	inputWatermarks := map[string]bool{}
 	for _, input := range inputs {
 		if input.MessageID != "" {
@@ -573,7 +596,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	}
 	if len(inputMessageIDs) > 0 {
 		rows, err := s.pool.Query(ctx, `
-			SELECT id, body_format, body FROM topic_messages
+			SELECT id, body_format, body, blocks FROM topic_messages
 			WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
 			workspaceID, topicID, inputMessageIDs)
 		if err != nil {
@@ -581,11 +604,15 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 		}
 		for rows.Next() {
 			var id, format, body string
-			if err := rows.Scan(&id, &format, &body); err != nil {
+			var blocksRaw []byte
+			if err := rows.Scan(&id, &format, &body, &blocksRaw); err != nil {
 				rows.Close()
 				return promptContext{}, unavailable()
 			}
-			inputBodies = append(inputBodies, fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, body))
+			inputBodies = append(inputBodies, formatPendingInput(id, format, body, blocksRaw))
+			if raw := strings.TrimSpace(pendingInputContent(body, blocksRaw)); raw != "" {
+				rawInputTexts = append(rawInputTexts, raw)
+			}
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -613,19 +640,20 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies), canPost)
 	// Bot memory, associative recall, open todos, and wakeup provenance are injected strictly into
 	// Dynamic so the stable Prefix and PrefixHash remain cacheable across memory/todo edits.
-	recallCueParts := make([]string, 0, 3)
-	if len(inputBodies) > 0 {
-		recallCueParts = append(recallCueParts, strings.Join(inputBodies, "\n"))
-	} else if len(history) > 0 {
-		recallCueParts = append(recallCueParts, history[0].Body)
-	}
-	if strings.TrimSpace(topicRow.Title) != "" {
-		recallCueParts = append(recallCueParts, topicRow.Title)
-	}
-	recallCue := strings.Join(recallCueParts, "\n")
+	recallCue := buildMemoryRecallCue(topicRow.Kind, topicRow.Title, rawInputTexts, history, inputWatermarks)
 	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
 	if botErr != nil {
 		return promptContext{}, botErr
+	}
+	botEnabled := botCtx != nil && botCtx.Enabled
+	prefix := buildPrefixFor(execution, budget, botEnabled)
+	sum := sha256.Sum256([]byte(prefix))
+	prefixHash := "sha256:" + hex.EncodeToString(sum[:])
+	// Dynamic budget is the total budget minus the estimated prefix, with at least 400 tokens
+	// left for messages and inputs.
+	dynamicBudget := budget - estimateTokens(prefix)
+	if dynamicBudget < 400 {
+		dynamicBudget = 400
 	}
 	var latestArchiveEndSeq int64
 	if topicRow.Kind == "bot_home" {
@@ -841,6 +869,9 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlQueryer, work
 	}
 
 	return promptContext{
+		TopicTitle:           topicRow.Title,
+		TopicKind:            topicRow.Kind,
+		BotEnabled:           botEnabled,
 		Prefix:               prefix,
 		PrefixHash:           prefixHash,
 		TopicStateHash:       topicStateHash,
@@ -1122,7 +1153,11 @@ func participantRoster(participants []promptParticipant, selfName, selfAgentID s
 		}
 		kind := "人"
 		if item.Kind == "agent" {
-			kind = "智能体"
+			if item.IsBot {
+				kind = "Bot"
+			} else {
+				kind = "智能体"
+			}
 		}
 		role := ""
 		if duty := roleLine(item.Description); duty != "" {
@@ -1211,7 +1246,7 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		"完整方案、代码、清单写成文档附件，正文只留结论和要点。每回合只发一条消息。\n")
 	builder.WriteString("- 没有要说的，只输出 " + v1.NoReplyToken + "，不要输出别的内容，也不要宣布你保持沉默。\n")
 	builder.WriteString("- 只能提及上面列出的成员：在回复里写 @名字 就是请对方接着回应，只在需要它参与时才这样做。\n")
-	builder.WriteString("- 不要发起结构化提问或交互式表单；需要问什么，直接写在回复里。\n")
+	builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
 	builder.WriteString("- 使用话题正在使用的语言。\n")
 	return builder.String()
 }
@@ -1219,8 +1254,89 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 // messageLine is one message line in the context: sequence, time, author, body. Display names
 // let the agent tell itself apart from others and avoid repeating what it already said.
 func messageLine(message promptSource, names map[string]string) string {
-	return fmt.Sprintf("#%d %s %s：%s", message.Sequence,
+	line := fmt.Sprintf("#%d %s %s：%s", message.Sequence,
 		message.CreatedAt.Format(time.RFC3339), authorLabel(message, names), message.Body)
+	if summary := topic.SummarizeBlocksForPrompt(message.BlocksRaw); summary != "" {
+		line += "\n" + summary
+	}
+	return line
+}
+
+func pendingInputContent(body string, blocksRaw []byte) string {
+	content := body
+	if summary := topic.SummarizeBlocksForPrompt(blocksRaw); summary != "" {
+		if strings.TrimSpace(content) == "" {
+			content = summary
+		} else {
+			content = content + "\n" + summary
+		}
+	}
+	return content
+}
+
+// formatPendingInput formats a newly arrived message for the pending-inputs section, appending any
+// structured rich block summary so card-only or form-only messages remain visible to the agent.
+func formatPendingInput(id, format, body string, blocksRaw []byte) string {
+	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, pendingInputContent(body, blocksRaw))
+}
+
+const (
+	shortRecallCueRuneThreshold = 60
+	maxRecallCueHistoryContext  = 2
+	maxRecallCueHistoryRunes    = 240
+)
+
+// buildMemoryRecallCue constructs a clean associative recall cue from pending inputs, recent
+// user context (when the active message is short), and topic title (omitted for bot_home when
+// message text exists so the bot's own name does not dilute lexical matching).
+func buildMemoryRecallCue(topicKind, topicTitle string, inputTexts []string, history []promptSource, inputWatermarks map[string]bool) string {
+	parts := make([]string, 0, 4)
+	primary := ""
+	usedHistoryIdx := -1
+	if len(inputTexts) > 0 {
+		primary = strings.TrimSpace(strings.Join(inputTexts, "\n"))
+	} else {
+		for idx, msg := range history {
+			text := strings.TrimSpace(pendingInputContent(msg.Body, msg.BlocksRaw))
+			if text == "" || text == v1.NoReplyToken {
+				continue
+			}
+			primary = text
+			usedHistoryIdx = idx
+			break
+		}
+	}
+	if primary != "" {
+		parts = append(parts, primary)
+	}
+
+	// Short follow-up messages often rely on the preceding 1-2 user turns for topical keywords.
+	if primary != "" && utf8.RuneCountInString(primary) < shortRecallCueRuneThreshold {
+		added := 0
+		for idx, msg := range history {
+			if idx == usedHistoryIdx || inputWatermarks[msg.MessageID] {
+				continue
+			}
+			if msg.AuthorKind != "user" {
+				continue
+			}
+			text := strings.TrimSpace(pendingInputContent(msg.Body, msg.BlocksRaw))
+			if text == "" || text == v1.NoReplyToken {
+				continue
+			}
+			parts = append(parts, truncateRunes(text, maxRecallCueHistoryRunes))
+			added++
+			if added >= maxRecallCueHistoryContext {
+				break
+			}
+		}
+	}
+
+	title := strings.TrimSpace(topicTitle)
+	if title != "" && (topicKind != "bot_home" || len(parts) == 0) {
+		parts = append(parts, title)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // participantNames indexes member names by kind:id for author labels in message lines.

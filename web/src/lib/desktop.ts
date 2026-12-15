@@ -19,21 +19,76 @@ export interface PodGentsDesktopBridge {
 export type DesktopLiveStageMode = "hidden" | "collapsed" | "mini" | "expanded";
 export type DesktopLiveStagePresentation = "embedded" | "floating";
 export type DesktopLiveStageSessionKind = "browser" | "desktop" | "virtual";
+export type StageDisplayMode = "embedded" | "window";
 
 export interface DesktopLiveStageSessionSummary {
   id: string;
   kind: DesktopLiveStageSessionKind;
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt?: number;
 }
 
-export interface DesktopLiveStageEmbeddedBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
+export type DesktopStageSessionSummary = DesktopLiveStageSessionSummary;
+
+export type DesktopForegroundState =
+  | {
+      kind: "pending";
+      id: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      requestedAt: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "active";
+      leaseId: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      previousWindowTitle?: string;
+      approvedAt: number;
+      actionAt?: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "notice";
+      outcome: "restored" | "reclaimed" | "denied" | "expired";
+      appName: string;
+      previousApp?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      at: number;
+    };
 
 export interface DesktopLiveStageStatus {
   enabled: boolean;
@@ -43,8 +98,13 @@ export interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: DesktopLiveStageSessionKind;
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending?: boolean;
   foregroundActive?: boolean;
+  foreground?: DesktopForegroundState | null;
   sessions?: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
@@ -56,13 +116,16 @@ export interface DesktopLiveStageBridge {
   status: () => Promise<DesktopLiveStageStatus>;
   setEnabled: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setPresentation?: (presentation: DesktopLiveStagePresentation) => Promise<DesktopLiveStageStatus>;
-  setEmbeddedBounds?: (bounds: DesktopLiveStageEmbeddedBounds | null) => Promise<boolean>;
   selectSession?: (sessionId: string) => Promise<DesktopLiveStageStatus>;
   setDesktopCursorOverlay: (enabled: boolean) => Promise<DesktopLiveStageStatus>;
   setForegroundApprovalRequired?: (required: boolean) => Promise<DesktopLiveStageStatus>;
+  approveForeground?: (id?: string) => Promise<boolean>;
+  denyForeground?: (id?: string) => Promise<boolean>;
+  reclaimForeground?: () => Promise<boolean>;
   open: (mode?: "mini" | "expanded", sessionId?: string) => Promise<DesktopLiveStageStatus>;
   hide: () => Promise<DesktopLiveStageStatus>;
   onStatus?: (listener: (status: DesktopLiveStageStatus) => void) => () => void;
+  onOpenTopic?: (listener: (topicId: string) => void) => () => void;
 }
 
 export type VirtualDesktopState =
@@ -88,6 +151,8 @@ export interface VirtualDesktopStatus {
   idle_sleep_minutes?: number;
   mount_workspace?: boolean;
   image?: string;
+  running_image?: string;
+  image_digest?: string;
   progress?: number;
   progress_phase?: string;
   can_setup?: boolean;
@@ -104,6 +169,10 @@ export interface VirtualDesktopConfigPatch {
   image?: string;
 }
 
+export interface VirtualDesktopActionOptions {
+  pull?: boolean;
+}
+
 /** Optional isolated Linux virtual desktop lifecycle and settings exposed by the desktop shell. */
 export interface DesktopVirtualDesktopBridge {
   status: () => Promise<VirtualDesktopStatus>;
@@ -112,9 +181,11 @@ export interface DesktopVirtualDesktopBridge {
   setup?: () => Promise<VirtualDesktopStatus>;
   /** Opens the official Docker Desktop download page in the system browser. */
   openDockerDownload?: () => Promise<boolean>;
-  start: () => Promise<VirtualDesktopStatus>;
+  /** Pulls or refreshes the configured virtual desktop image without starting an idle desktop. */
+  prepare?: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
+  start: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
   stop: () => Promise<VirtualDesktopStatus>;
-  restart: () => Promise<VirtualDesktopStatus>;
+  restart: (options?: VirtualDesktopActionOptions) => Promise<VirtualDesktopStatus>;
   reset: () => Promise<VirtualDesktopStatus>;
   cancelPrepare: () => Promise<boolean>;
   openInStage: (mode?: "mini" | "expanded") => Promise<DesktopLiveStageStatus>;

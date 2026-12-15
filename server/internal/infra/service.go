@@ -70,6 +70,20 @@ type Options struct {
 	// default client are used.
 	Resolver   HostResolver
 	HTTPClient HTTPDoer
+	// ACMEIssuer, ACMEHTTPClient, DNSProviderFactory, and TXTLookup are optional
+	// hooks used to customize or test ACME DNS-01 issuance and renewal.
+	ACMEIssuer             ACMEIssuer
+	ACMEHTTPClient         *http.Client
+	DNSProviderFactory     DNSProviderFactory
+	TXTLookup              TXTLookupFunc
+	DNSPropagationTimeout  time.Duration
+	DNSPropagationInterval time.Duration
+	// CertRenewalLeaseTTL is the distributed lock duration for one issuance/renewal attempt.
+	CertRenewalLeaseTTL time.Duration
+	// CertManualRenewCooldown prevents accidental rapid repeated renewals of already-valid certificates.
+	CertManualRenewCooldown time.Duration
+	// AllowInsecureACMEForTest permits local/http ACME directory URLs in automated tests only.
+	AllowInsecureACMEForTest bool
 }
 
 // AppValidator is injected by the app module: it confirms app_id belongs to this
@@ -108,10 +122,21 @@ type Service struct {
 	apps             AppValidator
 	alertProvisioner func(ctx context.Context, workspaceID, scopeKind, scopeID, targetName, creatorID string) error
 
+	// probeHTTPClient is an SSRF-hardened client used for ingress connectivity probes when no custom HTTPClient is injected.
+	probeHTTPClient HTTPDoer
+
 	// probeMu guards probeStreaks, the consecutive background probe outcomes used to debounce
 	// visible cluster state.
 	probeMu      sync.Mutex
 	probeStreaks map[string]probeStreak
+
+	// certJobs tracks in-flight asynchronous ACME issuance/renewal jobs.
+	certJobs sync.WaitGroup
+}
+
+// WaitCertificateJobs waits for all asynchronously started ACME issuance and renewal jobs to finish.
+func (s *Service) WaitCertificateJobs() {
+	s.certJobs.Wait()
 }
 
 // SetAppValidator is called by the control plane after the app module is created.
@@ -157,7 +182,7 @@ func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 		opts.StepLeaseTTL = 2 * time.Minute
 	}
 	if opts.ObservationTTL <= 0 {
-		opts.ObservationTTL = 2 * time.Minute
+		opts.ObservationTTL = 5 * time.Minute
 	}
 	if opts.CertExpiryWarning <= 0 {
 		opts.CertExpiryWarning = 30 * 24 * time.Hour
@@ -168,18 +193,30 @@ func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 	if opts.GatewayTimeout <= 0 {
 		opts.GatewayTimeout = 20 * time.Second
 	}
+	if opts.CertRenewalLeaseTTL <= 0 {
+		opts.CertRenewalLeaseTTL = 10 * time.Minute
+	}
+	if opts.CertManualRenewCooldown <= 0 {
+		opts.CertManualRenewCooldown = 60 * time.Second
+	}
 	if opts.Resolver == nil {
 		opts.Resolver = net.DefaultResolver
 	}
+	customHTTP := opts.HTTPClient != nil
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: opts.VerifyTimeout}
 	}
+	probeHTTP := opts.HTTPClient
+	if !customHTTP {
+		probeHTTP = newSafeProbeHTTPClient(opts.VerifyTimeout, opts.Resolver)
+	}
 	service := &Service{
-		pool:  pool,
-		vault: store,
-		opts:  opts,
-		now:   func() time.Time { return time.Now().UTC() },
-		newID: func() string { return uuid.NewString() },
+		pool:            pool,
+		vault:           store,
+		opts:            opts,
+		now:             func() time.Time { return time.Now().UTC() },
+		newID:           func() string { return uuid.NewString() },
+		probeHTTPClient: probeHTTP,
 	}
 	service.probe = &kubeProber{client: opts.HTTPClient, timeout: opts.VerifyTimeout}
 	return service
@@ -187,6 +224,12 @@ func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 
 // SetClock lets tests control time.
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
+
+// SetACMEHooks replaces the ACME issuer and DNS provider factory for integration tests.
+func (s *Service) SetACMEHooks(issuer ACMEIssuer, dnsFactory DNSProviderFactory) {
+	s.opts.ACMEIssuer = issuer
+	s.opts.DNSProviderFactory = dnsFactory
+}
 
 // SetDeployTargets injects the release module's dependency-check capability; when not
 // injected, related checks are reported as unavailable.

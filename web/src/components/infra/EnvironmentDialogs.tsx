@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileKey, KeyRound, Plus, Send } from "lucide-react";
+import { Plus, Send } from "lucide-react";
 
 import { AgentDelegationStage, useAgentDelegation } from "@/components/create/delegation";
 import { AgentFillBack, AgentFillEntry } from "@/components/agents/AgentPicker";
@@ -18,17 +18,13 @@ import { useI18n } from "@/lib/i18n";
 import {
   addEnvironmentCluster,
   createEnvironment,
-  deleteCertificate,
-  importCertificate,
   updateEnvironment,
-  type Certificate,
   type Cluster,
   type Environment,
 } from "@/lib/infra";
 import { useSession } from "@/lib/session";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
-import { useFormat } from "@/lib/useFormat";
-import { InfraError, StatePill } from "./shared";
+import { InfraError } from "./shared";
 
 /** Create / edit an environment: name and description; clusters can be mapped on create. */
 export function EnvironmentFormDialog({
@@ -91,7 +87,9 @@ export function EnvironmentFormDialog({
     }
   };
 
-  const availableClusters = clusters.filter((cluster) => cluster.state !== "detached" && cluster.state !== "destroyed");
+  const availableClusters = clusters.filter(
+    (cluster) => cluster.state === "ready" || cluster.state === "degraded",
+  );
 
   return (
     <Modal
@@ -209,7 +207,8 @@ export function AddEnvironmentClusterDialog({
 
   const available = clusters.filter(
     (cluster) =>
-      !environment.cluster_ids.includes(cluster.id) && cluster.state !== "detached" && cluster.state !== "destroyed",
+      !environment.cluster_ids.includes(cluster.id) &&
+      (cluster.state === "ready" || cluster.state === "degraded"),
   );
 
   useEffect(() => {
@@ -276,157 +275,12 @@ export function AddEnvironmentClusterDialog({
   );
 }
 
-/** Import a certificate: the private key is write-only and never displayed after saving. */
-export function CertificateDialog({
-  open,
-  onClose,
-  onDone,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { t } = useI18n();
-  const session = useSession();
-  const { toast } = useToast();
-  const [name, setName] = useState("");
-  const [certificatePem, setCertificatePem] = useState("");
-  const [privateKeyPem, setPrivateKeyPem] = useState("");
-  const [busy, setBusy] = useState(false);
-  // Minimum spinner display duration.
-  const busyVisible = useMinimumVisible(busy, MIN_ACTION_MS);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setName("");
-    setCertificatePem("");
-    setPrivateKeyPem("");
-    setFailure(null);
-  }, [open]);
-
-  const submit = async () => {
-    if (busy || !name.trim() || !certificatePem.trim() || !privateKeyPem.trim()) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      await importCertificate(session.config, session.config.workspaceId ?? "", {
-        name: name.trim(),
-        certificate_pem: certificatePem.trim(),
-        private_key_pem: privateKeyPem.trim(),
-      });
-      toast({ message: t("infra.env.certImported") });
-      onDone();
-      onClose();
-    } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      parent={t("infra.title")}
-      title={t("infra.env.importCert")}
-      size="wide"
-      lead={<span className="grid h-9 w-9 place-items-center rounded-[10px] bg-sage-100 text-brand-500"><FileKey className="ic" /></span>}
-      footer={
-        <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button
-            variant="primary"
-            onClick={() => void submit()}
-            disabled={busyVisible || !name.trim() || !certificatePem.trim() || !privateKeyPem.trim()}
-          >
-            {busyVisible ? <MosaicSpinner size={14} /> : null}
-            {t("infra.env.importCert")}
-          </Button>
-        </>
-      }
-    >
-      <FormField label={t("infra.env.certName")} htmlFor="cert-name">
-        <Input id="cert-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />
-      </FormField>
-      <FormField label={t("infra.env.certPem")} htmlFor="cert-pem">
-        <RichTextInput id="cert-pem" rows={6} plain spellCheck={false} value={certificatePem} onChange={setCertificatePem} placeholder="-----BEGIN CERTIFICATE-----" />
-      </FormField>
-      <FormField label={t("infra.env.keyPem")} htmlFor="cert-key" hint={t("infra.env.keyPemHint")}>
-        <RichTextInput id="cert-key" rows={5} plain spellCheck={false} value={privateKeyPem} onChange={setPrivateKeyPem} placeholder="-----BEGIN PRIVATE KEY-----" />
-      </FormField>
-      {failure ? <InfraError failure={failure} onRetry={() => void submit()} /> : null}
-    </Modal>
-  );
-}
-
-export function DeleteCertificateDialog({
-  certificate,
-  open,
-  onClose,
-  onDone,
-}: {
-  certificate: Certificate | null;
-  open: boolean;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { t } = useI18n();
-  const format = useFormat();
-  const session = useSession();
-  const { toast } = useToast();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-
-  useEffect(() => {
-    if (open) setFailure(null);
-  }, [open]);
-
-  const submit = async () => {
-    if (!certificate || busy) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      await deleteCertificate(session.config, session.config.workspaceId ?? "", certificate.id);
-      toast({ message: t("infra.env.certDeleted") });
-      onDone();
-      onClose();
-    } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      parent={t("infra.title")}
-      title={t("infra.env.deleteCert")}
-      description={certificate?.name}
-      lead={<span className="grid h-9 w-9 place-items-center rounded-[10px] bg-err-bg text-err"><KeyRound className="ic" /></span>}
-      footer={
-        <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="danger" onClick={() => void submit()} disabled={busy}>{t("infra.env.deleteCert")}</Button>
-        </>
-      }
-    >
-      <div className="rounded-xl border border-line bg-surface-2 px-3.5 py-3 text-mini text-ink-2">{t("infra.env.deleteCertBody")}</div>
-      {certificate ? (
-        <div className="flex flex-wrap items-center gap-2 text-tiny text-ink-3">
-          <StatePill tone={certificate.state === "valid" ? "ok" : certificate.state === "expiring" ? "warn" : "err"}>
-            {t(`infra.env.certState.${certificate.state}`)}
-          </StatePill>
-          <Tag className="font-mono">{certificate.domains.join(", ")}</Tag>
-          <span>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</span>
-          <span>{t("infra.env.certBound", { count: certificate.bound_route_count ?? 0 })}</span>
-        </div>
-      ) : null}
-      {failure ? <InfraError failure={failure} /> : null}
-    </Modal>
-  );
-}
+export {
+  CertificateDialog,
+  CertificateRowCard,
+  DeleteCertificateDialog,
+  DnsCredentialsDialog,
+  WorkspaceCertificatesDialog,
+  hasInFlightCertificate,
+} from "./CertificateDialogs";
 

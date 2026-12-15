@@ -305,3 +305,49 @@ func TestQuotaDetectorAntigravityCachesReport(t *testing.T) {
 }
 
 func boolPtr(value bool) *bool { return &value }
+
+func TestScanLocalToolUsageSkipsOversizedAndCachesUnchanged(t *testing.T) {
+	home := t.TempDir()
+	now := time.Now().UTC()
+	dir := filepath.Join(home, ".claude", "projects", "demo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	smallPath := filepath.Join(dir, "small.jsonl")
+	line := `{"timestamp":"` + now.Format(time.RFC3339) + `","usage":{"input_tokens":120,"output_tokens":30}}` + "\n"
+	if err := os.WriteFile(smallPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hugePath := filepath.Join(dir, "huge.jsonl")
+	if err := os.WriteFile(hugePath, make([]byte, maxLocalLogBytes+1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reads := map[string]int{}
+	detector := NewQuotaDetector()
+	detector.HomeDir = func() (string, error) { return home, nil }
+	detector.ReadFile = func(path string) ([]byte, error) {
+		reads[path]++
+		return os.ReadFile(path)
+	}
+
+	q1, ok := detector.scanLocalToolUsage(string(ClaudeCode), "anthropic", now)
+	if !ok || len(q1.Windows) != 2 {
+		t.Fatalf("first scan = (%+v, %v), want ok", q1, ok)
+	}
+	if reads[hugePath] != 0 {
+		t.Fatalf("oversized log must be skipped before ReadFile, got %d reads", reads[hugePath])
+	}
+	if reads[smallPath] != 1 {
+		t.Fatalf("small log reads = %d, want 1", reads[smallPath])
+	}
+
+	// Second scan with unchanged mtime/size must hit the cache with zero ReadFile calls.
+	q2, ok := detector.scanLocalToolUsage(string(ClaudeCode), "anthropic", now)
+	if !ok || *q2.Windows[0].Used != 150 {
+		t.Fatalf("cached scan = (%+v, %v), want 150 tokens", q2, ok)
+	}
+	if reads[smallPath] != 1 {
+		t.Fatalf("cached small log reads = %d, want 1", reads[smallPath])
+	}
+}

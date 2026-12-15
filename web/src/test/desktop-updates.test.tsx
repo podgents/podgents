@@ -275,7 +275,11 @@ describe("桌面端更新弹窗", () => {
       manual: true,
     });
     expect(await screen.findByText("发现新版本")).toBeInTheDocument();
-    expect(screen.getByText(/install-desktop\.sh.*--version 0\.1\.3-0/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /https:\/\/dl\.podgents\.com\/desktop\/install-desktop\.sh.*--feed https:\/\/dl\.podgents\.com\/desktop.*--version 0\.1\.3-0/,
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制命令" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "下载更新" })).toBeNull();
   });

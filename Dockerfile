@@ -19,7 +19,7 @@ COPY THIRD_PARTY_NOTICES.md ./
 RUN cd web && npm run build
 
 # 2) Go build: cross-compile static binaries on the host architecture with CGO disabled.
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 # Component versions override versions.env when the image is built outside the release script.

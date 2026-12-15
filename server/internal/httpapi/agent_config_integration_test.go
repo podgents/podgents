@@ -615,9 +615,15 @@ func TestAgentConfigAndExtensions(t *testing.T) {
 		t.Fatal("clear must remove the variable from injection")
 	}
 
-	// After revoking an MCP connection, execution fails clearly instead of dropping config.
-	deletedConn := env.request(http.MethodDelete, "/api/v1/workspaces/"+workspaceID+"/connections/"+mcpID, ningToken, nil)
-	expectStatus(t, deletedConn, http.StatusNoContent, "delete mcp connection")
+	// Deleting a connection still bound to an agent is refused, and if it is soft-deleted out of band execution fails clearly.
+	blockedDelete := env.request(http.MethodDelete, "/api/v1/workspaces/"+workspaceID+"/connections/"+mcpID, ningToken, nil)
+	expectCode(t, blockedDelete, "conflict", "delete bound mcp connection must be rejected")
+	if !strings.Contains(string(blockedDelete.raw), "connection_in_use") {
+		t.Fatalf("delete bound mcp connection reason = %s", blockedDelete.raw)
+	}
+	if _, err := env.pool.Exec(ctx, `UPDATE connections SET deleted_at = now() WHERE id = $1`, mcpID); err != nil {
+		t.Fatalf("soft-delete mcp connection: %v", err)
+	}
 	_, execErr := env.agents.PrepareExecution(ctx, workspaceID, agentID, chenID)
 	expectErrorReason(t, execErr, v1.ErrConflict, "connection_unavailable", "revoked connection")
 

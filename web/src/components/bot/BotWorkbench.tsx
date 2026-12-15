@@ -2,12 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   Activity,
   ArrowLeft,
-  ArrowUpRight,
   BookMarked,
   Bot,
   Check,
   ChevronDown,
   Clock3,
+  Lock,
   Maximize2,
   Menu as MenuIcon,
   Monitor,
@@ -21,18 +21,21 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import type { ConfigSection } from "@/components/agents/AgentConfigSheet";
 import { AgentMark } from "@/components/agents/AgentMark";
-import { BotConfigPane, botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
+import { AgentSettingsDrawer } from "@/components/agents/AgentSettingsDrawer";
+import { botConfigDraftChanges, type BotConfigDraftSession } from "@/components/agents/BotConfigPane";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
+import type { BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotFloatingStageWindow } from "@/components/bot/BotFloatingStageWindow";
 import { BotPanel, type BotPanelTab } from "@/components/bot/BotPanel";
 import { BotStageDialog } from "@/components/bot/BotStageDialog";
 import { BotStateBadge } from "@/components/bot/BotStateBadge";
 import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import { GentFigure } from "@/components/gent/GentFigure";
+import { memberName } from "@/components/settings/shared";
 import { PagePad, usePageCrumb } from "@/components/shell/AppShell";
-import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
 import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
@@ -71,14 +74,18 @@ import { agentWho } from "@/lib/agentIdentity";
 import {
   DEFAULT_QUIET_END,
   DEFAULT_QUIET_START,
+  HOST_DESKTOP_STAGE_SESSION,
+  VIRTUAL_DESKTOP_STAGE_SESSION,
   botStateTone,
   completeBotTakeover,
   enableBot,
+  isHostDesktopStageSession,
+  isVirtualDesktopStageSession,
   pauseBot,
   releaseBotTakeover,
   resumeBot,
   skipBotTakeover,
-  startBotTakeover,
+  supportsHostDesktopSurface,
   wakeBot,
   type BotTakeover,
 } from "@/lib/bot";
@@ -99,10 +106,12 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
 import { invalidateShared } from "@/lib/resourceCache";
-import { navigate } from "@/lib/router";
+import { navigate, replaceHash } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
+import { isBotRemoteVirtualDesktopMode } from "@/lib/vdesktop";
 import { applyWorkStates, describeWorkItems } from "@/lib/workQueue";
+import type { BotOpenIntent } from "@/providers/botDock";
 import { useOptionalNotifications } from "@/providers/notifications";
 import { usePreferences } from "@/providers/preferences";
 import { useUnread } from "@/providers/unread";
@@ -122,6 +131,8 @@ export interface BotWorkbenchProps {
   stream?: ReturnType<typeof useEventStream>;
   /** Enabled workspace Bots offered in the inline switcher when running inside the side drawer. */
   bots?: Agent[];
+  /** Optional imperative request to focus a specific inspector tab or stage surface in drawer mode. */
+  inspectorRequest?: BotOpenIntent | null;
   onSelectBot?: (agentId: string) => void;
   onClose?: () => void;
   onExpandFullPage?: (agentId: string) => void;
@@ -141,6 +152,7 @@ export function BotWorkbench({
   mode = "page",
   stream: sharedStream,
   bots,
+  inspectorRequest = null,
   onSelectBot,
   onClose,
   onExpandFullPage,
@@ -165,34 +177,62 @@ export function BotWorkbench({
   const agentsState = useAgents(session.config);
   const machinesState = useMachines(session.config);
   const { members } = useMembers(session.config);
-  const botState = useBot(session.config, agentId, { stream });
   const liveStage = useLiveStage();
 
   const agent =
     agentState.data?.id === agentId
       ? agentState.data
-      : bots?.find((item) => item.id === agentId) ?? null;
+      : agentState.failure
+        ? null
+        : (bots?.find((item) => item.id === agentId) ?? null);
+  const canUseBot = agent ? agent.can_use : true;
+  const botState = useBot(session.config, agentId, {
+    enabled: !agentState.failure && canUseBot,
+    stream,
+  });
   const bot = botState.data?.agent_id === agentId ? botState.data : null;
-  const botEnabled = Boolean(bot?.enabled && bot.home_topic_id);
+  const botEnabled = Boolean(agent?.can_use && bot?.enabled && bot.home_topic_id);
   const homeTopicId = botEnabled ? (bot?.home_topic_id ?? null) : null;
 
-  usePageCrumb(!isDrawer && agent ? [agent.name, t("bot.badge")] : null);
+  const creatorDisplayName = useMemo(() => {
+    if (!agent?.created_by) return null;
+    const member = members.find((item) => item.user_id === agent.created_by);
+    return member ? memberName(member) : null;
+  }, [agent?.created_by, members]);
+
+  usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
   const compactPanel = useBelow(isDrawer ? 980 : 1100);
-  const [panelOpen, setPanelOpen] = useState(!isDrawer);
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [panelTab, setPanelTab] = useState<BotPanelTab>("routines");
+  const compactPanelRef = useRef(compactPanel);
+  compactPanelRef.current = compactPanel;
+  const matchesInspectorRequest = Boolean(
+    inspectorRequest && (!inspectorRequest.agentId || inspectorRequest.agentId === agentId),
+  );
+  const [panelOpen, setPanelOpen] = useState(
+    () => !isDrawer || Boolean(matchesInspectorRequest && inspectorRequest?.openInspector && !compactPanel),
+  );
+  const [drawerOpen, setDrawerOpen] = useState(
+    () => Boolean(isDrawer && matchesInspectorRequest && inspectorRequest?.openInspector && compactPanel),
+  );
+  const [panelTab, setPanelTab] = useState<BotPanelTab>(() =>
+    matchesInspectorRequest && inspectorRequest?.panelTab ? inspectorRequest.panelTab : "routines",
+  );
   const [stageExpanded, setStageExpanded] = useState(false);
   const [stageFloatingOpen, setStageFloatingOpen] = useState(false);
+  const [stageFloatingCollapsed, setStageFloatingCollapsed] = useState(false);
   const [remoteStagePresentation, setRemoteStagePresentation] = useState<DesktopLiveStagePresentation>("embedded");
   const [stageTarget, setStageTarget] = useState<{ sessionName: string; takeoverId?: string } | null>(null);
-  const [stageSurface, setStageSurface] = useState<"browser" | "virtual">("browser");
+  const [stageSurface, setStageSurface] = useState<BotStageSurface>(() =>
+    matchesInspectorRequest && inspectorRequest?.stageSurface ? inspectorRequest.stageSurface : "browser",
+  );
   const [takeoverBusyId, setTakeoverBusyId] = useState<string | null>(null);
   const [configOpen, setConfigOpen] = useState(false);
+  const [configSection, setConfigSection] = useState<ConfigSection>("basic");
+  const [agentDraftChanges, setAgentDraftChanges] = useState(0);
   const [memoryDraft, setMemoryDraft] = useState<BotMemoryDraftSession | null>(null);
   const [botConfigDraft, setBotConfigDraft] = useState<BotConfigDraftSession | null>(null);
   const [subtopicOpen, setSubtopicOpen] = useState(false);
-  const [openRunId, setOpenRunId] = useState<string | null>(null);
+  const [openRun, setOpenRun] = useState<{ runId: string; topicId: string } | null>(null);
   const [previewAttachment, setPreviewAttachment] = useState<MessageAttachment | null>(null);
   const [previewGallery, setPreviewGallery] = useState<MessageAttachment[] | undefined>(undefined);
 
@@ -229,14 +269,33 @@ export function BotWorkbench({
   useEffect(() => {
     setStageExpanded(false);
     setStageFloatingOpen(false);
+    setStageFloatingCollapsed(false);
     setRemoteStagePresentation("embedded");
     setStageTarget(null);
-    setOpenRunId(null);
+    setStageSurface("browser");
+    setOpenRun(null);
     setPreviewAttachment(null);
     setPreviewGallery(undefined);
     setSendError(null);
     setDecideError(null);
   }, [agentId]);
+
+  // Apply explicit drawer focus requests (e.g. live-stage pill clicks) after agent switches settle.
+  useEffect(() => {
+    if (!inspectorRequest) return;
+    if (inspectorRequest.agentId && inspectorRequest.agentId !== agentId) return;
+    if (inspectorRequest.panelTab) {
+      setPanelTab(inspectorRequest.panelTab);
+    }
+    if (inspectorRequest.stageSurface) {
+      setStageTarget(null);
+      setStageSurface(inspectorRequest.stageSurface);
+    }
+    if (inspectorRequest.openInspector) {
+      if (compactPanelRef.current) setDrawerOpen(true);
+      else setPanelOpen(true);
+    }
+  }, [agentId, inspectorRequest]);
 
   const panelVisible = !compactPanel && panelOpen;
   useEffect(() => {
@@ -274,7 +333,8 @@ export function BotWorkbench({
 
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft, agentId);
   const botConfigDirty = botConfigDraftChanges(botConfigDraft, agentId) > 0;
-  const hasUnsavedDrafts = memoryDirty || botConfigDirty;
+  const hasConfigDrafts = botConfigDirty || agentDraftChanges > 0;
+  const hasUnsavedDrafts = memoryDirty || hasConfigDrafts;
 
   useEffect(() => {
     if (!hasUnsavedDrafts) return;
@@ -319,20 +379,10 @@ export function BotWorkbench({
       ? (bot?.status.pending_takeover_count ?? 0)
       : activeTakeovers.length;
 
-  const isLocalDesktopHost = Boolean(
-    liveStage.supported &&
-      machine?.kind !== "user" &&
-      (!machine?.owner_user_id || machine.owner_user_id === currentUserId),
-  );
   const isOfficialRuntime = agent?.runtime_kind === "official";
   const botVirtualDesktop = bot?.status.virtual_desktop;
   const remotePoolInstance = botVirtualDesktop?.instance ?? null;
-  const isRemotePoolMode = Boolean(
-    botVirtualDesktop?.mode === "remote" || (isOfficialRuntime && (botVirtualDesktop?.pool_ready || remotePoolInstance)),
-  );
-  const workspacePoolEnabled = Boolean(
-    botVirtualDesktop?.pool_ready || machines.some((item) => item.virtual_desktop_pool?.enabled),
-  );
+  const isRemotePoolMode = isBotRemoteVirtualDesktopMode(isOfficialRuntime, botVirtualDesktop);
   const runtimeMachineState = machine?.daemon_state ?? agent?.runtime?.machine_state ?? "unknown";
   const isOtherUsersDesktop = Boolean(
     machine?.kind === "desktop" && machine.owner_user_id && machine.owner_user_id !== currentUserId,
@@ -352,32 +402,59 @@ export function BotWorkbench({
     return stageTarget;
   }, [stageTarget, takeoverById]);
   const virtualDesktopEnabled = Boolean(machine?.virtual_desktop?.enabled || isRemotePoolMode);
-  const resolvedStageSurface: "browser" | "virtual" =
-    isOfficialRuntime && isRemotePoolMode
-      ? "virtual"
-      : isLocalDesktopHost && isRemotePoolMode
-        ? "virtual"
-        : virtualDesktopEnabled &&
-            (activeStageTarget?.sessionName === "vdesktop" ||
-              activeStageTarget?.sessionName?.startsWith("vdesktop-") ||
-              (!activeStageTarget &&
-                (stageSurface === "virtual" ||
-                  primaryActiveTakeover?.session_name === "vdesktop" ||
-                  primaryActiveTakeover?.session_name?.startsWith("vdesktop-"))))
-          ? "virtual"
-          : "browser";
-  const handleStageSurfaceChange = (surface: "browser" | "virtual") => {
+  const hostDesktopSupported = supportsHostDesktopSurface(machine, {
+    isOfficial: isOfficialRuntime,
+    isOtherUsersDesktop,
+  });
+  const availableStageSurfaces = useMemo<BotStageSurface[]>(() => {
+    if (isOfficialRuntime || (isOtherUsersDesktop && isRemotePoolMode)) {
+      return isRemotePoolMode ? ["virtual"] : [];
+    }
+    const list: BotStageSurface[] = ["browser"];
+    if (virtualDesktopEnabled) list.push("virtual");
+    if (hostDesktopSupported) list.push("desktop");
+    return list;
+  }, [isOfficialRuntime, isOtherUsersDesktop, isRemotePoolMode, virtualDesktopEnabled, hostDesktopSupported]);
+  const surfaceForSession = (sessionName?: string | null): BotStageSurface | null => {
+    if (!sessionName) return null;
+    if (isVirtualDesktopStageSession(sessionName)) {
+      return availableStageSurfaces.includes("virtual") ? "virtual" : null;
+    }
+    if (isHostDesktopStageSession(sessionName)) {
+      return availableStageSurfaces.includes("desktop") ? "desktop" : null;
+    }
+    return availableStageSurfaces.includes("browser") ? "browser" : null;
+  };
+  const resolvedStageSurface: BotStageSurface =
+    surfaceForSession(activeStageTarget?.sessionName) ??
+    (stageSurface !== "browser" && availableStageSurfaces.includes(stageSurface) ? stageSurface : null) ??
+    surfaceForSession(primaryActiveTakeover?.session_name) ??
+    availableStageSurfaces[0] ??
+    "browser";
+  const handleStageSurfaceChange = (surface: BotStageSurface) => {
     setStageSurface(surface);
     setStageTarget(
       surface === "virtual"
-        ? { sessionName: remotePoolInstance?.stage_session || "vdesktop" }
-        : { sessionName: defaultBrowserSession },
+        ? { sessionName: remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION }
+        : surface === "desktop"
+          ? { sessionName: HOST_DESKTOP_STAGE_SESSION }
+          : { sessionName: defaultBrowserSession },
     );
   };
   const effectiveStageSession =
     resolvedStageSurface === "virtual"
-      ? remotePoolInstance?.stage_session || "vdesktop"
-      : activeStageTarget?.sessionName || primaryActiveTakeover?.session_name || defaultBrowserSession;
+      ? remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION
+      : resolvedStageSurface === "desktop"
+        ? HOST_DESKTOP_STAGE_SESSION
+        : activeStageTarget?.sessionName &&
+            !isVirtualDesktopStageSession(activeStageTarget.sessionName) &&
+            !isHostDesktopStageSession(activeStageTarget.sessionName)
+          ? activeStageTarget.sessionName
+          : primaryActiveTakeover?.session_name &&
+              !isVirtualDesktopStageSession(primaryActiveTakeover.session_name) &&
+              !isHostDesktopStageSession(primaryActiveTakeover.session_name)
+            ? primaryActiveTakeover.session_name
+            : defaultBrowserSession;
   const usingRemoteVirtualStage = resolvedStageSurface === "virtual" && isRemotePoolMode;
   const remoteStageSupported = usingRemoteVirtualStage
     ? Boolean(botEnabled && remotePoolInstance?.machine_online)
@@ -397,22 +474,36 @@ export function BotWorkbench({
           : !hasRemoteMachine
             ? "machine_missing"
             : null;
-  const showRemoteStageSurfaces = (!isLocalDesktopHost && !isOfficialRuntime) || isRemotePoolMode;
+  const showStageSurfaces = Boolean(!isOfficialRuntime || isRemotePoolMode);
   const desktopTabShowing = (compactPanel ? drawerOpen : panelOpen) && panelTab === "desktop";
+  const floatingViewportVisible = stageFloatingOpen && !stageFloatingCollapsed;
   const remoteStageActive = Boolean(
     botEnabled &&
-      showRemoteStageSurfaces &&
+      showStageSurfaces &&
       (stageExpanded ||
-        stageFloatingOpen ||
+        floatingViewportVisible ||
         (desktopTabShowing && !(remoteStagePresentation === "floating" && stageFloatingOpen))),
   );
+
+  // Refresh Bot status when opening the remote virtual desktop view so leases started or
+  // released via CLI appear immediately without waiting for unrelated workspace events.
+  const prevRemotePoolViewRef = useRef(false);
+  useEffect(() => {
+    const viewingRemotePool = Boolean(remoteStageActive && isRemotePoolMode);
+    if (viewingRemotePool && !prevRemotePoolViewRef.current) {
+      botState.reload();
+    }
+    prevRemotePoolViewRef.current = viewingRemotePool;
+  }, [remoteStageActive, isRemotePoolMode, botState.reload]);
 
   const handleRemoteStagePresentationChange = useCallback((next: DesktopLiveStagePresentation) => {
     setRemoteStagePresentation(next);
     if (next === "floating") {
       setStageFloatingOpen(true);
+      setStageFloatingCollapsed(false);
     } else {
       setStageFloatingOpen(false);
+      setStageFloatingCollapsed(false);
       setPanelTab("desktop");
       if (compactPanel) setDrawerOpen(true);
       else setPanelOpen(true);
@@ -447,6 +538,16 @@ export function BotWorkbench({
     onControlChanged: () => {
       takeoversState.reload();
       botState.reload();
+    },
+    onStageError: (reason) => {
+      if (reason === "vdesktop_not_leased" || reason === "machine_offline") {
+        botState.reload();
+      }
+    },
+    onReconnect: () => {
+      if (isRemotePoolMode) {
+        botState.reload();
+      }
     },
   });
 
@@ -555,10 +656,6 @@ export function BotWorkbench({
   };
 
   const handleDesktopButton = () => {
-    if (isLocalDesktopHost) {
-      void (liveStage.status?.visible ? liveStage.hide() : liveStage.open("mini"));
-      return;
-    }
     if (remoteStagePresentation === "floating") {
       setStageFloatingOpen((open) => !open);
       return;
@@ -579,37 +676,32 @@ export function BotWorkbench({
     [takeoversState],
   );
 
+  const resolveTakeoverSessionName = useCallback(
+    (takeover: BotTakeover) => {
+      const requested = takeover.session_name?.trim() ?? "";
+      if (isHostDesktopStageSession(requested)) {
+        return HOST_DESKTOP_STAGE_SESSION;
+      }
+      if (isRemotePoolMode && (!requested || isVirtualDesktopStageSession(requested))) {
+        return remotePoolInstance?.stage_session || VIRTUAL_DESKTOP_STAGE_SESSION;
+      }
+      return requested || defaultBrowserSession;
+    },
+    [defaultBrowserSession, isRemotePoolMode, remotePoolInstance?.stage_session],
+  );
+
   const handleOpenTakeoverScreen = useCallback(
     (takeover: BotTakeover) => {
-      if (isLocalDesktopHost) {
-        void liveStage.open("expanded");
-        return;
-      }
-      setStageTarget({ sessionName: takeover.session_name || defaultBrowserSession, takeoverId: takeover.id });
+      setStageTarget({ sessionName: resolveTakeoverSessionName(takeover), takeoverId: takeover.id });
       setStageExpanded(true);
     },
-    [defaultBrowserSession, isLocalDesktopHost, liveStage],
+    [resolveTakeoverSessionName],
   );
 
   const handleTakeTakeoverScreen = useCallback(
     async (takeover: BotTakeover) => {
       if (!workspaceId) return;
-      if (isLocalDesktopHost) {
-        setTakeoverBusyId(takeover.id);
-        try {
-          const updated = await startBotTakeover(session.config, workspaceId, agentId, takeover.id);
-          replaceTakeover(updated);
-          botState.reload();
-          await liveStage.open("expanded");
-        } catch (error) {
-          toast({ message: localizeFailure(error), tone: "error" });
-          takeoversState.reload();
-        } finally {
-          setTakeoverBusyId(null);
-        }
-        return;
-      }
-      const nextSession = takeover.session_name || defaultBrowserSession;
+      const nextSession = resolveTakeoverSessionName(takeover);
       setStageTarget({ sessionName: nextSession, takeoverId: takeover.id });
       setStageExpanded(true);
       if (remoteStageSupported) {
@@ -617,18 +709,9 @@ export function BotWorkbench({
       }
     },
     [
-      agentId,
-      botState,
-      defaultBrowserSession,
-      isLocalDesktopHost,
-      liveStage,
-      localizeFailure,
-      remoteStage,
+      remoteStage.acquireControl,
       remoteStageSupported,
-      replaceTakeover,
-      session.config,
-      takeoversState,
-      toast,
+      resolveTakeoverSessionName,
       workspaceId,
     ],
   );
@@ -653,7 +736,19 @@ export function BotWorkbench({
         setTakeoverBusyId(null);
       }
     },
-    [agentId, botState, localizeFailure, remoteStage, replaceTakeover, session.config, t, takeoversState, toast, workspaceId],
+    [
+      agentId,
+      botState,
+      localizeFailure,
+      remoteStage.releaseControl,
+      remoteStage.youAreController,
+      replaceTakeover,
+      session.config,
+      t,
+      takeoversState,
+      toast,
+      workspaceId,
+    ],
   );
 
   const handleCompleteTakeover = useCallback(
@@ -761,7 +856,8 @@ export function BotWorkbench({
     [activeTakeovers, anchoredTakeoverIds],
   );
 
-  const canOpenTakeoverScreen = isLocalDesktopHost || (!isOfficialRuntime && hasRemoteMachine && !isOtherUsersDesktop);
+  const canOpenTakeoverScreen =
+    isRemotePoolMode || (!isOfficialRuntime && hasRemoteMachine && !isOtherUsersDesktop);
 
   const renderTakeoverSystemNote = useCallback(
     (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
@@ -958,30 +1054,191 @@ export function BotWorkbench({
     );
   };
 
-  if ((agentState.loading && !agent) || (botState.loading && !bot)) {
-    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
-  }
+  const renderCenteredCardShell = (title: string, card: React.ReactNode) => (
+    <div className="flex h-full min-h-0 flex-col bg-bg">
+      {isDrawer ? (
+        <div className="flex min-h-[calc(52px+var(--safe-top))] flex-none items-center justify-between gap-2 border-b border-line-soft bg-surface px-3.5 pt-[var(--safe-top)] desk:h-[52px]">
+          <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{title}</span>
+          {onClose ? (
+            <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={onClose}>
+              <X className="ic" aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3 desk:hidden">
+          <SidebarTrigger aria-label={t("nav.workspace")}>
+            <MenuIcon className="ic" aria-hidden="true" />
+          </SidebarTrigger>
+          <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{title}</span>
+        </div>
+      )}
+      <div className="grid flex-1 place-items-center p-6">{card}</div>
+    </div>
+  );
 
-  if (agentState.failure && !agent) {
-    if (agentState.failure.code === "not_found") {
+  // Render access denials and missing private bots as calm state panels instead of raw error alerts.
+  const renderAccessFailure = (failure: ApiFailure, onRetry: () => void) => {
+    if (failure.code === "forbidden") {
       return renderFallbackShell(
         <StatePanel
-          kind="notFound"
-          title={t("agent.notFound.title")}
-          body={t("agent.notFound.body")}
+          kind="permission"
+          title={t("bot.workbench.noAccessTitle")}
+          body={t("bot.workbench.noAccessBody")}
           action={
-            <Button size="sm" variant="primary" onClick={() => navigateOut("agents")}>
+            <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
               {t("agent.back")}
             </Button>
           }
         />,
       );
     }
-    return renderFallbackShell(<ErrorNotice failure={agentState.failure} onRetry={agentState.reload} />);
+    if (failure.code === "not_found") {
+      return renderFallbackShell(
+        <StatePanel
+          kind="notFound"
+          title={t("bot.workbench.unavailableTitle")}
+          body={t("bot.workbench.unavailableBody")}
+          action={
+            <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
+              {t("agent.back")}
+            </Button>
+          }
+        />,
+      );
+    }
+    return renderFallbackShell(<ErrorNotice failure={failure} onRetry={onRetry} />);
+  };
+
+  if (agentState.loading && !agent) {
+    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
+  }
+
+  if (agentState.failure && !agent) {
+    return renderAccessFailure(agentState.failure, agentState.reload);
+  }
+
+  if (agent && !agent.can_use) {
+    const isUnifiedBot = Boolean(agent.bot?.enabled && !agent.archived_at);
+    const restrictionLabel = !agent.public
+      ? creatorDisplayName
+        ? t("bot.workbench.privateByCreator", { name: creatorDisplayName })
+        : t("bot.workbench.privateOnly")
+      : t("bot.workbench.noAccessTitle");
+    return (
+      <>
+        {renderCenteredCardShell(
+          agent.name,
+          <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
+            <div className="relative">
+              {agent.avatar ? (
+                <EntityAvatar
+                  value={agent.avatar}
+                  name={agent.name}
+                  size={68}
+                  fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
+                />
+              ) : (
+                <GentFigure who={agentWho(agent.id)} expression="calm" width={72} />
+              )}
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1 -right-1 grid size-6 place-items-center rounded-full border border-line bg-surface text-ink-3 shadow-xs"
+              >
+                <Lock className="h-3.5 w-3.5" />
+              </span>
+            </div>
+            <div className="flex flex-col items-center gap-1.5">
+              <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
+              <span className="text-small text-ink-3">{restrictionLabel}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {isUnifiedBot ? (
+                <>
+                  {canManage ? (
+                    <Button variant="default" onClick={() => setConfigOpen(true)}>
+                      <SlidersHorizontal className="ic" aria-hidden="true" />
+                      {t("agent.studio.configure")}
+                    </Button>
+                  ) : null}
+                  {!isDrawer ? (
+                    <Button variant={canManage ? "ghost" : "default"} onClick={() => navigateOut("agents")}>
+                      <ArrowLeft className="ic" aria-hidden="true" />
+                      {t("agent.back")}
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
+                    <ArrowLeft className="ic" aria-hidden="true" />
+                    {t("bot.openAgentDetail")}
+                  </Button>
+                  {!isDrawer ? (
+                    <Button variant="ghost" onClick={() => navigateOut("agents")}>
+                      {t("agent.back")}
+                    </Button>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </div>,
+        )}
+        {canManage && configOpen ? (
+          <AgentSettingsDrawer
+            agent={agent}
+            members={members}
+            machines={machines}
+            canManage={canManage}
+            open={configOpen}
+            section={configSection}
+            onOpenChange={setConfigOpen}
+            onSectionChange={setConfigSection}
+            botConfigDraft={botConfigDraft}
+            onBotConfigDraftChange={setBotConfigDraft}
+            showOpenWorkbench={false}
+            showLifecycleActions
+            onAgentDraftChangesChange={setAgentDraftChanges}
+            onAgentMutated={(updated) => {
+              if (updated?.archived_at) {
+                setConfigOpen(false);
+                if (isDrawer) {
+                  onClose?.();
+                  navigate(`agents/${agent.id}`);
+                } else {
+                  replaceHash(`agents/${agent.id}`);
+                }
+                return;
+              }
+              agentState.reload();
+              invalidateAgentCaches();
+            }}
+            onBotChanged={(next) => {
+              agentState.reload();
+              invalidateAgentCaches();
+              if (!next.enabled) {
+                setConfigOpen(false);
+                if (isDrawer) {
+                  onClose?.();
+                  navigate(`agents/${agent.id}`);
+                } else {
+                  replaceHash(`agents/${agent.id}`);
+                }
+              }
+            }}
+            onDuplicated={(copy) => navigateOut(`agents/${copy.id}`)}
+          />
+        ) : null}
+      </>
+    );
+  }
+
+  if (botState.loading && !bot) {
+    return renderFallbackShell(<StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[360px]" />);
   }
 
   if (botState.failure && !bot) {
-    return renderFallbackShell(<ErrorNotice failure={botState.failure} onRetry={botState.reload} />);
+    return renderAccessFailure(botState.failure, botState.reload);
   }
 
   if (!agent || !bot) {
@@ -990,60 +1247,49 @@ export function BotWorkbench({
 
   if (!bot.enabled) {
     const unavailable = !agent.enabled || Boolean(agent.archived_at);
-    return (
-      <div className="flex h-full min-h-0 flex-col bg-bg">
-        {isDrawer ? (
-          <div className="flex min-h-[calc(52px+var(--safe-top))] flex-none items-center justify-between gap-2 border-b border-line-soft bg-surface px-3.5 pt-[var(--safe-top)] desk:h-[52px]">
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{agent.name}</span>
-            {onClose ? (
-              <Button size="icon-sm" variant="ghost" aria-label={t("common.close")} onClick={onClose}>
-                <X className="ic" aria-hidden="true" />
-              </Button>
-            ) : null}
-          </div>
+    const privateRequired = agent.public;
+    return renderCenteredCardShell(
+      agent.name,
+      <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
+        {agent.avatar ? (
+          <EntityAvatar
+            value={agent.avatar}
+            name={agent.name}
+            size={68}
+            fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
+          />
         ) : (
-          <div className="flex h-12 flex-none items-center gap-2 border-b border-line-soft bg-surface px-3 desk:hidden">
-            <SidebarTrigger aria-label={t("nav.workspace")}>
-              <MenuIcon className="ic" aria-hidden="true" />
-            </SidebarTrigger>
-            <span className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{agent.name}</span>
-          </div>
+          <GentFigure who={agentWho(agent.id)} expression="sleepy" width={72} />
         )}
-        <div className="grid flex-1 place-items-center p-6">
-          <div className="flex w-full max-w-[360px] flex-col items-center gap-4 rounded-xl border border-line bg-surface p-7 text-center shadow-xs">
-            {agent.avatar ? (
-              <EntityAvatar
-                value={agent.avatar}
-                name={agent.name}
-                size={68}
-                fallback={<AgentMark agentId={agent.id} name={agent.name} size={68} />}
-              />
-            ) : (
-              <GentFigure who={agentWho(agent.id)} expression="sleepy" width={72} />
-            )}
-            <div className="flex flex-col items-center gap-1.5">
-              <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
-              <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
-              {unavailable ? <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span> : null}
-              {!canManage && !unavailable ? (
-                <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
-              ) : null}
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-              {canManage ? (
-                <Button variant="primary" disabled={enabling || unavailable} onClick={() => void handleEnable()}>
-                  <Bot className="ic" aria-hidden="true" />
-                  {t("bot.action.enable")}
-                </Button>
-              ) : null}
-              <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
-                <ArrowLeft className="ic" aria-hidden="true" />
-                {t("bot.openAgentDetail")}
-              </Button>
-            </div>
-          </div>
+        <div className="flex flex-col items-center gap-1.5">
+          <h1 className="m-0 text-heading-sm font-semibold text-ink">{agent.name}</h1>
+          <span className="text-small text-ink-3">{t("bot.workbench.notEnabled")}</span>
+          {unavailable ? (
+            <span className="text-micro text-warn">{t("bot.config.agentUnavailable")}</span>
+          ) : privateRequired ? (
+            <span className="text-micro text-warn">{t("bot.config.privateOnly")}</span>
+          ) : null}
+          {!canManage && !unavailable && !privateRequired ? (
+            <span className="text-micro text-ink-4">{t("bot.workbench.readOnlyEnable")}</span>
+          ) : null}
         </div>
-      </div>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          {canManage ? (
+            <Button
+              variant="primary"
+              disabled={enabling || unavailable || privateRequired}
+              onClick={() => void handleEnable()}
+            >
+              <Bot className="ic" aria-hidden="true" />
+              {t("bot.action.enable")}
+            </Button>
+          ) : null}
+          <Button variant="default" onClick={() => navigateOut(`agents/${agent.id}`)}>
+            <ArrowLeft className="ic" aria-hidden="true" />
+            {t("bot.openAgentDetail")}
+          </Button>
+        </div>
+      </div>,
     );
   }
 
@@ -1095,10 +1341,11 @@ export function BotWorkbench({
     remoteStage,
     remoteStagePresentation,
     remoteStageFloatingOpen: stageFloatingOpen,
+    remoteStageExpanded: stageExpanded,
     onRemoteStagePresentationChange: handleRemoteStagePresentationChange,
+    stageSurfaces: availableStageSurfaces,
     stageSurface: resolvedStageSurface,
-    onStageSurfaceChange:
-      virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined,
+    onStageSurfaceChange: availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined,
     activeTakeover: primaryActiveTakeover,
     pendingTakeoverCount,
     currentUserId,
@@ -1117,12 +1364,14 @@ export function BotWorkbench({
       botState.reload();
       invalidateAgentCaches();
     },
-    onOpenRun: (runId: string) => setOpenRunId(runId),
+    onOpenRun: (runId: string, topicId?: string) => {
+      const targetTopicId = topicId || homeTopicId;
+      if (targetTopicId) setOpenRun({ runId, topicId: targetTopicId });
+    },
   };
 
-  const desktopActive = isLocalDesktopHost
-    ? Boolean(liveStage.status?.visible)
-    : stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
+  const desktopActive =
+    stageExpanded || stageFloatingOpen || ((compactPanel ? drawerOpen : panelVisible) && panelTab === "desktop");
 
   const emptyStarter = (
     <div className={cn("mx-auto flex max-w-[560px] flex-col items-center gap-5 px-4 text-center", isDrawer ? "py-10" : "py-14")}>
@@ -1273,16 +1522,7 @@ export function BotWorkbench({
                 )}
               </Menu>
             ) : (
-              <a
-                href={`#/agents/${agent.id}`}
-                onClick={(event) => {
-                  if (!isDrawer) return;
-                  event.preventDefault();
-                  navigateOut(`agents/${agent.id}`);
-                }}
-                className="group flex min-w-0 items-center gap-2 rounded-[10px] py-1 pr-0.5 transition-colors focus-visible:outline-none focus-visible:shadow-ring sm:gap-2.5 sm:pr-1"
-                title={t("bot.openAgentDetail")}
-              >
+              <div className="flex min-w-0 items-center gap-2 py-1 pr-0.5 sm:gap-2.5 sm:pr-1">
                 <EntityAvatar
                   value={agent.avatar}
                   name={agent.name}
@@ -1296,10 +1536,10 @@ export function BotWorkbench({
                     />
                   }
                 />
-                <span className="min-w-0 truncate text-small font-semibold text-ink group-hover:text-brand-500 sm:text-body">
+                <span className="min-w-0 truncate text-small font-semibold text-ink sm:text-body">
                   {agent.name}
                 </span>
-              </a>
+              </div>
             )}
 
             <BotStateBadge
@@ -1381,11 +1621,14 @@ export function BotWorkbench({
                   variant="ghost"
                   aria-label={t("bot.action.config")}
                   title={t("bot.action.config")}
-                  onClick={() => setConfigOpen(true)}
+                  onClick={() => {
+                    setConfigSection(botConfigDirty && agentDraftChanges === 0 ? "bot" : "basic");
+                    setConfigOpen(true);
+                  }}
                   className="relative size-7 text-ink-2 hover:text-ink sm:size-8"
                 >
                   <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-                  {botConfigDirty ? (
+                  {hasConfigDrafts ? (
                     <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-terra" aria-hidden="true" />
                   ) : null}
                 </Button>
@@ -1477,7 +1720,7 @@ export function BotWorkbench({
                 onStopRun={(run) => void stopRuns([run.id])}
                 onRetryRun={(id) => void retryRunById(id)}
                 retryingRunId={retryingRunId}
-                onOpenRun={(id) => setOpenRunId(id)}
+                onOpenRun={(id) => setOpenRun({ runId: id, topicId: topic.id })}
                 onOpenSubtopic={(subtopicId) => navigateOut(`topics/${subtopicId}`)}
                 onDownload={(attachment) => void download(attachment)}
                 onPreviewAttachment={openPreview}
@@ -1489,6 +1732,17 @@ export function BotWorkbench({
                 withdrawingMessageId={withdrawingMessageId}
                 onInterruptForMessage={(runIds) => void stopRuns(runIds)}
                 interruptingRuns={stopPending}
+                onSubmitInteraction={async (messageId, blockId, payload) => {
+                  await conversation.actions.submitInteraction(messageId, blockId, payload);
+                }}
+                onQuickReply={async (text, replyTo) => {
+                  const mentions =
+                    replyTo.author_kind === "agent" &&
+                    topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
+                      ? [replyTo.author_id]
+                      : undefined;
+                  await conversation.actions.send(text, { mentions });
+                }}
                 emptyContent={emptyStarter}
                 renderSystemNote={renderTakeoverSystemNote}
                 afterMessages={
@@ -1528,6 +1782,9 @@ export function BotWorkbench({
                   onPreviewAttachment={openPreview}
                   draftId={topic.id}
                   onRestoreAttachments={attachmentDraft.restore}
+                  onAttachExisting={attachmentDraft.attach}
+                  config={session.config}
+                  topicId={topic.id}
                   onSend={send}
                   canInterrupt={canInterruptComposer}
                   restoreDraftRequest={restoreDraftRequest}
@@ -1538,7 +1795,21 @@ export function BotWorkbench({
             </div>
           ) : conversation.failure ? (
             <div className="grid flex-1 place-items-center px-6">
-              <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+              {conversation.failure.code === "not_found" || conversation.failure.code === "forbidden" ? (
+                <StatePanel
+                  kind="permission"
+                  title={t("bot.workbench.noAccessTitle")}
+                  body={t("bot.workbench.noAccessBody")}
+                  action={
+                    <Button size="sm" variant="default" onClick={() => navigateOut("agents")}>
+                      <ArrowLeft className="ic" aria-hidden="true" />
+                      {t("agent.back")}
+                    </Button>
+                  }
+                />
+              ) : (
+                <ErrorNotice failure={conversation.failure} onRetry={() => void conversation.actions.sync("full")} />
+              )}
             </div>
           ) : (
             <div className="grid flex-1 place-items-center px-6">
@@ -1600,46 +1871,53 @@ export function BotWorkbench({
         </Sheet>
       ) : null}
 
-      <Sheet open={configOpen} onOpenChange={setConfigOpen}>
-        <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(94vw,640px)]">
-          <EditorSheetHeader
-            parent={agent.name}
-            title={t("bot.config.title")}
-            action={
-              <Button
-                size="sm"
-                variant="ghost"
-                className="gap-1 text-micro"
-                onClick={() => {
-                  setConfigOpen(false);
-                  navigateOut(`agents/${agent.id}`);
-                }}
-              >
-                {t("bot.openAgentDetail")}
-                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
+      <AgentSettingsDrawer
+        agent={agent}
+        members={members}
+        machines={machines}
+        canManage={canManage}
+        open={configOpen}
+        section={configSection}
+        onOpenChange={setConfigOpen}
+        onSectionChange={setConfigSection}
+        botView={bot}
+        onReloadBot={botState.reload}
+        botConfigDraft={botConfigDraft}
+        onBotConfigDraftChange={setBotConfigDraft}
+        showOpenWorkbench={false}
+        showLifecycleActions
+        onAgentDraftChangesChange={setAgentDraftChanges}
+        onAgentMutated={(updated) => {
+          if (updated?.archived_at) {
+            setConfigOpen(false);
+            if (isDrawer) {
+              onClose?.();
+              navigate(`agents/${agent.id}`);
+            } else {
+              replaceHash(`agents/${agent.id}`);
             }
-          />
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 pb-[calc(1rem+var(--safe-bottom))] desk:p-5">
-            <BotConfigPane
-              agent={agent}
-              members={members}
-              canManage={canManage}
-              botView={bot}
-              virtualDesktopEnabled={virtualDesktopEnabled}
-              workspacePoolEnabled={workspacePoolEnabled}
-              draftSession={botConfigDraft}
-              onDraftSessionChange={setBotConfigDraft}
-              onReloadBot={botState.reload}
-              showOpenWorkbench={false}
-              onChanged={(next) => {
-                botState.setData(next);
-                agentState.reload();
-              }}
-            />
-          </div>
-        </SheetContent>
-      </Sheet>
+            return;
+          }
+          agentState.reload();
+          botState.reload();
+          invalidateAgentCaches();
+        }}
+        onBotChanged={(next) => {
+          botState.setData(next);
+          agentState.reload();
+          invalidateAgentCaches();
+          if (!next.enabled) {
+            setConfigOpen(false);
+            if (isDrawer) {
+              onClose?.();
+              navigate(`agents/${agent.id}`);
+            } else {
+              replaceHash(`agents/${agent.id}`);
+            }
+          }
+        }}
+        onDuplicated={(copy) => navigateOut(`agents/${copy.id}`)}
+      />
 
       {topic ? (
         <SubtopicDialog
@@ -1669,29 +1947,30 @@ export function BotWorkbench({
         onDownload={(attachment) => void download(attachment)}
       />
 
-      {homeTopicId && openRunId ? (
+      {openRun && openRun.topicId ? (
         <RunDetailDialog
-          key={openRunId}
-          topicId={homeTopicId}
-          runId={openRunId}
+          key={openRun.runId}
+          topicId={openRun.topicId}
+          runId={openRun.runId}
           config={session.config}
-          participants={topic?.participants}
-          onClose={() => setOpenRunId(null)}
+          participants={openRun.topicId === homeTopicId ? topic?.participants : undefined}
+          onClose={() => setOpenRun(null)}
         />
       ) : null}
 
-      {showRemoteStageSurfaces ? (
+      {showStageSurfaces ? (
         <>
           <BotFloatingStageWindow
             open={stageFloatingOpen && !stageExpanded}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurfaces={availableStageSurfaces}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={
-              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
-            }
+            onStageSurfaceChange={availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined}
             activeTakeover={primaryActiveTakeover}
+            collapsed={stageFloatingCollapsed}
+            onCollapsedChange={setStageFloatingCollapsed}
             onDock={() => handleRemoteStagePresentationChange("embedded")}
             onExpand={() => {
               setStageTarget({
@@ -1702,6 +1981,7 @@ export function BotWorkbench({
             }}
             onClose={() => {
               setStageFloatingOpen(false);
+              setStageFloatingCollapsed(false);
               setRemoteStagePresentation("embedded");
             }}
           />
@@ -1713,11 +1993,10 @@ export function BotWorkbench({
             }}
             agentName={agent.name}
             stage={remoteStage}
-            virtualDesktopEnabled={virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost}
+            virtualDesktopEnabled={virtualDesktopEnabled}
+            stageSurfaces={availableStageSurfaces}
             stageSurface={resolvedStageSurface}
-            onStageSurfaceChange={
-              virtualDesktopEnabled && !isOfficialRuntime && !isLocalDesktopHost ? handleStageSurfaceChange : undefined
-            }
+            onStageSurfaceChange={availableStageSurfaces.length > 1 ? handleStageSurfaceChange : undefined}
             activeTakeover={primaryActiveTakeover}
             currentUserId={currentUserId}
             canManage={canManage}

@@ -101,3 +101,96 @@ func TestDetectAllHonoursOnly(t *testing.T) {
 		t.Fatalf("detections = %+v, want only Pi", detections)
 	}
 }
+
+func TestDetectAllIsolatesPerToolTimeouts(t *testing.T) {
+	slowTools := []tools.Tool{
+		tools.ClaudeCode, tools.Codex, tools.Pi, tools.Gemini, tools.Qoder, tools.Cursor,
+	}
+	detector := tools.New(nil, map[string]string{"antigravity": "1.0.0"}, 120*time.Millisecond)
+	detector.Only = append(append([]tools.Tool(nil), slowTools...), tools.Antigravity)
+	detector.LookPath = func(binary string) (string, error) {
+		return "/opt/fake/" + binary, nil
+	}
+	detector.Run = func(ctx context.Context, binary string, args ...string) (string, error) {
+		if binary == "/opt/fake/agy" {
+			select {
+			case <-time.After(20 * time.Millisecond):
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if len(args) > 0 && args[0] == "--version" {
+				return "agy 1.2.3\n", nil
+			}
+			if len(args) > 0 && args[0] == "models" {
+				return "MODEL\tDISPLAY NAME\ngemini-2.5-pro\tGemini 2.5 Pro\n", nil
+			}
+			return "Usage: agy [options] acp --help\n" + "                                        ", nil
+		}
+		// Simulate six slow tools saturating the concurrency semaphore until their own timeout fires.
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+
+	detections := detector.DetectAll(context.Background())
+	if len(detections) != len(detector.Only) {
+		t.Fatalf("len(detections) = %d, want %d", len(detections), len(detector.Only))
+	}
+	byTool := make(map[tools.Tool]tools.Detection, len(detections))
+	for _, det := range detections {
+		byTool[det.Tool] = det
+	}
+	for _, slow := range slowTools {
+		det := byTool[slow]
+		if det.Reason != "version_probe_failed" {
+			t.Errorf("slow tool %s reason = %q, want version_probe_failed", slow, det.Reason)
+		}
+	}
+	agy := byTool[tools.Antigravity]
+	if !agy.Installed || agy.Version != "1.2.3" || agy.Reason != "" {
+		t.Fatalf("antigravity should not be starved by slow peers: %+v", agy)
+	}
+	if agy.VersionSupported == nil || !*agy.VersionSupported {
+		t.Fatalf("antigravity VersionSupported = %v, want true", agy.VersionSupported)
+	}
+	if agy.Authenticated == nil || !*agy.Authenticated {
+		t.Fatalf("antigravity Authenticated = %v (note=%q), want true", agy.Authenticated, agy.AuthNote)
+	}
+	if len(agy.Models) == 0 {
+		t.Fatalf("antigravity Models should be populated")
+	}
+	if agy.ProbeDuration <= 0 {
+		t.Fatalf("antigravity ProbeDuration = %s, want > 0", agy.ProbeDuration)
+	}
+}
+
+func TestDiscoverModelsHonorsPerCommandTimeout(t *testing.T) {
+	detector := tools.New(nil, nil, 80*time.Millisecond)
+	detector.LookPath = func(binary string) (string, error) {
+		return "/opt/fake/" + binary, nil
+	}
+	detector.Run = func(ctx context.Context, _ string, args ...string) (string, error) {
+		if len(args) >= 2 && args[0] == "debug" && args[1] == "models" {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		if len(args) > 0 && args[0] == "--version" {
+			return "codex 1.0.0\n", nil
+		}
+		if len(args) >= 2 && args[0] == "login" && args[1] == "status" {
+			return "logged in\n", nil
+		}
+		if len(args) > 0 && args[0] == "app-server" {
+			return "", exec.ErrNotFound
+		}
+		return "codex --help --json --model app-server resume mcp                        \n", nil
+	}
+
+	started := time.Now()
+	det := detector.Detect(context.Background(), tools.Codex)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Detect blocked for %s, expected bounded per-command timeout", elapsed)
+	}
+	if !det.Installed || det.Version != "1.0.0" {
+		t.Fatalf("unexpected codex detection: %+v", det)
+	}
+}

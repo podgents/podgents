@@ -1,17 +1,22 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { I18nProvider } from "@/lib/i18n";
 import { parseRoute } from "@/lib/router";
 import { visibleNav } from "@/components/shell/nav";
 import { DynamicPluginForm } from "@/components/monitoring/DynamicPluginForm";
 import { formatMetricValue } from "@/components/monitoring/MetricChart";
+import { ToastProvider } from "@/components/ui/toast";
 import type { PluginSchema } from "@/lib/monitoring";
+import { SessionProvider } from "@/lib/session";
+import { MonitoringPage } from "@/pages/MonitoringPage";
+import { PreferencesProvider } from "@/providers/preferences";
 import {
   fromApiMonitoringFilter,
   monitoringFiltersEqual,
   normalizeMonitoringFilterState,
   resolvePanelQueryFilter,
+  resolvePanelUnit,
   toApiMonitoringFilter,
 } from "@/lib/monitoringPanels";
 
@@ -143,15 +148,146 @@ describe("monitoring dashboard and panel filters", () => {
   it("round-trips dashboard filters between API and UI shapes", () => {
     const api = toApiMonitoringFilter({
       clusterIds: [" c1 ", "c1"],
+      environmentIds: ["env-1"],
       machineIds: ["m1"],
       labels: { cpu: ["cpu-total", "cpu-total"] },
     });
     const back = fromApiMonitoringFilter(api);
     expect(back).toEqual({
       clusterIds: ["c1"],
+      environmentIds: ["env-1"],
       machineIds: ["m1"],
       labels: { cpu: ["cpu-total"] },
     });
     expect(monitoringFiltersEqual(back, normalizeMonitoringFilterState(api))).toBe(true);
+  });
+
+  it("classifies disk_inodes_* metrics as count instead of bytes and supports environment/system targets", () => {
+    expect(resolvePanelUnit("auto", "disk_inodes_used")).toBe("number");
+    expect(resolvePanelUnit("auto", "disk_inodes_free")).toBe("number");
+    expect(resolvePanelUnit("auto", "disk_used")).toBe("bytes");
+    expect(resolvePanelUnit("auto", "disk_used_percent")).toBe("percent");
+
+    const envResolved = resolvePanelQueryFilter({ targetKind: "environment" }, { environmentIds: ["env-prod"] });
+    expect(envResolved).toMatchObject({ targetKind: "environment", targetIds: ["env-prod"], impossible: false });
+
+    const appEnvNarrow = resolvePanelQueryFilter({ targetKind: "app" }, { environmentIds: ["env-prod"] });
+    expect(appEnvNarrow.labels).toEqual({ environment_id: ["env-prod"] });
+
+    const sysResolved = resolvePanelQueryFilter({ targetKind: "system" }, { clusterIds: ["c1"], machineIds: ["m1"] });
+    expect(sysResolved).toMatchObject({ targetKind: "system", targetIds: undefined, clusterIds: undefined, impossible: false });
+
+    const allEnvIsolated = resolvePanelQueryFilter({ targetKind: "all" }, { environmentIds: ["env-prod"], machineIds: ["m1"] });
+    expect(allEnvIsolated.targetIds).toEqual(["m1"]);
+  });
+});
+
+describe("MonitoringPage alert drill-down time range", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it("allows clicking default 1h preset directly to exit pinned alert window", async () => {
+    const wsId = "ws-drilldown-test";
+    const pinnedFrom = "2026-11-24T01:30:00Z";
+    const pinnedTo = "2026-11-24T02:30:00Z";
+    const explorerQueries: URL[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const parsed = new URL(rawUrl, "http://localhost");
+      const ok = (body: unknown) =>
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+      if (parsed.pathname.endsWith("/api/v1/auth/session")) {
+        return ok({
+          user: { id: "u-1", email: "ops@example.test", display_name: "Ops", locale: "zh-CN", timezone: "UTC" },
+          workspaces: [{ id: wsId, name: "Prod", role: "superadmin", permissions: ["infra.read"] }],
+        });
+      }
+      if (parsed.pathname.endsWith("/monitoring/overview")) {
+        return ok({
+          online_machines: 1,
+          total_machines: 1,
+          ready_clusters: 0,
+          total_clusters: 0,
+          active_apps: 0,
+          retention_days: 15,
+          targets: [],
+        });
+      }
+      if (parsed.pathname.endsWith("/monitoring/plugins")) return ok({ plugins: [] });
+      if (parsed.pathname.endsWith("/monitoring/configs")) return ok([]);
+      if (parsed.pathname.endsWith("/monitoring/metrics")) {
+        return ok([{ metric_name: "cpu_usage_active", target_kind: "machine", plugin: "cpu", series_count: 1 }]);
+      }
+      if (parsed.pathname.endsWith("/monitoring/query")) {
+        if (parsed.searchParams.get("target_id") === "m-1") {
+          explorerQueries.push(parsed);
+        }
+        return ok({
+          metric_name: parsed.searchParams.get("metric") ?? "cpu_usage_active",
+          from: parsed.searchParams.get("from") ?? pinnedFrom,
+          to: parsed.searchParams.get("to") ?? pinnedTo,
+          step_seconds: 60,
+          aggregation: "avg",
+          series: [],
+        });
+      }
+      if (parsed.pathname.endsWith("/alerting/summary")) {
+        return ok({
+          firing_total: 0,
+          firing_critical: 0,
+          firing_warning: 0,
+          firing_info: 0,
+          acknowledged: 0,
+          resolved_24h: 0,
+          active_silences: 0,
+          total_rules: 0,
+          enabled_rules: 0,
+          by_scope: {},
+        });
+      }
+      if (parsed.pathname.endsWith("/machines") || parsed.pathname.endsWith("/clusters") || parsed.pathname.endsWith("/environments") || parsed.pathname.endsWith("/apps")) {
+        return ok([]);
+      }
+      return ok({});
+    });
+
+    window.localStorage.setItem("podgents.sessionToken", "tok-test");
+    window.localStorage.setItem("podgents.workspaceId", wsId);
+
+    render(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <SessionProvider baseUrl="http://localhost">
+              <MonitoringPage
+                tab="explorer"
+                initialMetric="cpu_usage_active"
+                initialTargetKind="machine"
+                initialTargetId="m-1"
+                initialFrom={pinnedFrom}
+                initialTo={pinnedTo}
+              />
+            </SessionProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    await waitFor(() => {
+      expect(explorerQueries.some((u) => u.searchParams.get("from") === pinnedFrom && u.searchParams.get("to") === pinnedTo)).toBe(true);
+    });
+
+    const oneHourBtn = screen.getByRole("radio", { name: "1 小时" });
+    expect(oneHourBtn).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(oneHourBtn);
+
+    await waitFor(() => {
+      expect(explorerQueries.some((u) => u.searchParams.get("from") !== pinnedFrom)).toBe(true);
+    });
+    expect(oneHourBtn).toHaveAttribute("aria-checked", "true");
   });
 });

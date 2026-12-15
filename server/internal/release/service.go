@@ -44,7 +44,9 @@ type RequestMeta = identity.RequestMeta
 
 // Options is the instance-level configuration for the release module. Zero values are filled with safe defaults.
 type Options struct {
-	Logger *slog.Logger
+	Logger       *slog.Logger
+	HealthWindow time.Duration
+	PostNotice   func(ctx context.Context, workspaceID, topicID, causedBy, key, body string, meta map[string]any) error
 	// RolloutTimeout is the maximum time to wait for a single target's rolling update to become ready.
 	RolloutTimeout time.Duration
 	// RolloutPollInterval is the polling interval for rollout status.
@@ -57,6 +59,8 @@ type Options struct {
 	LogRetentionNote string
 	// LogFollowHeartbeat is the heartbeat interval for followed log streams.
 	LogFollowHeartbeat time.Duration
+	// IngressNamespaces lists additional Kubernetes namespaces allowed by the environment NetworkPolicy.
+	IngressNamespaces []string
 }
 
 // Actor is the origin of a change. Agent-initiated changes must carry a run ID;
@@ -72,13 +76,14 @@ type Actor struct {
 
 // Service is the single entry point for release, rollback, restart, replicas and runtime observation.
 type Service struct {
-	pool  *pgxpool.Pool
-	pub   *events.Publisher
-	apps  *app.Service
-	infra *infra.Service
-	opts  Options
-	now   func() time.Time
-	newID func() string
+	pool        *pgxpool.Pool
+	pub         *events.Publisher
+	apps        *app.Service
+	infra       *infra.Service
+	opts        Options
+	now         func() time.Time
+	newID       func() string
+	healthQueue chan string
 }
 
 // New constructs the release service. The app and infra services are required dependencies:
@@ -87,6 +92,9 @@ func New(pool *pgxpool.Pool, pub *events.Publisher, apps *app.Service, infraServ
 	opts Options) *Service {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
+	}
+	if opts.HealthWindow <= 0 {
+		opts.HealthWindow = 2 * time.Minute
 	}
 	if opts.RolloutTimeout <= 0 {
 		opts.RolloutTimeout = 2 * time.Minute
@@ -108,8 +116,9 @@ func New(pool *pgxpool.Pool, pub *events.Publisher, apps *app.Service, infraServ
 	}
 	return &Service{
 		pool: pool, pub: pub, apps: apps, infra: infraService, opts: opts,
-		now:   func() time.Time { return time.Now().UTC() },
-		newID: func() string { return uuid.NewString() },
+		now:         func() time.Time { return time.Now().UTC() },
+		newID:       func() string { return uuid.NewString() },
+		healthQueue: make(chan string, 256),
 	}
 }
 
@@ -227,6 +236,7 @@ type Release struct {
 	UpdatedAt      time.Time         `json:"updated_at"`
 	FinishedAt     *time.Time        `json:"finished_at,omitempty"`
 	Summary        ReleaseSummary    `json:"summary"`
+	HealthReceipt  *HealthReceipt    `json:"health_receipt,omitempty"`
 }
 
 // ReleaseSummary is a list item.
@@ -333,8 +343,8 @@ func mustPayload(value any) json.RawMessage {
 	return payload
 }
 
-// normaliseActor validates the change origin and resolves agent-initiated changes to the accountable workspace user.
-func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string, actor Actor) (Actor, error) {
+// ResolveActor validates the change origin and resolves the accountable workspace user.
+func (s *Service) ResolveActor(ctx context.Context, workspaceID string, actor Actor) (Actor, error) {
 	actor.Kind = strings.TrimSpace(actor.Kind)
 	actor.ID = strings.TrimSpace(actor.ID)
 	actor.RunID = strings.TrimSpace(actor.RunID)
@@ -350,7 +360,7 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 		actor.RunID = ""
 		return actor, nil
 	case "agent":
-		if actor.RunID == "" {
+		if !isUUID(actor.RunID) {
 			return Actor{}, errInvalid("actor", "agent_run_not_found")
 		}
 		var originUserID string
@@ -365,6 +375,9 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 		if err != nil {
 			return Actor{}, errUnavailable("")
 		}
+		if actor.UserID != "" && actor.UserID != originUserID {
+			return Actor{}, errInvalid("actor", "agent_run_not_found")
+		}
 		actor.UserID = originUserID
 		return actor, nil
 	default:
@@ -372,18 +385,28 @@ func (s *Service) normaliseActor(ctx context.Context, workspaceID, appID string,
 	}
 }
 
+type changeExecutor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func (s *Service) insertChange(ctx context.Context, q changeExecutor, changeID, workspaceID, appID, environmentID, kind, releaseID string,
+	actor Actor, target map[string]any, meta RequestMeta) error {
+	_, err := q.Exec(ctx, `
+		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state, release_id,
+		                             actor_kind, actor_id, agent_run_id, target, trace_id, started_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,'running',NULLIF($6,'')::uuid,$7,$8,NULLIF($9,'')::uuid,$10,$11,$12,$12)`,
+		changeID, workspaceID, appID, environmentID, kind, releaseID, actor.Kind, actor.ID, actor.RunID,
+		marshaled(target), traceOr(meta.TraceID, meta.RequestID), s.now())
+	return err
+}
+
 // beginChange claims the change slot for (app, environment). Only one in-flight change is allowed at a time;
 // on conflict it returns the in-flight record so callers can report "operations are serialized or explicitly conflicting"
 // instead of running external actions in parallel.
-func (s *Service) beginChange(ctx context.Context, workspaceID, appID, environmentID, kind string,
+func (s *Service) beginChange(ctx context.Context, workspaceID, appID, environmentID, kind, releaseID string,
 	actor Actor, target map[string]any, meta RequestMeta) (string, error) {
 	changeID := s.newID()
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO app_env_changes (id, workspace_id, app_id, environment_id, kind, state,
-		                             actor_kind, actor_id, agent_run_id, target, trace_id, started_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,'running',$6,$7,NULLIF($8,'')::uuid,$9,$10,$11,$11)`,
-		changeID, workspaceID, appID, environmentID, kind, actor.Kind, actor.ID, actor.RunID,
-		marshaled(target), traceOr(meta.TraceID, meta.RequestID), s.now())
+	err := s.insertChange(ctx, s.pool, changeID, workspaceID, appID, environmentID, kind, releaseID, actor, target, meta)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {

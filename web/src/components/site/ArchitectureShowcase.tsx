@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Boxes, Database, Laptop, Server, Shield, Terminal } from "lucide-react";
+import { ArrowRight, Boxes, Database, Laptop, MonitorDown, Server, Shield, Terminal } from "lucide-react";
 
 import { LogoMark } from "@/components/brand/Logo";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
@@ -21,8 +21,14 @@ type DeployTab = "compose" | "daemon" | "desktop";
 type ArchLayer = "clients" | "plane" | "execution";
 
 /** Full-width deep-forest self-hosting band with interactive topology and copy-ready commands. */
-export function ArchitectureShowcase({ downloadUrl }: { downloadUrl: string }) {
-  const { locale } = useI18n();
+export function ArchitectureShowcase({
+  downloadUrl,
+  onOpenDownload,
+}: {
+  downloadUrl: string;
+  onOpenDownload?: () => void;
+}) {
+  const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const { ref, visible } = useReveal();
 
@@ -259,7 +265,7 @@ cd podgents
                   className={cn(
                     "rounded-pill border px-3.5 py-1.5 text-small font-medium transition-all duration-200",
                     deployTab === tab.id
-                      ? "border-jade bg-brand-600 text-on-brand"
+                      ? "border-jade bg-brand-solid text-on-brand"
                       : "border-code-line bg-code-head text-code-muted hover:border-brand-500 hover:text-on-brand",
                   )}
                 >
@@ -272,16 +278,28 @@ cd podgents
                 ? "支持 Docker Compose 一键部署、裸机二进制运行、内网离线环境与桌面端开箱即用。"
                 : "Run with Docker Compose, bare-metal binary, air-gapped networks, or the all-in-one Desktop app."}
             </p>
-            <div>
-              <Button
-                variant="accent"
-                size="lg"
-                className="rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
-                onClick={() => navigate("docs/self-hosting")}
-              >
-                {zh ? "查看自部署与反代指南" : "Read self-hosting guide"}
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {deployTab === "desktop" && onOpenDownload ? (
+                <Button
+                  variant="accent"
+                  size="lg"
+                  className="rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  onClick={onOpenDownload}
+                >
+                  <MonitorDown className="size-4" aria-hidden="true" />
+                  {t("desktop.download")}
+                </Button>
+              ) : (
+                <Button
+                  variant="accent"
+                  size="lg"
+                  className="rounded-pill px-5 transition-transform duration-200 hover:-translate-y-0.5"
+                  onClick={() => navigate("docs/self-hosting")}
+                >
+                  {zh ? "查看自部署与反代指南" : "Read self-hosting guide"}
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Button>
+              )}
             </div>
           </div>
 

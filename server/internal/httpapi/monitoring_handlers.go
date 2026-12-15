@@ -58,31 +58,13 @@ func (s *Server) handleMachineMetricsWrite(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	for i := range payload.Samples {
-		sample := &payload.Samples[i]
-		if sample.Labels == nil {
-			sample.Labels = map[string]string{}
-		}
-		if sample.TargetKind == "" {
-			if sk := strings.TrimSpace(sample.Labels["podgents_scope_kind"]); sk != "" && sk != "workspace" {
-				sample.TargetKind = sk
-			} else {
-				sample.TargetKind = "machine"
-			}
-		}
-		if sample.TargetID == "" {
-			if sid := strings.TrimSpace(sample.Labels["podgents_scope_id"]); sid != "" {
-				sample.TargetID = sid
-			} else {
-				sample.TargetID = cred.MachineID
-			}
-		}
-		if _, exists := sample.Labels["machine_id"]; !exists {
-			sample.Labels["machine_id"] = cred.MachineID
-		}
+	authorizedSamples, err := s.Monitoring.AuthorizeMachineSamples(r.Context(), cred.WorkspaceID, cred.MachineID, payload.Samples)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
 	}
 
-	accepted, err := s.Monitoring.Store().Ingest(r.Context(), cred.WorkspaceID, payload.Samples)
+	accepted, err := s.Monitoring.Store().Ingest(r.Context(), cred.WorkspaceID, authorizedSamples)
 	if err != nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrUnavailable, nil))
 		return
@@ -299,17 +281,70 @@ func (s *Server) handleMonitoringConfigValidate(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"valid": true, "rendered_toml": rendered})
 }
 
+// authorizeMonitoringTargetRead allows callers with infra.read unconditionally, and allows
+// callers with app.metrics.read or app.read to query only their authorized app/container targets.
+func (s *Server) authorizeMonitoringTargetRead(r *http.Request, targetKinds, targetIDs, clusterIDs []string) ([]string, error) {
+	if s.can(r, v1.PermInfraRead, "") {
+		return targetKinds, nil
+	}
+	for _, cid := range clusterIDs {
+		if strings.TrimSpace(cid) != "" {
+			return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+		}
+	}
+	cleanKinds := make([]string, 0, len(targetKinds))
+	for _, raw := range targetKinds {
+		for _, part := range strings.Split(raw, ",") {
+			if k := strings.ToLower(strings.TrimSpace(part)); k != "" {
+				if k != "app" && k != "container" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+				}
+				cleanKinds = append(cleanKinds, k)
+			}
+		}
+	}
+	cleanIDs := make([]string, 0, len(targetIDs))
+	for _, raw := range targetIDs {
+		for _, part := range strings.Split(raw, ",") {
+			if id := strings.TrimSpace(part); id != "" {
+				cleanIDs = append(cleanIDs, id)
+			}
+		}
+	}
+	if len(cleanIDs) == 0 {
+		return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)})
+	}
+	for _, appID := range cleanIDs {
+		if !s.can(r, v1.PermAppMetrics, appID) && !s.can(r, v1.PermAppRead, appID) {
+			return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppMetrics)})
+		}
+	}
+	if len(cleanKinds) == 0 {
+		cleanKinds = []string{"app"}
+	}
+	return cleanKinds, nil
+}
+
 func (s *Server) handleMonitoringMetricsList(w http.ResponseWriter, r *http.Request) {
 	if s.Monitoring == nil {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	q := r.URL.Query()
+	targetKind := strings.TrimSpace(q.Get("target_kind"))
+	targetID := strings.TrimSpace(q.Get("target_id"))
+	allowedKinds, err := s.authorizeMonitoringTargetRead(r, []string{targetKind}, []string{targetID}, nil)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	q := r.URL.Query()
-	items, err := s.Monitoring.Store().ListMetrics(r.Context(), pathParam(r, "workspace_id"), q.Get("target_kind"), q.Get("target_id"), q.Get("q"))
+	if targetKind == "" && len(allowedKinds) > 0 {
+		targetKind = allowedKinds[0]
+	}
+	if targetKind == "container" {
+		targetKind = "app"
+	}
+	items, err := s.Monitoring.Store().ListMetrics(r.Context(), pathParam(r, "workspace_id"), targetKind, targetID, q.Get("q"))
 	if err != nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrUnavailable, nil))
 		return
@@ -323,12 +358,18 @@ func (s *Server) handleMonitoringLabelsList(w http.ResponseWriter, r *http.Reque
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
+	q := r.URL.Query()
+	targetKind := strings.TrimSpace(q.Get("target_kind"))
+	targetID := strings.TrimSpace(q.Get("target_id"))
+	allowedKinds, err := s.authorizeMonitoringTargetRead(r, []string{targetKind}, []string{targetID}, nil)
+	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	q := r.URL.Query()
-	items, err := s.Monitoring.Store().ListLabels(r.Context(), pathParam(r, "workspace_id"), q.Get("metric"), q.Get("target_kind"), q.Get("target_id"))
+	if targetKind == "" && len(allowedKinds) > 0 {
+		targetKind = allowedKinds[0]
+	}
+	items, err := s.Monitoring.Store().ListLabels(r.Context(), pathParam(r, "workspace_id"), q.Get("metric"), targetKind, targetID)
 	if err != nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrUnavailable, nil))
 		return
@@ -340,10 +381,6 @@ func (s *Server) handleMonitoringLabelsList(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleMonitoringQuery(w http.ResponseWriter, r *http.Request) {
 	if s.Monitoring == nil {
 		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
 		return
 	}
 	q := r.URL.Query()
@@ -358,6 +395,11 @@ func (s *Server) handleMonitoringQuery(w http.ResponseWriter, r *http.Request) {
 	clusterIDs := make([]string, 0, len(q["cluster_id"])+len(q["cluster_ids"]))
 	clusterIDs = append(clusterIDs, q["cluster_id"]...)
 	clusterIDs = append(clusterIDs, q["cluster_ids"]...)
+	targetKinds, err := s.authorizeMonitoringTargetRead(r, q["target_kind"], targetIDs, clusterIDs)
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	var labelIn map[string][]string
 	for _, raw := range q["label"] {
 		k, v, ok := strings.Cut(raw, "=")
@@ -377,7 +419,7 @@ func (s *Server) handleMonitoringQuery(w http.ResponseWriter, r *http.Request) {
 	req := monitoring.QueryRequest{
 		WorkspaceID: pathParam(r, "workspace_id"),
 		MetricName:  metric,
-		TargetKinds: q["target_kind"],
+		TargetKinds: targetKinds,
 		TargetIDs:   targetIDs,
 		ClusterIDs:  clusterIDs,
 		Plugin:      strings.TrimSpace(q.Get("plugin")),
@@ -397,6 +439,18 @@ func (s *Server) handleMonitoringQuery(w http.ResponseWriter, r *http.Request) {
 	if rawStep := strings.TrimSpace(q.Get("step")); rawStep != "" {
 		if secs, err := strconv.Atoi(rawStep); err == nil && secs > 0 {
 			req.StepSeconds = secs
+		}
+	}
+	rawLimit := strings.TrimSpace(q.Get("limit"))
+	if rawLimit == "" {
+		rawLimit = strings.TrimSpace(q.Get("series_limit"))
+	}
+	if rawLimit != "" {
+		if lim, err := strconv.Atoi(rawLimit); err == nil && lim > 0 {
+			if lim > 500 {
+				lim = 500
+			}
+			req.Limit = lim
 		}
 	}
 	out, err := s.Monitoring.Store().QueryRange(r.Context(), req)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +33,8 @@ type State struct {
 	IdleSleepMinutes  int        `json:"idle_sleep_minutes"`
 	MountWorkspace    bool       `json:"mount_workspace"`
 	Image             string     `json:"image,omitempty"`
+	RunningImage      string     `json:"running_image,omitempty"`
+	ImageDigest       string     `json:"image_digest,omitempty"`
 	Progress          int        `json:"progress,omitempty"`
 	ProgressPhase     string     `json:"progress_phase,omitempty"`
 	CanSetup          bool       `json:"can_setup,omitempty"`
@@ -51,6 +54,10 @@ type State struct {
 	WorkspaceMount    string     `json:"workspace_mount,omitempty"`
 	StartedAt         *time.Time `json:"started_at,omitempty"`
 	LastActivityAt    *time.Time `json:"last_activity_at,omitempty"`
+	LastTopicID       string     `json:"last_topic_id,omitempty"`
+	LastTopicTitle    string     `json:"last_topic_title,omitempty"`
+	LastAgentID       string     `json:"last_agent_id,omitempty"`
+	LastAgentName     string     `json:"last_agent_name,omitempty"`
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
@@ -78,6 +85,8 @@ func (s State) PublicStatus() v1.VirtualDesktopStatus {
 		IdleSleepMinutes:  s.IdleSleepMinutes,
 		MountWorkspace:    s.MountWorkspace,
 		Image:             s.Image,
+		RunningImage:      s.RunningImage,
+		ImageDigest:       s.ImageDigest,
 		Progress:          progress,
 		ProgressPhase:     s.ProgressPhase,
 		CanSetup:          s.CanSetup,
@@ -278,7 +287,10 @@ func ProbeStreamHealth(ctx context.Context, port int) (StreamHealth, bool) {
 	if err != nil {
 		return StreamHealth{}, false
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK {
 		return StreamHealth{}, false
 	}

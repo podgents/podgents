@@ -88,12 +88,15 @@
       "succeeded",
       "failed",
       "blocked",
+      "cancelled",
       "unknown"
     ],
     "succeeded": [],
     "unknown": [
+      "queued",
       "succeeded",
-      "failed"
+      "failed",
+      "cancelled"
     ]
   },
   "message": {
@@ -112,11 +115,15 @@
   },
   "node": {
     "drain_failed": [
+      "ready",
       "not_ready",
-      "draining"
+      "draining",
+      "removing",
+      "removed"
     ],
     "drained": [
       "ready",
+      "not_ready",
       "removing",
       "removed"
     ],

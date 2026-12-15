@@ -12,9 +12,8 @@ import { useFormat } from "@/lib/useFormat";
 /**
  * Branch and commit pickers for the deploy dialog.
  *
- * A repository can expose hundreds of branches and dozens of commits, so both are chosen from a
- * filtered list: a reference is never typed in by hand, and search matches a substring of any
- * field shown in the row (name, SHA, author).
+ * Searches remote branches and commits in place while allowing manual branch names or
+ * 7-40 character commit SHAs when a reference is not in the fetched page or the hosting API is unavailable.
  */
 
 /** Shared trigger shape, matching the Select control so the dialog keeps one input rhythm. */
@@ -86,10 +85,13 @@ export function BranchPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
+  const trimmedQuery = query.trim();
   const filtered = useMemo(
     () => branches.filter((branch) => matches(query, branch.name, branch.commit_sha)),
     [branches, query],
   );
+  const canUseCustomBranch =
+    Boolean(trimmedQuery) && !branches.some((branch) => branch.name === trimmedQuery);
 
   const choose = (branch: string) => {
     onChange(branch);
@@ -98,6 +100,7 @@ export function BranchPicker({
 
   return (
     <Popover
+      modal
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
@@ -123,9 +126,9 @@ export function BranchPicker({
         <Command shouldFilter={false} loop>
           <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchBranch")} />
           <CommandList className="max-h-[260px] overflow-y-auto overscroll-contain p-1.5">
-            {branches.length === 0 && loading ? (
+            {branches.length === 0 && loading && !canUseCustomBranch ? (
               <Notice>{t("common.loading")}</Notice>
-            ) : branches.length === 0 && failure ? (
+            ) : branches.length === 0 && failure && !canUseCustomBranch ? (
               <Notice
                 action={
                   <button type="button" onClick={onRetry} className="font-medium text-brand-500 hover:text-brand-600">
@@ -135,10 +138,22 @@ export function BranchPicker({
               >
                 {t("apps.deploy.branchesUnavailable")}
               </Notice>
-            ) : filtered.length === 0 ? (
+            ) : filtered.length === 0 && !canUseCustomBranch ? (
               <Notice>{t("apps.deploy.noMatchingBranch")}</Notice>
             ) : (
               <CommandGroup>
+                {canUseCustomBranch ? (
+                  <CommandItem
+                    value={`__custom__:${trimmedQuery}`}
+                    onSelect={() => choose(trimmedQuery)}
+                    className="justify-between font-mono text-mini"
+                  >
+                    <span className="truncate">{t("apps.deploy.useCustomBranch", { value: trimmedQuery })}</span>
+                    {trimmedQuery === value ? (
+                      <Check className="ic h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
+                    ) : null}
+                  </CommandItem>
+                ) : null}
                 {filtered.map((branch) => (
                   <CommandItem
                     key={branch.name}
@@ -186,6 +201,10 @@ export function CommitPicker({
 
   const head = commits[0];
   const selected = commits.find((commit) => commit.sha === value);
+  const trimmedQuery = query.trim();
+  const isManualCommitSha = /^[0-9a-fA-F]{7,40}$/.test(trimmedQuery);
+  const canUseCustomCommit =
+    isManualCommitSha && !commits.some((commit) => commit.sha.toLowerCase() === trimmedQuery.toLowerCase());
   const headMatches = matches(query, t("apps.deploy.latestOnBranch"));
   const filtered = useMemo(
     () => commits.filter((commit) => matches(query, commit.title, commit.short_sha, commit.sha, commit.author)),
@@ -199,6 +218,7 @@ export function CommitPicker({
 
   return (
     <Popover
+      modal
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
@@ -214,11 +234,11 @@ export function CommitPicker({
           aria-label={t("apps.deploy.selectCommit")}
           className={TRIGGER}
         >
-          <span className="min-w-0 flex-1 truncate">
-            {selected ? selected.title : t("apps.deploy.latestOnBranch")}
+          <span className={cn("min-w-0 flex-1 truncate", !selected && value && "font-mono")}>
+            {selected ? selected.title : value || t("apps.deploy.latestOnBranch")}
           </span>
           <span className="flex-none font-mono text-micro text-ink-3">
-            {selected?.short_sha ?? head?.short_sha ?? ""}
+            {selected?.short_sha ?? (value ? value.slice(0, 7) : head?.short_sha ?? "")}
           </span>
           <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
         </button>
@@ -227,9 +247,9 @@ export function CommitPicker({
         <Command shouldFilter={false} loop>
           <SearchRow value={query} onChange={setQuery} placeholder={t("apps.deploy.searchCommit")} />
           <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain p-1.5">
-            {commits.length === 0 && loading ? (
+            {commits.length === 0 && loading && !canUseCustomCommit ? (
               <Notice>{t("common.loading")}</Notice>
-            ) : commits.length === 0 && failure ? (
+            ) : commits.length === 0 && failure && !canUseCustomCommit ? (
               <Notice
                 action={
                   <button type="button" onClick={onRetry} className="font-medium text-brand-500 hover:text-brand-600">
@@ -239,10 +259,22 @@ export function CommitPicker({
               >
                 {t("apps.deploy.commitsUnavailable")}
               </Notice>
-            ) : !headMatches && filtered.length === 0 ? (
+            ) : !headMatches && filtered.length === 0 && !canUseCustomCommit ? (
               <Notice>{t("apps.deploy.noMatchingCommit")}</Notice>
             ) : (
               <CommandGroup>
+                {canUseCustomCommit ? (
+                  <CommandItem
+                    value={`__custom__:${trimmedQuery}`}
+                    onSelect={() => choose(trimmedQuery)}
+                    className="justify-between font-mono text-mini"
+                  >
+                    <span className="truncate">{t("apps.deploy.useCustomCommit", { value: trimmedQuery })}</span>
+                    {trimmedQuery === value ? (
+                      <Check className="ic h-3.5 w-3.5 flex-none text-brand-500" aria-hidden="true" />
+                    ) : null}
+                  </CommandItem>
+                ) : null}
                 {headMatches ? (
                   <CommandItem value={BRANCH_HEAD} onSelect={() => choose("")} className="justify-between text-mini">
                     <span className="truncate">{t("apps.deploy.latestOnBranch")}</span>

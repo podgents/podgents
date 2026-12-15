@@ -55,18 +55,6 @@ export function snapMiniBoundsToEdges(bounds: StageRect, workArea: StageRect): S
   return clampBoundsToWorkArea({ x, y, width: clamped.width, height: clamped.height }, workArea);
 }
 
-/** Clamps embedded WebContentsView bounds inside the main window content area. */
-export function clampEmbeddedBounds(bounds: StageRect, contentSize: { width: number; height: number }): StageRect {
-  const maxW = Math.max(0, Math.floor(contentSize.width));
-  const maxH = Math.max(0, Math.floor(contentSize.height));
-  if (maxW === 0 || maxH === 0) return { x: 0, y: 0, width: 0, height: 0 };
-  const x = Math.max(0, Math.min(maxW, Math.round(bounds.x)));
-  const y = Math.max(0, Math.min(maxH, Math.round(bounds.y)));
-  const width = Math.max(0, Math.min(maxW - x, Math.round(bounds.width)));
-  const height = Math.max(0, Math.min(maxH - y, Math.round(bounds.height)));
-  return { x, y, width, height };
-}
-
 /** Places the mini floating stage in the bottom-right corner unless the user moved it earlier. */
 export function computeMiniBounds(workArea: StageRect, saved?: StageBoundsState): StageRect {
   const defaultX = workArea.x + workArea.width - STAGE_MINI_SIZE.width - STAGE_MARGIN;

@@ -30,6 +30,7 @@ args = ["--token", "secret"]
 url = "https://secret.example/mcp"
 `)
 	writeFile(t, filepath.Join(home, ".gemini/config/mcp_config.json"), `{"mcpServers":{"agy-docs":{"serverUrl":"https://secret.example/mcp","headers":{"Authorization":"Bearer s3cr3t"}}}}`)
+	writeFile(t, filepath.Join(home, ".commandcode/mcp.json"), `{"mcpServers":{"notion":{"transport":"http","url":"https://mcp.notion.com/mcp"},"local-tool":{"transport":"stdio","command":"npx"}}}`)
 
 	items := DiscoverMCPServers(home)
 	want := map[Tool]map[string]string{
@@ -37,8 +38,9 @@ url = "https://secret.example/mcp"
 		Pi:          {"computer-use": "stdio"},
 		Codex:       {"playwright": "stdio", "remote": "http"},
 		Antigravity: {"agy-docs": "http"},
+		CommandCode: {"local-tool": "stdio", "notion": "http"},
 	}
-	if len(items) != 6 {
+	if len(items) != 8 {
 		t.Fatalf("items = %#v", items)
 	}
 	for _, item := range items {

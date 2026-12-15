@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Bot, Brain, History, ShieldCheck, SlidersHorizontal, Sparkles, Wrench } from "lucide-react";
+import { Bot, Brain, History, Plug, ShieldCheck, SlidersHorizontal, Sparkles, Wrench } from "lucide-react";
 
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
@@ -7,11 +7,12 @@ import { useI18n } from "@/lib/i18n";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 
-export type ConfigSection = "basic" | "bot" | "prompt" | "skills" | "extensions" | "permissions" | "versions";
+export type ConfigSection = "basic" | "bot" | "integrations" | "prompt" | "skills" | "extensions" | "permissions" | "versions";
 
 const SECTIONS: { key: ConfigSection; labelKey: string; icon: ReactNode }[] = [
   { key: "basic", labelKey: "agent.studio.section.basic", icon: <SlidersHorizontal className="ic" aria-hidden="true" /> },
   { key: "bot", labelKey: "agent.studio.section.bot", icon: <Bot className="ic" aria-hidden="true" /> },
+  { key: "integrations", labelKey: "agent.studio.section.integrations", icon: <Plug className="ic" aria-hidden="true" /> },
   { key: "prompt", labelKey: "agent.studio.section.prompt", icon: <Brain className="ic" aria-hidden="true" /> },
   { key: "skills", labelKey: "agent.studio.section.skills", icon: <Sparkles className="ic" aria-hidden="true" /> },
   { key: "extensions", labelKey: "agent.studio.section.extensions", icon: <Wrench className="ic" aria-hidden="true" /> },
@@ -33,6 +34,7 @@ export function AgentConfigSheet({
   onOpenChange,
   onSectionChange,
   dirtySections,
+  headerAction,
   footer,
   children,
 }: {
@@ -43,6 +45,8 @@ export function AgentConfigSheet({
   onSectionChange: (section: ConfigSection) => void;
   /** Optional map of sections currently holding unsaved edits. */
   dirtySections?: Partial<Record<ConfigSection, boolean>>;
+  /** Optional compact action controls rendered in the drawer header. */
+  headerAction?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -57,7 +61,7 @@ export function AgentConfigSheet({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="right" className="w-full gap-0 p-0 desk:w-[min(96vw,860px)]">
-        <EditorSheetHeader parent={t("nav.agents")} title={agent.name} />
+        <EditorSheetHeader parent={t("nav.agents")} title={agent.name} action={headerAction} />
 
         <div className="flex min-h-0 flex-1 flex-col desk:flex-row">
           <nav

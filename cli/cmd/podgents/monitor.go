@@ -195,11 +195,91 @@ func runMonitorConfigUpdate(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	body, err := buildMonitorConfigBody(inv)
-	if err != nil {
-		return inv.out.Error(err)
+	path := "/api/v1/workspaces/" + url.PathEscape(ws) + "/monitoring/configs/" + url.PathEscape(id)
+	var body map[string]any
+	if inv.flags.String("config-file") != "" {
+		body, err = buildMonitorConfigBody(inv)
+		if err != nil {
+			return inv.out.Error(err)
+		}
+	} else {
+		existingRaw, _, getErr := inv.call(http.MethodGet, path, nil, nil)
+		if getErr != nil {
+			return inv.out.Error(getErr)
+		}
+		var existing map[string]any
+		if err := json.Unmarshal(existingRaw, &existing); err != nil {
+			return inv.out.Error(err)
+		}
+		body = map[string]any{}
+		for _, key := range []string{
+			"name", "plugin", "scope_kind", "scope_id", "mode",
+			"enabled", "interval_seconds", "labels", "form_values", "raw_toml",
+		} {
+			if val, ok := existing[key]; ok {
+				body[key] = val
+			}
+		}
+		if inv.flags.Changed("name") {
+			body["name"] = inv.flags.String("name")
+		}
+		if inv.flags.Changed("plugin") {
+			body["plugin"] = inv.flags.String("plugin")
+		}
+		if inv.flags.Changed("scope-kind") {
+			body["scope_kind"] = inv.flags.String("scope-kind")
+		}
+		if inv.flags.Changed("scope-id") {
+			if sid := inv.flags.String("scope-id"); sid != "" {
+				body["scope_id"] = sid
+			} else {
+				delete(body, "scope_id")
+			}
+		}
+		if inv.flags.Changed("mode") {
+			body["mode"] = inv.flags.String("mode")
+		}
+		if inv.flags.Changed("interval") {
+			body["interval_seconds"] = inv.flags.Int("interval")
+		}
+		if inv.flags.Changed("disabled") {
+			body["enabled"] = !inv.flags.Bool("disabled")
+		}
+		if inv.flags.Changed("form-file") {
+			rawForm, readErr := inv.readInput("form-file", "plugin form values JSON")
+			if readErr != nil {
+				return inv.out.Error(readErr)
+			}
+			var form map[string]any
+			if err := json.Unmarshal([]byte(rawForm), &form); err != nil {
+				return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_form_values"})
+			}
+			body["form_values"] = form
+		}
+		if inv.flags.Changed("toml-file") {
+			rawTOML, readErr := inv.readInput("toml-file", "Categraf TOML config")
+			if readErr != nil {
+				return inv.out.Error(readErr)
+			}
+			body["raw_toml"] = rawTOML
+			if !inv.flags.Changed("mode") && (body["mode"] == "" || body["mode"] == "form") {
+				body["mode"] = "raw"
+			}
+		}
+		if inv.flags.Changed("labels") {
+			labels := map[string]string{}
+			if labelsRaw := inv.flags.String("labels"); labelsRaw != "" {
+				for _, pair := range strings.Split(labelsRaw, ",") {
+					k, v, ok := strings.Cut(pair, "=")
+					if ok && strings.TrimSpace(k) != "" {
+						labels[strings.TrimSpace(k)] = strings.TrimSpace(v)
+					}
+				}
+			}
+			body["labels"] = labels
+		}
 	}
-	raw, _, err := inv.call(http.MethodPut, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/configs/"+url.PathEscape(id), nil, body)
+	raw, _, err := inv.call(http.MethodPut, path, nil, body)
 	if err != nil {
 		return inv.out.Error(err)
 	}
@@ -213,6 +293,9 @@ func runMonitorConfigDelete(inv *invocation) int {
 	}
 	id, err := inv.arg(0, "config-id")
 	if err != nil {
+		return inv.out.Error(err)
+	}
+	if err := inv.requireYes("monitor config delete"); err != nil {
 		return inv.out.Error(err)
 	}
 	_, _, err = inv.call(http.MethodDelete, "/api/v1/workspaces/"+url.PathEscape(ws)+"/monitoring/configs/"+url.PathEscape(id), nil, nil)
@@ -247,8 +330,19 @@ func runMonitorMetrics(inv *invocation) int {
 	if v := inv.flags.String("target-kind"); v != "" {
 		q.Set("target_kind", v)
 	}
-	if v := inv.flags.String("target-id"); v != "" {
+	if v := inv.flags.String("target-ids"); v != "" {
+		q.Set("target_ids", v)
+	} else if v := inv.flags.String("target-id"); v != "" {
 		q.Set("target_id", v)
+	}
+	for _, rawLabel := range inv.flags.Strings("label") {
+		k, v, ok := strings.Cut(rawLabel, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_label_filter"})
+		}
+		q.Add("label", k+"="+v)
 	}
 	if v := inv.flags.String("query"); v != "" {
 		q.Set("q", v)
@@ -274,8 +368,19 @@ func runMonitorQuery(inv *invocation) int {
 	if v := inv.flags.String("target-kind"); v != "" {
 		q.Set("target_kind", v)
 	}
-	if v := inv.flags.String("target-id"); v != "" {
+	if v := inv.flags.String("target-ids"); v != "" {
+		q.Set("target_ids", v)
+	} else if v := inv.flags.String("target-id"); v != "" {
 		q.Set("target_id", v)
+	}
+	for _, rawLabel := range inv.flags.Strings("label") {
+		k, v, ok := strings.Cut(rawLabel, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "invalid_label_filter"})
+		}
+		q.Add("label", k+"="+v)
 	}
 	if v := inv.flags.String("from"); v != "" {
 		q.Set("from", v)

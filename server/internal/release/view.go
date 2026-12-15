@@ -102,6 +102,11 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 	item.Summary.CommitMessage = commitMessage
 	item.Summary.CommitAuthor = commitAuthor
 	item.Summary.CommitAt = utcPointer(commitAt)
+	if item.State == "succeeded" || item.State == "partial" {
+		if err := s.loadHealth(ctx, workspaceID, &item); err != nil {
+			return Release{}, err
+		}
+	}
 	return item, nil
 }
 
@@ -209,13 +214,16 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 	if s.apps == nil || s.infra == nil {
 		return Release{}, errUnavailable("service_not_configured")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Release{}, err
 	}
 	current, err := s.loadRelease(ctx, workspaceID, appID, releaseID)
 	if err != nil {
 		return Release{}, err
+	}
+	if hasReason(current.Reasons, "stale_receipt") {
+		return Release{}, errConflict("stale_receipt", nil)
 	}
 	switch current.State {
 	case "partial", "failed":
@@ -240,7 +248,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 		})
 	}
 	// Secret refs in the original snapshot must be available; otherwise block instead of using current secrets.
-	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, current.Snapshot.SecretBindings, current.Snapshot.Config.Components); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, appID, current.EnvironmentID, current.Snapshot.SecretBindings, current.Snapshot.Config.Components); len(missing) > 0 {
 		return Release{}, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{
 			"release_id": current.ID, "keys": missing,
 			"detail": "原发布快照的敏感引用已不可用，重试不会套用当前秘密",
@@ -281,7 +289,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 		"retry_of": current.ID, "cluster_ids": targetClusterIDs(retryable),
 		"reuse_snapshot": current.SnapshotDigest,
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, current.EnvironmentID, "retry_failed",
+	changeID, err := s.beginChange(ctx, workspaceID, appID, current.EnvironmentID, "retry_failed", releaseID,
 		actor, changeTarget, meta)
 	if err != nil {
 		return Release{}, err
@@ -298,7 +306,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 	for _, target := range retryable {
 		if _, err := s.pool.Exec(ctx, `
 			UPDATE release_targets
-			SET state = 'pending', error = NULL, attempt = attempt + 1, updated_at = $3,
+			SET state = 'pending', error = NULL, finished_at = NULL, attempt = attempt + 1, updated_at = $3,
 			    evidence = jsonb_set(coalesce(evidence, '{}'::jsonb), '{previous_failure}',
 			                         coalesce(error, '{}'::jsonb))
 			WHERE workspace_id = $1 AND id = $2`,
@@ -317,7 +325,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 	retrySnapshot.ExitedTargets = exitedSubset(current.Snapshot.ExitedTargets, targetClusterIDs(retryable))
 	s.executeForTargets(ctx, workspaceID, targetRun{
 		ReleaseID: releaseID, AppID: appID, EnvironmentID: current.EnvironmentID,
-		Actor: actor, Meta: meta,
+		Intent: current.Intent, Actor: actor, Meta: meta,
 	}, retrySnapshot, changeID, targetClusterIDs(retryable))
 	return s.loadRelease(ctx, workspaceID, appID, releaseID)
 }

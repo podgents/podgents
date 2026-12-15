@@ -1,6 +1,12 @@
 [
   {
     "required_subject": [
+      "agent_id"
+    ],
+    "type": "agent.integration.updated"
+  },
+  {
+    "required_subject": [
       "app_id",
       "build_id"
     ],
@@ -95,6 +101,13 @@
       "message_id"
     ],
     "type": "message.failed"
+  },
+  {
+    "required_subject": [
+      "topic_id",
+      "message_id"
+    ],
+    "type": "message.interacted"
   },
   {
     "required_subject": [

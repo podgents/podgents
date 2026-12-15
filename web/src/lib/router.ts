@@ -17,6 +17,7 @@ export const SETTINGS_SECTIONS = [
   "repositories",
   "modelService",
   "modelUsage",
+  "audit",
   "workspace",
 ] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
@@ -39,6 +40,8 @@ export type Route =
   | { name: "reset-password"; token: string | null }
   | { name: "oauth"; provider: string; code: string | null; state: string | null }
   | { name: "invite"; token: string | null }
+  /** External integration account bind confirmation (`#/integrations/feishu/bind?token=…`). */
+  | { name: "integration-bind"; provider: string; token: string | null }
   /** CLI browser pairing (`#/cli-login?state=…`), not a navigation route. */
   | { name: "cli-login"; state: string | null; redirectUri: string | null; challenge: string | null }
   | { name: "new-workspace" }
@@ -195,6 +198,9 @@ export function parseRoute(location: string): Route {
       };
     case "invitations":
       if (tail === "accept") return { name: "invite", token: query.get("token") };
+      return { name: "not-found", path };
+    case "integrations":
+      if (tail && rest[0] === "bind") return { name: "integration-bind", provider: tail, token: query.get("token") };
       return { name: "not-found", path };
     case "new-workspace":
       return { name: "new-workspace" };

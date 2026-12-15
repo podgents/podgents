@@ -83,16 +83,68 @@ interface DesktopLiveStageSessionSummary {
   id: string;
   kind: "browser" | "desktop" | "virtual";
   title: string;
+  sessionName?: string;
+  url?: string;
+  appName?: string;
+  windowTitle?: string;
+  lastCommand?: string;
+  status?: "running" | "idle" | "error";
+  recentActions?: string[];
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
   active: boolean;
+  updatedAt?: number;
 }
 
-interface DesktopLiveStageEmbeddedBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
+type DesktopForegroundState =
+  | {
+      kind: "pending";
+      id: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      requestedAt: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "active";
+      leaseId: string;
+      appName: string;
+      windowId?: string;
+      windowTitle?: string;
+      reason?: string;
+      command?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      topicTitle?: string;
+      previousApp?: string;
+      previousWindowTitle?: string;
+      approvedAt: number;
+      actionAt?: number;
+      expiresAt: number;
+      queuedCount: number;
+    }
+  | {
+      kind: "notice";
+      outcome: "restored" | "reclaimed" | "denied" | "expired";
+      appName: string;
+      previousApp?: string;
+      agentId?: string;
+      agentName?: string;
+      topicId?: string;
+      at: number;
+    };
 
 interface DesktopLiveStageStatus {
   enabled: boolean;
@@ -102,8 +154,13 @@ interface DesktopLiveStageStatus {
   sessionCount: number;
   activeSessionTitle?: string;
   activeSessionKind?: "browser" | "desktop" | "virtual";
+  activeSessionTopicId?: string;
+  activeSessionTopicTitle?: string;
+  activeSessionAgentId?: string;
+  activeSessionAgentName?: string;
   foregroundPending: boolean;
   foregroundActive: boolean;
+  foreground?: DesktopForegroundState | null;
   sessions: DesktopLiveStageSessionSummary[];
   desktopCursorOverlay: boolean;
   supportsDesktopCursorOverlay: boolean;
@@ -206,8 +263,6 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
       ipcRenderer.invoke("podgents:live-stage:set-enabled", enabled) as Promise<DesktopLiveStageStatus>,
     setPresentation: (presentation: "embedded" | "floating") =>
       ipcRenderer.invoke("podgents:live-stage:set-presentation", presentation) as Promise<DesktopLiveStageStatus>,
-    setEmbeddedBounds: (bounds: DesktopLiveStageEmbeddedBounds | null) =>
-      ipcRenderer.invoke("podgents:live-stage:set-embedded-bounds", bounds) as Promise<boolean>,
     selectSession: (sessionId: string) =>
       ipcRenderer.invoke("podgents:live-stage:select-session", sessionId) as Promise<DesktopLiveStageStatus>,
     setDesktopCursorOverlay: (enabled: boolean) =>
@@ -217,16 +272,23 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     open: (mode?: "mini" | "expanded", sessionId?: string) =>
       ipcRenderer.invoke("podgents:live-stage:open", mode, sessionId) as Promise<DesktopLiveStageStatus>,
     hide: () => ipcRenderer.invoke("podgents:live-stage:hide") as Promise<DesktopLiveStageStatus>,
+    approveForeground: (id?: string) =>
+      ipcRenderer.invoke("podgents:live-stage:approve-foreground", id) as Promise<boolean>,
+    denyForeground: (id?: string) =>
+      ipcRenderer.invoke("podgents:live-stage:deny-foreground", id) as Promise<boolean>,
+    reclaimForeground: () => ipcRenderer.invoke("podgents:live-stage:reclaim-foreground") as Promise<boolean>,
     onStatus: (callback: (status: DesktopLiveStageStatus) => void) => subscribe("podgents:live-stage:status", callback),
+    onOpenTopic: (callback: (topicId: string) => void) => subscribe("podgents:live-stage:open-topic", callback),
   },
   virtualDesktop: {
     status: () => ipcRenderer.invoke("podgents:vdesktop:status"),
     updateConfig: (patch: Record<string, unknown>) => ipcRenderer.invoke("podgents:vdesktop:config", patch),
     setup: () => ipcRenderer.invoke("podgents:vdesktop:setup"),
     openDockerDownload: () => ipcRenderer.invoke("podgents:vdesktop:open-docker-download") as Promise<boolean>,
-    start: () => ipcRenderer.invoke("podgents:vdesktop:start"),
+    prepare: (opts?: { pull?: boolean }) => ipcRenderer.invoke("podgents:vdesktop:prepare", opts),
+    start: (opts?: { pull?: boolean }) => ipcRenderer.invoke("podgents:vdesktop:start", opts),
     stop: () => ipcRenderer.invoke("podgents:vdesktop:stop"),
-    restart: () => ipcRenderer.invoke("podgents:vdesktop:restart"),
+    restart: (opts?: { pull?: boolean }) => ipcRenderer.invoke("podgents:vdesktop:restart", opts),
     reset: () => ipcRenderer.invoke("podgents:vdesktop:reset"),
     cancelPrepare: () => ipcRenderer.invoke("podgents:vdesktop:cancel-prepare") as Promise<boolean>,
     openInStage: (mode?: "mini" | "expanded") =>
@@ -391,8 +453,22 @@ function installDesktopChrome(): void {
     document.body.appendChild(strip);
 
     let lastBg = "";
+    let macStripScheduled = false;
+    let macStripRaf: number | null = null;
     const syncMacStrip = () => {
-      strip.hidden = Boolean(document.querySelector('[data-slot="sidebar"]') || findVisibleWorkspaceHeader());
+      const nextHidden = Boolean(document.querySelector('[data-slot="sidebar"]') || findVisibleWorkspaceHeader());
+      if (strip.hidden !== nextHidden) {
+        strip.hidden = nextHidden;
+      }
+    };
+    const scheduleMacStrip = () => {
+      if (macStripScheduled) return;
+      macStripScheduled = true;
+      macStripRaf = window.requestAnimationFrame(() => {
+        macStripScheduled = false;
+        macStripRaf = null;
+        syncMacStrip();
+      });
     };
     const syncMacTheme = () => {
       const palette = readChromePalette();
@@ -406,14 +482,25 @@ function installDesktopChrome(): void {
         });
       }
     };
-    new MutationObserver(syncMacStrip).observe(document.body, { childList: true, subtree: true });
-    new MutationObserver(syncMacTheme).observe(document.documentElement, {
+    const macBodyObserver = new MutationObserver(scheduleMacStrip);
+    macBodyObserver.observe(document.body, { childList: true, subtree: true });
+    const macThemeObserver = new MutationObserver(syncMacTheme);
+    macThemeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
-    window.addEventListener("resize", syncMacStrip);
+    window.addEventListener("resize", scheduleMacStrip);
     window.addEventListener("load", syncMacTheme);
     window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", syncMacTheme);
+    window.addEventListener("beforeunload", () => {
+      if (macStripScheduled && macStripRaf !== null) {
+        window.cancelAnimationFrame?.(macStripRaf);
+      }
+      macStripScheduled = false;
+      macStripRaf = null;
+      macBodyObserver.disconnect();
+      macThemeObserver.disconnect();
+    });
     syncMacStrip();
     syncMacTheme();
     return;

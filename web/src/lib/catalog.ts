@@ -1,6 +1,7 @@
 import { request, requestPage, type ClientConfig } from "./api";
 import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
+import type { AgentIntegrationSummary } from "./integrations";
 import type { VirtualDesktopPoolSummary } from "./vdesktop";
 
 /**
@@ -42,7 +43,8 @@ export type AgentTool =
   | "zeroclaw"
   | "cline"
   | "kilo"
-  | "goose";
+  | "goose"
+  | "command-code";
 export type VariableOperation = "keep" | "set" | "clear";
 
 /** Stable identifier for what changed in a config version; the UI supplies localized labels. */
@@ -416,6 +418,8 @@ export interface Agent {
   model_service?: ModelServiceSummary;
   /** Lightweight Bot summary when Bot mode has been configured for this agent. */
   bot?: BotSummary;
+  /** Lightweight external integrations summary hydrated on agent reads. */
+  integrations?: AgentIntegrationSummary[];
 }
 
 /** Whether the viewer may put an agent into a topic or roster; the server rejects the rest. */
@@ -574,6 +578,18 @@ interface ProjectWrite {
   avatar?: string;
   /** Public links; when omitted the server keeps existing values, an empty array clears them. */
   links?: string[];
+  /** Linked app IDs; when provided the server reconciles links atomically with project fields. */
+  apps?: string[];
+}
+
+/** Matches server-side project management authorization: collab.project.manage plus creator or admin/superadmin role. */
+export function canManageProject(
+  session: { user?: { id: string } | null; role?: string | null; can: (point: string) => boolean },
+  project: Pick<Project, "created_by">,
+): boolean {
+  if (!session.can("collab.project.manage")) return false;
+  if (session.role === "admin" || session.role === "superadmin") return true;
+  return Boolean(session.user?.id && project.created_by === session.user.id);
 }
 
 /**
@@ -653,6 +669,8 @@ export interface Machine {
     idle_sleep_minutes?: number;
     mount_workspace?: boolean;
     image?: string;
+    running_image?: string;
+    image_digest?: string;
     progress?: number;
     error_reason?: string;
   };
@@ -1144,6 +1162,7 @@ export const TOOL_META: Record<AgentTool, { name: string }> = {
   "cline": { name: "Cline CLI" },
   "kilo": { name: "Kilo Code CLI" },
   "goose": { name: "Goose" },
+  "command-code": { name: "Command Code" },
 };
 
 export const AGENT_TOOLS: AgentTool[] = [
@@ -1176,4 +1195,5 @@ export const AGENT_TOOLS: AgentTool[] = [
   "cline",
   "kilo",
   "goose",
+  "command-code",
 ];

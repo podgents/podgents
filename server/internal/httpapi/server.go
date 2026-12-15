@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/audit"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/botstage"
@@ -32,6 +34,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/infra"
 	"github.com/podgents/podgents/server/internal/install"
+	"github.com/podgents/podgents/server/internal/integration"
 	"github.com/podgents/podgents/server/internal/logstore"
 	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/mail"
@@ -56,6 +59,11 @@ import (
 // FileVisibility reports whether a user may access a file; false is treated as resource-not-found.
 type FileVisibility interface {
 	CanAccessFile(ctx context.Context, workspaceID, fileID, userID string) (bool, error)
+}
+
+// TopicVisibility reports whether a user may view a topic; used to filter workspace event streams.
+type TopicVisibility interface {
+	CanViewTopic(ctx context.Context, workspaceID, topicID, userID string) (bool, error)
 }
 
 // Server aggregates control-plane dependencies. All are interfaces or values so contract tests can inject them.
@@ -86,6 +94,8 @@ type Server struct {
 	Agents *agent.Service
 	// Bots manages always-on Bot mode, persistent memory, Open Work todos, followups, takeovers, and wakeups.
 	Bots *bot.Service
+	// Integrations manages extensible Agent external integrations (such as Feishu), external identity bindings, and personal push channels.
+	Integrations *integration.Service
 	// BotStage relays on-demand remote browser/desktop frames and single-controller input between Daemons and web clients.
 	BotStage *botstage.Service
 	// VDesktopPool manages dynamic multi-instance Docker virtual desktops and relays remote commands to host Daemons.
@@ -122,6 +132,8 @@ type Server struct {
 	Alerting *alerting.Service
 	// Ops provides responsible-agent assignments, autonomous alert triage, patrols, and action audit logs.
 	Ops *ops.Service
+	// Audit provides read-only workspace audit log queries.
+	Audit *audit.Service
 	// Stats, regionalization and export; nil makes the related endpoints return unavailable.
 	Stats *stats.Service
 	// Workflow automation recipes, schedules and execution history; nil makes the related endpoints return unavailable.
@@ -136,12 +148,19 @@ type Server struct {
 	Repositories *repository.Service
 	// FileVisibility is injected by the topic module so private topic attachments cannot be downloaded by unrelated members via generic file links.
 	FileVisibility FileVisibility
+	// TopicVisibility overrides Topics for event-stream visibility checks in unit tests; when nil, Topics is used.
+	TopicVisibility TopicVisibility
+	// ObserveModeCheck overrides Ops.IsObserveModeRun in unit tests.
+	ObserveModeCheck func(ctx context.Context, workspaceID, runID, topicID string) (bool, error)
 	// Now lets tests control time; zero means the current UTC time.
 	Now func() time.Time
 
 	// agentRules declares how protected routes treat run credentials (Agents), populated by Routes:
 	// each route declares the permission points it requires or that it only accepts interactive sessions. See agent_rules.go.
 	agentRules map[string]agentRule
+
+	desktopReleasesOnce sync.Once
+	desktopReleases     *desktopReleaseResolver
 }
 
 // New constructs the server.
@@ -167,6 +186,7 @@ func New(cfg config.Config, journal events.Journal, hub *events.Hub, resolver au
 		Logger:            logger,
 		OnControlReleased: srv.onStageControlReleased,
 	})
+	srv.desktopReleases = newDesktopReleaseResolver(srv.now)
 	return srv
 }
 
@@ -177,10 +197,11 @@ func (s *Server) Routes() http.Handler {
 	router := chi.NewRouter()
 	router.Use(s.withRequestContext)
 	router.Use(s.securityHeaders)
-	router.Use(s.recoverPanic)
 	router.Use(s.logRequests)
-	// Innermost: the access log keeps recording the encoded bytes that actually reach the client.
+	// Wrap compression outside panic recovery so panics become 500 error responses before
+	// gzipWriter commits headers, while the access log still records encoded wire bytes.
 	router.Use(s.compressJSON)
+	router.Use(s.recoverPanic)
 
 	router.Get("/healthz", s.handleHealth)
 	router.Get("/readyz", s.handleReady)
@@ -189,6 +210,7 @@ func (s *Server) Routes() http.Handler {
 
 	router.Route("/api/v1", func(api chi.Router) {
 		api.Get("/meta", s.handleMeta)
+		api.Get("/desktop/release", s.handleDesktopRelease)
 		// SSH gateway connection metadata and the WebSocket transport. The handshake endpoint
 		// authenticates its own bearer token before upgrading; the SSH layer authorizes targets.
 		api.Get("/shell/gateway", s.handleShellGateway)
@@ -237,6 +259,8 @@ func (s *Server) Routes() http.Handler {
 		api.Post("/machines/vdesktop/commands/{command_id}/result", s.handlePostVDesktopResult)
 		// Signed inbound Bot webhooks: authenticated by Standard Webhooks HMAC-SHA256 signature and replay protection, not user sessions.
 		api.Post("/webhooks/bot/{path_token}", s.handleReceiveBotWebhook)
+		// Inbound Feishu event and interactive card callbacks authenticated by path token and Feishu signature/verification token.
+		api.Post("/integrations/feishu/events/{path_token}", s.handleFeishuEventCallback)
 		// Run scheduling protocol: claim, lease renewal, start, input, result, reconcile and tool authorization.
 		api.Post("/machines/runs/claim", s.handleClaimRun)
 		api.Post("/machines/runs/{run_id}/lease", s.handleRenewRunLease)
@@ -282,6 +306,9 @@ func (s *Server) Routes() http.Handler {
 			s.route(protected, http.MethodGet, "/me", human(), s.handleMe)
 			s.route(protected.With(s.idempotent("user")), http.MethodPatch, "/me", human(), s.handleUpdateMe)
 			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/auth/invitations/accept", human(), s.handleAcceptInvitation)
+			// External account binding confirmation (interactive human session only).
+			s.route(protected, http.MethodGet, "/integrations/bind/preview", human(), s.handlePreviewIntegrationBind)
+			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/integrations/bind/complete", human(), s.handleCompleteIntegrationBind)
 
 			s.route(protected.With(s.idempotent("user")), http.MethodPost, "/workspaces", human(), s.handleCreateWorkspace)
 			s.route(protected, http.MethodGet, "/workspaces", human(), s.handleListWorkspaces)
@@ -331,6 +358,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/files/{file_id}/content", point(v1.PermFileDownload), s.handleDownloadFile)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/search", point(v1.PermTopicMessage), s.handleWorkspaceSearch)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/triage", human(), s.handleListTriage)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/repos", point(v1.PermRepoRead), s.handleListRepositories)
 
@@ -341,6 +369,7 @@ func (s *Server) Routes() http.Handler {
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/events", point(v1.PermEventRead), s.handleListEvents)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/events/stream", point(v1.PermEventRead), s.handleStreamEvents)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/audit-logs", point(v1.PermAuditRead), s.handleListAuditLogs)
 
 			// Personal in-app notifications: every member manages only their own read state and preferences.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notifications", human(), s.handleListNotifications)
@@ -349,6 +378,13 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notifications/stream", human(), s.handleStreamNotifications)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notification-preferences", human(), s.handleGetNotificationPreferences)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/notification-preferences", human(), s.handleSaveNotificationPreferences)
+			// Personal external push channels (such as Feishu push) and bound external accounts.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/external-identities", human(), s.handleListMyExternalIdentities)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/external-identities/{identity_id}", human(), s.handleDeleteMyExternalIdentity)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleGetMyPushChannel)
+			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleSaveMyPushChannel)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/notification-channels/{provider}", human(), s.handleDeleteMyPushChannel)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/notification-channels/{provider}/test", human(), s.handleTestMyPushChannel)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/skills", point(v1.PermSkillManage), s.handleListSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/skills/{skill_id}", point(v1.PermSkillManage), s.handleGetSkill)
@@ -444,21 +480,47 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/stop", point(v1.PermTopicMessage), s.handleStopBotVirtualDesktop)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/reset", point(v1.PermTopicMessage), s.handleResetBotVirtualDesktop)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/bot/virtual-desktop/release", point(v1.PermTopicMessage), s.handleReleaseBotVirtualDesktop)
+			// Agent external integrations hub (Feishu bidirectional messaging and extensible future providers).
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/integrations/catalog", point(v1.PermTopicMessage), s.handleIntegrationCatalog)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations", point(v1.PermTopicMessage), s.handleListAgentIntegrations)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations", noExternal(v1.PermAgentManageAny), s.handleCreateAgentIntegration)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", point(v1.PermTopicMessage), s.handleGetAgentIntegration)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", noExternal(v1.PermAgentManageAny), s.handleUpdateAgentIntegration)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}", noExternal(v1.PermAgentManageAny), s.handleDeleteAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/test", noExternal(v1.PermAgentManageAny), s.handleTestAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/reconnect", noExternal(v1.PermAgentManageAny), s.handleReconnectAgentIntegration)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/send", point(v1.PermTopicMessage), s.handleSendAgentIntegrationMessage)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/threads", point(v1.PermTopicMessage), s.handleListAgentIntegrationThreads)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/{integration_id}/threads/{thread_id}", noExternal(v1.PermAgentManageAny), s.handleUnbindAgentIntegrationThread)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/feishu/qr/begin", human(), s.handleBeginFeishuQR)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/agents/{agent_id}/integrations/feishu/qr/poll", human(), s.handlePollFeishuQR)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics", point(v1.PermTopicMessage), s.handleListTopics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics", point(v1.PermTopicCreate), s.handleCreateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicMessage), s.handleGetTopic)
 			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/topics/{topic_id}", point(v1.PermTopicManage), s.handleUpdateTopic)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/messages", point(v1.PermTopicMessage), s.handleListMessages)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}", point(v1.PermTopicMessage), s.handleGetMessage)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/attachments", point(v1.PermTopicMessage), s.handleListTopicAttachments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/resources", point(v1.PermTopicMessage), s.handleListTopicResources)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/decisions", point(v1.PermTopicMessage), s.handleListTopicDecisions)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/decisions", point(v1.PermTopicMessage), s.handleCreateTopicDecision)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleGetTopicDecision)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleUpdateTopicDecision)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/topics/{topic_id}/decisions/{decision_id}", point(v1.PermTopicMessage), s.handleDeleteTopicDecision)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages", point(v1.PermTopicMessage), s.handlePostMessage)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/withdraw", point(v1.PermTopicMessage), s.handleWithdrawMessage)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/messages/{message_id}/interactions/{block_id}/submit", point(v1.PermTopicMessage), s.handleSubmitMessageInteraction)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/handoffs", point(v1.PermTopicMessage), s.handleHandoff)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/rounds/{round_id}/end", point(v1.PermTopicMessage), s.handleEndRound)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/subtopics", point(v1.PermSubtopicCreate), s.handleCreateSubtopic)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/start", point(v1.PermTopicMessage), s.handleStartTopic)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/conclusions", point(v1.PermTopicManage), s.handlePostConclusion)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/work-items", point(v1.PermTopicMessage), s.handleListWorkItems)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/takeovers", point(v1.PermTopicMessage), s.handleListTopicTakeovers)
+			// Topic live stage relay: interactive human preview and takeover scoped to one topic agent.
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/topics/{topic_id}/stage", human(), s.handleGetTopicStage)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/stage/tickets", human(), s.handleCreateTopicStageTicket)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/topics/{topic_id}/stage/screenshot", human(), s.handleTopicStageScreenshot)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/work-groups", point(v1.PermWorkGroupManage), s.handleListWorkGroups)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/work-groups", point(v1.PermWorkGroupManage), s.handleCreateWorkGroup)
@@ -480,6 +542,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", noExternal(v1.PermAutomationManage), s.handleRunWorkflow)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs", point(v1.PermAutomationManage), s.handleListWorkflowRuns)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}", point(v1.PermAutomationManage), s.handleGetWorkflowRun)
+			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/automations/{workflow_id}/runs/{run_id}/shadow", noExternal(v1.PermAutomationManage), s.handleShadowRun)
 
 			// Workspace-level public link candidates: picked directly in the project form and recorded automatically on save.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/links", point(v1.PermProjectRead), s.handleListWorkspaceLinks)
@@ -524,6 +587,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/virtual-desktops", point(v1.PermInfraRead), s.handleListVirtualDesktops)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/stop", point(v1.PermMachineVirtualDesktop), s.handleStopVirtualDesktop)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/reset", point(v1.PermMachineVirtualDesktop), s.handleResetVirtualDesktop)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/upgrade", point(v1.PermMachineVirtualDesktop), s.handleUpgradeVirtualDesktop)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/virtual-desktops/{desktop_id}", point(v1.PermMachineVirtualDesktop), s.handleReleaseVirtualDesktop)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-skills", point(v1.PermInfraRead), s.handleListRuntimeSkills)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/machines/{machine_id}/runtime-mcp-servers", point(v1.PermInfraRead), s.handleListRuntimeMCPServers)
@@ -559,6 +623,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations", point(v1.PermInfraRead), s.handleListOperations)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/infra-operations/{operation_id}", point(v1.PermInfraRead), s.handleGetOperation)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/infra-operations/{operation_id}/retry", point(v1.PermNodeManage), s.handleRetryOperation)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/infra-operations/{operation_id}/cancel", point(v1.PermNodeManage), s.handleCancelOperation)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/environments", point(v1.PermInfraRead), s.handleListEnvironments)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/environments", point(v1.PermEnvManage), s.handleCreateEnvironment)
@@ -574,6 +639,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments", point(v1.PermAppRead), s.handleListAppEnvironments)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermAppRead), s.handleGetScope)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermAppConfigSave), s.handleSaveScope)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/scope", point(v1.PermEnvManage), s.handleDeleteScope)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ingresses", point(v1.PermInfraRead), s.handleListIngresses)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses", point(v1.PermIngressManage), s.handleCreateIngress)
@@ -583,9 +649,20 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/verify", point(v1.PermIngressManage), s.handleVerifyIngress)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ingresses/{ingress_id}/apply", point(v1.PermIngressManage), s.handleApplyIngress)
 
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-providers", point(v1.PermInfraRead), s.handleListDNSProviders)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermInfraRead), s.handleListDNSCredentials)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/dns-credentials", point(v1.PermCertManage), s.handleCreateDNSCredential)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermInfraRead), s.handleGetDNSCredential)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleUpdateDNSCredential)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/dns-credentials/{credential_id}", point(v1.PermCertManage), s.handleDeleteDNSCredential)
+
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates", point(v1.PermInfraRead), s.handleListCertificates)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates", point(v1.PermCertManage), s.handleImportCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/issue", point(v1.PermCertManage), s.handleIssueCertificate)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermInfraRead), s.handleGetCertificate)
+			s.route(mutating(), http.MethodPatch, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleUpdateCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/renew", point(v1.PermCertManage), s.handleRenewCertificate)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/certificates/{certificate_id}/sync", point(v1.PermCertManage), s.handleSyncCertificate)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/certificates/{certificate_id}", point(v1.PermCertManage), s.handleDeleteCertificate)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps", point(v1.PermAppRead), s.handleListApps)
@@ -595,8 +672,8 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/versions", point(v1.PermAppRead), s.handleListAppVersions)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/versions/{version_id}", point(v1.PermAppRead), s.handleGetAppVersion)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppBuild), s.handleCreateAppBuild)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppBuild), s.handleListAppBuilds)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}", point(v1.PermAppBuild), s.handleGetAppBuild)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds", point(v1.PermAppRead), s.handleListAppBuilds)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}", point(v1.PermAppRead), s.handleGetAppBuild)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/apps/{app_id}/builds/{build_id}/retry", point(v1.PermAppBuild), s.handleRetryAppBuild)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/config", point(v1.PermAppRead), s.handleGetAppConfig)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/apps/{app_id}/environments/{environment_id}/config", point(v1.PermAppConfigSave), s.handleSaveAppConfig)
@@ -641,9 +718,9 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/configs/{config_id}", point(v1.PermInfraRead), s.handleMonitoringConfigGet)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/monitoring/configs/{config_id}", point(v1.PermMachineCollector), s.handleMonitoringConfigUpdate)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/monitoring/configs/{config_id}", point(v1.PermMachineCollector), s.handleMonitoringConfigDelete)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/metrics", point(v1.PermInfraRead), s.handleMonitoringMetricsList)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/labels", point(v1.PermInfraRead), s.handleMonitoringLabelsList)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/query", point(v1.PermInfraRead), s.handleMonitoringQuery)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/metrics", anyPoint(v1.PermInfraRead, v1.PermAppMetrics, v1.PermAppRead), s.handleMonitoringMetricsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/labels", anyPoint(v1.PermInfraRead, v1.PermAppMetrics, v1.PermAppRead), s.handleMonitoringLabelsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/query", anyPoint(v1.PermInfraRead, v1.PermAppMetrics, v1.PermAppRead), s.handleMonitoringQuery)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/dashboards", point(v1.PermInfraRead), s.handleMonitoringDashboardsList)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/monitoring/dashboards", point(v1.PermMachineCollector), s.handleMonitoringDashboardCreate)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/monitoring/dashboards/{dashboard_id}", point(v1.PermInfraRead), s.handleMonitoringDashboardGet)
@@ -652,17 +729,17 @@ func (s *Server) Routes() http.Handler {
 			// Alerting: rules, built-in presets, live preview, events lifecycle, metric drilldown, silences, subscriptions, and channels.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/summary", point(v1.PermInfraRead), s.handleAlertingSummary)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/presets", point(v1.PermInfraRead), s.handleAlertingPresets)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/rules", point(v1.PermInfraRead), s.handleAlertingRulesList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/rules", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermAppMetrics), s.handleAlertingRulesList)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/rules", point(v1.PermAlertManage), s.handleAlertingRuleCreate)
 			s.route(scoped(), http.MethodPost, "/workspaces/{workspace_id}/alerting/rules/preview", point(v1.PermInfraRead), s.handleAlertingRulePreview)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/rules/{rule_id}", point(v1.PermInfraRead), s.handleAlertingRuleGet)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/rules/{rule_id}", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermAppMetrics), s.handleAlertingRuleGet)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/alerting/rules/{rule_id}", point(v1.PermAlertManage), s.handleAlertingRuleUpdate)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/rules/{rule_id}/toggle", point(v1.PermAlertManage), s.handleAlertingRuleToggle)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/rules/{rule_id}/reset", point(v1.PermAlertManage), s.handleAlertingRuleReset)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/alerting/rules/{rule_id}", point(v1.PermAlertManage), s.handleAlertingRuleDelete)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events", point(v1.PermInfraRead), s.handleAlertingEventsList)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events/{event_id}", point(v1.PermInfraRead), s.handleAlertingEventGet)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events/{event_id}/metrics", point(v1.PermInfraRead), s.handleAlertingEventMetrics)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermAppMetrics), s.handleAlertingEventsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events/{event_id}", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermAppMetrics), s.handleAlertingEventGet)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/events/{event_id}/metrics", anyPoint(v1.PermInfraRead, v1.PermAppMetrics, v1.PermAppRead), s.handleAlertingEventMetrics)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/events/{event_id}/ack", point(v1.PermAlertRespond), s.handleAlertingEventAction("ack"))
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/events/{event_id}/unack", point(v1.PermAlertRespond), s.handleAlertingEventAction("unack"))
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/events/{event_id}/resolve", point(v1.PermAlertRespond), s.handleAlertingEventAction("resolve"))
@@ -676,18 +753,21 @@ func (s *Server) Routes() http.Handler {
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/subscriptions/batch", point(v1.PermInfraRead), s.handleAlertingSubscriptionBatch)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/alerting/subscriptions/{subscription_id}", point(v1.PermInfraRead), s.handleAlertingSubscriptionDelete)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/alerting/channels", point(v1.PermInfraRead), s.handleAlertingChannelsList)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/channels", point(v1.PermAlertManage), s.handleAlertingChannelCreate)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/alerting/channels/{channel_id}", point(v1.PermAlertManage), s.handleAlertingChannelUpdate)
+			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/alerting/channels/{channel_id}", point(v1.PermAlertManage), s.handleAlertingChannelDelete)
+			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/alerting/channels/{channel_id}/test", point(v1.PermAlertManage), s.handleAlertingChannelTest)
 			// Autonomous ops: responsible-agent assignments, on-demand patrols, alert dispatch, incidents, and action audit logs.
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/overview", point(v1.PermInfraRead), s.handleOpsOverview)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/assignments", point(v1.PermInfraRead), s.handleOpsAssignmentsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/overview", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsOverview)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/assignments", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsAssignmentsList)
 			s.route(mutating(), http.MethodPut, "/workspaces/{workspace_id}/ops/assignments", human(), s.handleOpsAssignmentUpsert)
 			s.route(mutating(), http.MethodDelete, "/workspaces/{workspace_id}/ops/assignments/{object_kind}/{object_id}", human(), s.handleOpsAssignmentDelete)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/objects/{object_kind}/{object_id}", point(v1.PermInfraRead), s.handleOpsObjectDetail)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/objects/{object_kind}/{object_id}", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsObjectDetail)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ops/objects/{object_kind}/{object_id}/patrol", human(), s.handleOpsTriggerPatrol)
 			s.route(mutating(), http.MethodPost, "/workspaces/{workspace_id}/ops/alerts/{event_id}/dispatch", human(), s.handleOpsDispatchAlert)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/incidents", point(v1.PermInfraRead), s.handleOpsIncidentsList)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/incidents/{incident_id}", point(v1.PermInfraRead), s.handleOpsIncidentGet)
-			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/actions", point(v1.PermInfraRead), s.handleOpsActionsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/incidents", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsIncidentsList)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/incidents/{incident_id}", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsIncidentGet)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/ops/actions", anyPoint(v1.PermInfraRead, v1.PermAppRead, v1.PermProjectRead), s.handleOpsActionsList)
 			// Stats, regionalization and export loop: overview, time series, breakdowns, drill-down and CSV export.
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/stats/overview", point(v1.PermStatsRead), s.handleStatsOverview)
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/stats/timeseries", point(v1.PermStatsRead), s.handleStatsTimeSeries)

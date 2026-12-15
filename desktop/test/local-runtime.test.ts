@@ -118,6 +118,54 @@ describe("桌面端本地运行时", () => {
     expect(env.PATH?.split(":").at(0)).toContain(path.join("runtime", "bin"));
   });
 
+  it("在精简 GUI PATH 下合并用户 login shell PATH，保留 runtime/bin 优先级并去重", async () => {
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const sent: NodeJS.ProcessEnv[] = [];
+      const { runtime, resources } = makeRuntime({
+        resolveUserShellPath: () => "/Users/dev/.nvm/versions/node/v24.3.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin",
+        spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+          sent.push(options.env);
+          return { on: vi.fn(), kill: vi.fn(() => true) };
+        }) as never,
+      });
+      await runtime.enable(input);
+
+      const parts = (sent[0]?.PATH ?? "").split(":");
+      expect(parts[0]).toBe(path.join(resources, "runtime", "bin"));
+      expect(parts[1]).toBe("/Users/dev/.nvm/versions/node/v24.3.0/bin");
+      expect(parts[2]).toBe("/opt/homebrew/bin");
+      expect(new Set(parts).size).toBe(parts.length);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
+  it("login shell 读取失败时仍对 /opt/homebrew/bin 与 /usr/local/bin 兜底", async () => {
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      const sent: NodeJS.ProcessEnv[] = [];
+      const { runtime, resources } = makeRuntime({
+        resolveUserShellPath: () => "",
+        spawn: vi.fn((_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
+          sent.push(options.env);
+          return { on: vi.fn(), kill: vi.fn(() => true) };
+        }) as never,
+      });
+      await runtime.enable(input);
+
+      const parts = (sent[0]?.PATH ?? "").split(":");
+      expect(parts[0]).toBe(path.join(resources, "runtime", "bin"));
+      expect(parts).toContain("/opt/homebrew/bin");
+      expect(parts).toContain("/usr/local/bin");
+      expect(parts.indexOf("/opt/homebrew/bin")).toBeLessThan(parts.indexOf("/usr/bin"));
+    } finally {
+      process.env.PATH = previousPath;
+    }
+  });
+
   it("桌面全局光标开关实时生效且不重启正在运行的 Daemon", async () => {
     const sent: NodeJS.ProcessEnv[] = [];
     const sessionIds: Array<string | null> = [];
@@ -250,16 +298,32 @@ describe("桌面端本地运行时", () => {
 
   it("断开单个空间时移除本地登记与归属记录，无剩余空间时停掉 Daemon", async () => {
     const onStatus = vi.fn();
-    const { runtime, child } = makeRuntime({ onStatus });
+    const exec = vi.fn(async (_command: string, args: string[]) => {
+      const dir = args[args.indexOf("--data-dir") + 1]!;
+      fs.writeFileSync(path.join(dir, "registrations.json"), JSON.stringify({ registrations: [] }));
+      return { stdout: "", stderr: "" };
+    });
+    const { runtime, child } = makeRuntime({ onStatus, exec });
     await runtime.enable(input);
     expect(runtime.status().workspaces).toEqual(["ws-1"]);
     expect(runtime.status().machineIds).toEqual({ "ws-1": "machine-1" });
 
-    const next = runtime.disable("ws-1");
+    const next = await runtime.disable("ws-1");
+    expect(exec.mock.calls[0]?.[1].slice(0, 2)).toEqual(["daemon", "unenroll"]);
+    expect(exec.mock.calls[0]?.[1].slice(-2)).toEqual(["--workspace", "ws-1"]);
     expect(next.state).toBe("idle");
     expect(next.workspaces).toBeUndefined();
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
     expect(onStatus).toHaveBeenLastCalledWith(expect.objectContaining({ state: "idle", piVersion: "1.5.2" }));
+  });
+
+  it("keeps the enrollment and owner when the bundled unenroll command fails", async () => {
+    const { runtime } = makeRuntime({ exec: vi.fn().mockRejectedValue(new Error("unenroll failed")) });
+    await runtime.enable(input);
+    await expect(runtime.keepStandalone("ws-1")).rejects.toThrow("unenroll failed");
+    expect(runtime.status().owners?.["ws-1"]).toBe("user-1");
+    expect(runtime.status().workspaces).toEqual(["ws-1"]);
+    expect(runtime.status().standaloneWorkspaces).toBeUndefined();
   });
 
   it("一次性令牌走环境变量，不进入命令行参数", async () => {
@@ -433,7 +497,7 @@ describe("桌面端本地运行时", () => {
       onStatus: (next) => updates.push({ state: next.state, standaloneWorkspaces: next.standaloneWorkspaces }),
     });
 
-    const kept = runtime.keepStandalone("ws-1");
+    const kept = await runtime.keepStandalone("ws-1");
     expect(kept.state).toBe("idle");
     expect(kept.standaloneWorkspaces).toEqual(["ws-1"]);
     expect(runtime.status().standaloneWorkspaces).toEqual(["ws-1"]);
@@ -620,5 +684,46 @@ describe("桌面端本地运行时", () => {
       outcome: "manual_required",
       command: "sudo podgents daemon service uninstall",
     });
+  });
+
+  it("temporarily enables themed cursor overlay during foreground takeover and restores user preference", async () => {
+    const setOverlayEnabled = vi.fn();
+    const { runtime, dataDir } = makeRuntime({
+      desktopCursorOverlay: false,
+      agentCursor: async () => ({
+        id: "sess-fg",
+        setOverlayEnabled,
+        close: vi.fn(),
+      }),
+    });
+
+    // Trigger agentCursor initialization via start with a registration present.
+    const runtimeDir = path.join(dataDir, "runtime");
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(runtimeDir, "registrations.json"),
+      JSON.stringify({ registrations: [{ workspace_id: "ws-1", machine_id: "m-1", control_plane_url: "https://podgents.example.com" }] }),
+    );
+    runtime.start();
+    await vi.waitFor(() => expect(runtime.agentDesktopSessionId()).toBe("sess-fg"));
+
+    const fgStyle = { accent: "#24D1A0", fill: "#0B191C", rim: "#74FBD8", size: 0.9, label: "OpsBot" };
+    runtime.setForegroundCursorOverride(fgStyle);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(true, fgStyle);
+
+    // Persisted preference file stays disabled ("0").
+    const flagPath = path.join(runtimeDir, "agent-desktop", ".podgents-cursor-overlay");
+    expect(fs.readFileSync(flagPath, "utf8").trim()).toBe("0");
+
+    // Releasing foreground disables the overlay again when user setting is off.
+    runtime.setForegroundCursorOverride(null);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(false);
+
+    // When user enabled the global cursor overlay, releasing foreground restores the plain overlay.
+    runtime.setDesktopCursorOverlay(true);
+    runtime.setForegroundCursorOverride(fgStyle);
+    runtime.setForegroundCursorOverride(null);
+    expect(setOverlayEnabled).toHaveBeenLastCalledWith(true);
+    runtime.stop();
   });
 });

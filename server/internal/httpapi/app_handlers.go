@@ -9,6 +9,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/auth"
 )
 
 // appReady reports unavailable when App is not injected instead of returning empty data.
@@ -62,6 +63,12 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFrom(r.Context())
+	if len(body.ProjectIDs) > 0 {
+		if err := s.authorizeProjectAssociation(r, principal); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	}
 	created, err := s.App.Create(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -114,6 +121,19 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
+	if body.ProjectIDs != nil {
+		existing, getErr := s.App.Get(r.Context(), workspaceID, appID)
+		if getErr != nil {
+			s.failErr(w, r, getErr)
+			return
+		}
+		if !sameProjectIDSet(existing.ProjectIDs, *body.ProjectIDs) {
+			if err := s.authorizeProjectAssociation(r, principal); err != nil {
+				s.failErr(w, r, err)
+				return
+			}
+		}
+	}
 	ifMatch, err := ifMatchVersion(r)
 	if err != nil {
 		s.failErr(w, r, err)
@@ -126,6 +146,43 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	setCorrelationHeaders(w, r)
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) authorizeProjectAssociation(r *http.Request, principal auth.Principal) error {
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		return err
+	}
+	if principal.Run != nil && !s.agentHasPoint(r.Context(), principal.Run, v1.PermProjectManage, "") {
+		return v1.NewAPIError(v1.ErrForbidden, map[string]any{
+			"reason":           "agent_permission_missing",
+			"permission_point": string(v1.PermProjectManage),
+		})
+	}
+	return nil
+}
+
+func sameProjectIDSet(a, b []string) bool {
+	setA := map[string]bool{}
+	for _, raw := range a {
+		if id := strings.TrimSpace(raw); id != "" {
+			setA[id] = true
+		}
+	}
+	setB := map[string]bool{}
+	for _, raw := range b {
+		if id := strings.TrimSpace(raw); id != "" {
+			setB[id] = true
+		}
+	}
+	if len(setA) != len(setB) {
+		return false
+	}
+	for id := range setA {
+		if !setB[id] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleListAppVersions(w http.ResponseWriter, r *http.Request) {

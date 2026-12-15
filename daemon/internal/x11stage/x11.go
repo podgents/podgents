@@ -1,6 +1,7 @@
 package x11stage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
@@ -59,6 +60,9 @@ type X11Display struct {
 	shiftCode   xproto.Keycode
 	hasXTest    bool
 	frameBuf    *image.RGBA
+	lastRaw     []byte
+	lastRawW    int
+	lastRawH    int
 	closed      bool
 }
 
@@ -126,8 +130,13 @@ func (d *X11Display) Capture() (*image.RGBA, int, int, error) {
 
 	if d.frameBuf == nil || d.frameBuf.Bounds().Dx() != w || d.frameBuf.Bounds().Dy() != h {
 		d.frameBuf = image.NewRGBA(image.Rect(0, 0, w, h))
+		d.lastRaw = nil
 	}
 	src := reply.Data
+	// Skip the per-pixel BGRX-to-RGBA conversion when X11 returns identical raw pixels.
+	if d.lastRawW == w && d.lastRawH == h && len(d.lastRaw) == len(src) && bytes.Equal(d.lastRaw, src) {
+		return d.frameBuf, w, h, nil
+	}
 	dst := d.frameBuf.Pix
 	pixels := w * h
 	if len(src) >= pixels*4 {
@@ -148,6 +157,13 @@ func (d *X11Display) Capture() (*image.RGBA, int, int, error) {
 	} else {
 		return nil, 0, 0, fmt.Errorf("unexpected x11 image byte count %d for %dx%d", len(src), w, h)
 	}
+	if cap(d.lastRaw) < len(src) {
+		d.lastRaw = make([]byte, len(src))
+	} else {
+		d.lastRaw = d.lastRaw[:len(src)]
+	}
+	copy(d.lastRaw, src)
+	d.lastRawW, d.lastRawH = w, h
 	return d.frameBuf, w, h, nil
 }
 

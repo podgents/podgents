@@ -229,4 +229,35 @@ describe("DesktopPermissionsService", () => {
       "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=ai.podgents.desktop",
     );
   });
+
+  it("caches snapshots within TTL, deduplicates concurrent probes, and exposes fast screenRecordingState", async () => {
+    const readMacNotificationAuth = vi.fn(async () => "granted" as const);
+    const readMacAgentDesktopPermissions = vi.fn(async () => ({
+      accessibility: "granted" as const,
+      screenRecording: "granted" as const,
+    }));
+    const isScreenRecordingGranted = vi.fn(() => true);
+    const service = new DesktopPermissionsService(
+      makeBackend({
+        readMacNotificationAuth,
+        readMacAgentDesktopPermissions,
+        isScreenRecordingGranted,
+      }),
+    );
+
+    expect(service.screenRecordingState()).toBe("granted");
+    expect(readMacNotificationAuth).not.toHaveBeenCalled();
+    expect(readMacAgentDesktopPermissions).not.toHaveBeenCalled();
+
+    const [a, b] = await Promise.all([service.snapshot(), service.snapshot()]);
+    expect(a).toEqual(b);
+    expect(readMacNotificationAuth).toHaveBeenCalledTimes(1);
+    expect(readMacAgentDesktopPermissions).toHaveBeenCalledTimes(1);
+
+    await service.snapshot();
+    expect(readMacNotificationAuth).toHaveBeenCalledTimes(1);
+
+    await service.snapshot({ force: true });
+    expect(readMacNotificationAuth).toHaveBeenCalledTimes(2);
+  });
 });

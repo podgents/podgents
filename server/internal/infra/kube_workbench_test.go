@@ -286,7 +286,7 @@ metadata:
 	if err != nil {
 		t.Fatalf("parseMultiYAMLObjects failed: %v", err)
 	}
-	results := svc.applyKubeDocsWithClient(context.Background(), client, docs, "staging")
+	results := svc.applyKubeDocsWithClient(context.Background(), client, docs, "staging", false)
 	if len(results) != 3 {
 		t.Fatalf("got %d results, want 3", len(results))
 	}

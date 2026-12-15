@@ -1,18 +1,17 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type RefObject,
 } from "react";
 
-import {
-  useMessageScroller,
-  useMessageScrollerScrollable,
-  useMessageScrollerVisibility,
-} from "@/components/ui/message-scroller";
+import { useMessageScroller, useMessageScrollerScrollable } from "@/components/ui/message-scroller";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/lib/cn";
 import type { Message } from "@/lib/conversation";
 import {
@@ -43,20 +42,43 @@ import type { Directory } from "./directory";
  * screen edge belongs to the conversation itself. A narrow conversation gets a compact strip so it
  * keeps clear of both the messages and the panel edge.
  */
-export function HistoryRail({ messages, directory }: { messages: Message[]; directory: Directory }) {
+export function HistoryRail({ messages, directory, viewport }: {
+  messages: Message[];
+  directory: Directory;
+  viewport: RefObject<HTMLDivElement | null>;
+}) {
   const stops = useMemo(() => historyStops(messages), [messages]);
   const marks = useMemo(() => historyMarks(stops, MARK_LIMIT), [stops]);
-  const visible = useMessageScrollerVisibility();
   const scrollable = useMessageScrollerScrollable();
   const { scrollToMessage } = useMessageScroller();
   const reducedMotion = useReducedMotion();
-  const activeIndex = useMemo(
-    () => markIndexAtOrAbove(marks, topVisibleStop(stops, visible.visibleMessageIds)),
-    [marks, stops, visible.visibleMessageIds],
-  );
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const mobile = useIsMobile();
+
+  // Rows are nested in one history group. Track crossings instead of measuring rows on scroll.
+  useEffect(() => {
+    const root = viewport.current;
+    if (!root || mobile || marks.length < 3 || typeof IntersectionObserver === "undefined") return;
+    const stopIndexes = new Map(stops.map((stop, index) => [stop.id, index]));
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.messageId;
+        if (!id) continue;
+        if (entry.isIntersecting) visible.add(id);
+        else visible.delete(id);
+      }
+      setActiveIndex(markIndexAtOrAbove(marks, topVisibleStop(stopIndexes, visible)));
+    }, { root, rootMargin: "-64px 0px 0px" }); // Match the scroller’s previous-item peek.
+    for (const row of root.querySelectorAll<HTMLElement>('[data-slot="message-group"] > [data-message-id]')) {
+      const id = row.dataset.messageId;
+      if (id && stopIndexes.has(id)) observer.observe(row);
+    }
+    return () => observer.disconnect();
+  }, [viewport, mobile, marks, stops]);
 
   // Nothing overflows yet (short topic) or there is nowhere to jump: keep the conversation clean.
-  if (!scrollable.start && !scrollable.end) return null;
+  if (mobile || (!scrollable.start && !scrollable.end)) return null;
 
   return (
     <HistoryRailView

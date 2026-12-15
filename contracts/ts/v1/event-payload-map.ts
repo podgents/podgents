@@ -3,6 +3,7 @@
 
 import type { EventEnvelope } from "./event-envelope";
 import type {
+  AgentIntegrationUpdatedPayload,
   AppBuildFinishedPayload,
   AppBuildStageChangedPayload,
   AppConfigSavedPayload,
@@ -18,6 +19,7 @@ import type {
   MessageCreatedPayload,
   MessageDeliveredPayload,
   MessageFailedPayload,
+  MessageInteractedPayload,
   MessageProcessedPayload,
   MessageWithdrawnPayload,
   OperationDecidedPayload,
@@ -47,6 +49,7 @@ import type {
 } from "./event-payloads";
 
 export interface EventPayloadByType {
+  "agent.integration.updated": AgentIntegrationUpdatedPayload;
   "app.build.finished": AppBuildFinishedPayload;
   "app.build.stage_changed": AppBuildStageChangedPayload;
   "app.config.saved": AppConfigSavedPayload;
@@ -62,6 +65,7 @@ export interface EventPayloadByType {
   "message.created": MessageCreatedPayload;
   "message.delivered": MessageDeliveredPayload;
   "message.failed": MessageFailedPayload;
+  "message.interacted": MessageInteractedPayload;
   "message.processed": MessageProcessedPayload;
   "message.withdrawn": MessageWithdrawnPayload;
   "operation.decided": OperationDecidedPayload;

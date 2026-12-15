@@ -90,7 +90,7 @@ func nextClusterState(current string, streak probeStreak, probe ClusterProbe) (s
 		if streak.successes < probeRecoveryThreshold {
 			return current, streak
 		}
-		if probe.Outcome == ClusterProbeFaulted || len(probe.Nodes) == 0 || readyNodeCount(probe.Nodes) == 0 {
+		if probe.Outcome == ClusterProbeFaulted || len(probe.Nodes) == 0 || readyNodeCount(probe.Nodes) < len(probe.Nodes) {
 			return string(v1.ClusterDegraded), streak
 		}
 		return string(v1.ClusterReady), streak

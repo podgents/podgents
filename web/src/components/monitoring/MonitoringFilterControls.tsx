@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Filter, Layers, Package, Plus, RotateCcw, Server, Tag, X } from "lucide-react";
+import { Boxes, ChevronDown, Filter, Layers, Package, Plus, RotateCcw, Server, Tag, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,10 +33,11 @@ export interface FilterTargetOption {
 export interface MonitoringTargetCatalog {
   machines: FilterTargetOption[];
   clusters: FilterTargetOption[];
+  environments?: FilterTargetOption[];
   apps: FilterTargetOption[];
 }
 
-type FilterTabKey = "cluster" | "machine" | "app" | "label";
+type FilterTabKey = "cluster" | "environment" | "machine" | "app" | "label";
 
 function toggleInList(list: string[], id: string): string[] {
   return list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
@@ -432,6 +433,7 @@ export function MonitoringFilterBar({
     const next: MonitoringFilterState = { ...value, ...patch };
     onChange({
       clusterIds: next.clusterIds?.length ? normalizeFilterIdList(next.clusterIds) : undefined,
+      environmentIds: next.environmentIds?.length ? normalizeFilterIdList(next.environmentIds) : undefined,
       machineIds: next.machineIds?.length ? normalizeFilterIdList(next.machineIds) : undefined,
       appIds: next.appIds?.length ? normalizeFilterIdList(next.appIds) : undefined,
       labels: normalizeFilterLabels(next.labels),
@@ -448,6 +450,15 @@ export function MonitoringFilterBar({
           selectedIds={value.clusterIds ?? []}
           onChange={(clusterIds) => update({ clusterIds })}
         />
+        {targets.environments ? (
+          <ResourceMultiSelect
+            label={t("monitoring.filter.environments")}
+            icon={<Boxes className="h-3.5 w-3.5" aria-hidden="true" />}
+            options={targets.environments}
+            selectedIds={value.environmentIds ?? []}
+            onChange={(environmentIds) => update({ environmentIds })}
+          />
+        ) : null}
         <ResourceMultiSelect
           label={t("monitoring.filter.machines")}
           icon={<Server className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -514,10 +525,12 @@ function TabbedFilterPopoverContent({
   targets,
   labelFacets,
   clusterIds,
+  environmentIds,
   machineIds,
   appIds,
   labels,
   onChangeClusters,
+  onChangeEnvironments,
   onChangeMachines,
   onChangeApps,
   onChangeLabels,
@@ -528,10 +541,12 @@ function TabbedFilterPopoverContent({
   targets: MonitoringTargetCatalog;
   labelFacets: MetricLabelFacet[];
   clusterIds: string[];
+  environmentIds: string[];
   machineIds: string[];
   appIds: string[];
   labels?: Record<string, string[]>;
   onChangeClusters: (ids: string[]) => void;
+  onChangeEnvironments: (ids: string[]) => void;
   onChangeMachines: (ids: string[]) => void;
   onChangeApps: (ids: string[]) => void;
   onChangeLabels: (next: Record<string, string[]> | undefined) => void;
@@ -546,6 +561,7 @@ function TabbedFilterPopoverContent({
 
   const tabMeta: Record<FilterTabKey, { label: string; count: number }> = {
     cluster: { label: t("monitoring.filter.clusters"), count: clusterIds.length },
+    environment: { label: t("monitoring.filter.environments"), count: environmentIds.length },
     machine: { label: t("monitoring.filter.machines"), count: machineIds.length },
     app: { label: t("monitoring.filter.apps"), count: appIds.length },
     label: { label: t("monitoring.filter.labels"), count: labelCount },
@@ -585,6 +601,14 @@ function TabbedFilterPopoverContent({
           options={targets.clusters}
           selectedIds={clusterIds}
           onChange={onChangeClusters}
+          emptyLabel={t("monitoring.filter.empty")}
+          searchPlaceholder={t("monitoring.filter.search")}
+        />
+      ) : resolvedTab === "environment" ? (
+        <TargetChecklist
+          options={targets.environments ?? []}
+          selectedIds={environmentIds}
+          onChange={onChangeEnvironments}
           emptyLabel={t("monitoring.filter.empty")}
           searchPlaceholder={t("monitoring.filter.search")}
         />
@@ -676,14 +700,16 @@ export function MonitoringZoneFilterPopover({
 
       <PopoverContent align="end" className="w-[min(310px,calc(100vw-16px))] p-0">
         <TabbedFilterPopoverContent
-          allowedTabs={["cluster", "machine", "app", "label"]}
+          allowedTabs={targets.environments ? ["cluster", "environment", "machine", "app", "label"] : ["cluster", "machine", "app", "label"]}
           targets={targets}
           labelFacets={labelFacets}
           clusterIds={value.clusterIds ?? []}
+          environmentIds={value.environmentIds ?? []}
           machineIds={value.machineIds ?? []}
           appIds={value.appIds ?? []}
           labels={value.labels}
           onChangeClusters={(clusterIds) => onChange({ ...value, clusterIds })}
+          onChangeEnvironments={(environmentIds) => onChange({ ...value, environmentIds })}
           onChangeMachines={(machineIds) => onChange({ ...value, machineIds })}
           onChangeApps={(appIds) => onChange({ ...value, appIds })}
           onChangeLabels={(labels) => onChange({ ...value, labels })}
@@ -737,15 +763,29 @@ export function PanelFilterPopover({
   const allowedTabs: FilterTabKey[] = useMemo(() => {
     if (panel.targetKind === "machine") return ["machine", "label"];
     if (panel.targetKind === "cluster") return ["cluster", "label"];
+    if (panel.targetKind === "environment") return ["environment", "label"];
     if (panel.targetKind === "app" || panel.targetKind === "container") return ["app", "label"];
-    return ["cluster", "machine", "app", "label"];
-  }, [panel.targetKind]);
+    if (panel.targetKind === "system") return ["label"];
+    return targets.environments
+      ? ["cluster", "environment", "machine", "app", "label"]
+      : ["cluster", "machine", "app", "label"];
+  }, [panel.targetKind, targets.environments]);
 
   const clusterSet = useMemo(() => new Set(targets.clusters.map((c) => c.id)), [targets.clusters]);
+  const environmentSet = useMemo(
+    () => new Set((targets.environments ?? []).map((e) => e.id)),
+    [targets.environments],
+  );
   const machineSet = useMemo(() => new Set(targets.machines.map((m) => m.id)), [targets.machines]);
   const appSet = useMemo(() => new Set(targets.apps.map((a) => a.id)), [targets.apps]);
 
   const clusterIds = panel.targetKind === "cluster" ? selectedIds : panel.targetKind === "all" ? selectedIds.filter((id) => clusterSet.has(id)) : [];
+  const environmentIds =
+    panel.targetKind === "environment"
+      ? selectedIds
+      : panel.targetKind === "all"
+        ? selectedIds.filter((id) => environmentSet.has(id))
+        : [];
   const machineIds = panel.targetKind === "machine" ? selectedIds : panel.targetKind === "all" ? selectedIds.filter((id) => machineSet.has(id)) : [];
   const appIds =
     panel.targetKind === "app" || panel.targetKind === "container"
@@ -754,16 +794,17 @@ export function PanelFilterPopover({
         ? selectedIds.filter((id) => appSet.has(id))
         : [];
 
-  const updateTargetGroup = (kind: "cluster" | "machine" | "app", nextGroupIds: string[]) => {
+  const updateTargetGroup = (kind: "cluster" | "environment" | "machine" | "app", nextGroupIds: string[]) => {
     if (panel.targetKind !== "all") {
       onFilterChange({ targetIds: nextGroupIds, labels: panel.labels });
       return;
     }
     const nextClusters = kind === "cluster" ? nextGroupIds : clusterIds;
+    const nextEnvironments = kind === "environment" ? nextGroupIds : environmentIds;
     const nextMachines = kind === "machine" ? nextGroupIds : machineIds;
     const nextApps = kind === "app" ? nextGroupIds : appIds;
     onFilterChange({
-      targetIds: normalizeFilterIdList([...nextClusters, ...nextMachines, ...nextApps]),
+      targetIds: normalizeFilterIdList([...nextClusters, ...nextEnvironments, ...nextMachines, ...nextApps]),
       labels: panel.labels,
     });
   };
@@ -795,10 +836,12 @@ export function PanelFilterPopover({
           targets={targets}
           labelFacets={effectiveLabelFacets}
           clusterIds={clusterIds}
+          environmentIds={environmentIds}
           machineIds={machineIds}
           appIds={appIds}
           labels={panel.labels}
           onChangeClusters={(ids) => updateTargetGroup("cluster", ids)}
+          onChangeEnvironments={(ids) => updateTargetGroup("environment", ids)}
           onChangeMachines={(ids) => updateTargetGroup("machine", ids)}
           onChangeApps={(ids) => updateTargetGroup("app", ids)}
           onChangeLabels={(labels) => onFilterChange({ targetIds: selectedIds, labels })}
@@ -834,12 +877,17 @@ export function PanelSheetTargetFilter({
   const [labelOpen, setLabelOpen] = useState(false);
 
   const clusterSet = useMemo(() => new Set(targets.clusters.map((c) => c.id)), [targets.clusters]);
+  const environmentSet = useMemo(
+    () => new Set((targets.environments ?? []).map((e) => e.id)),
+    [targets.environments],
+  );
   const machineSet = useMemo(() => new Set(targets.machines.map((m) => m.id)), [targets.machines]);
   const appSet = useMemo(() => new Set(targets.apps.map((a) => a.id)), [targets.apps]);
 
   const singleOptions = useMemo(() => {
     if (targetKind === "machine") return targets.machines;
     if (targetKind === "cluster") return targets.clusters;
+    if (targetKind === "environment") return targets.environments ?? [];
     if (targetKind === "app" || targetKind === "container") return targets.apps;
     return [];
   }, [targetKind, targets]);
@@ -849,7 +897,9 @@ export function PanelSheetTargetFilter({
       ? t("monitoring.filter.machines")
       : targetKind === "cluster"
         ? t("monitoring.filter.clusters")
-        : t("monitoring.filter.apps");
+        : targetKind === "environment"
+          ? t("monitoring.filter.environments")
+          : t("monitoring.filter.apps");
 
   return (
     <div className="flex flex-col gap-2">
@@ -864,6 +914,7 @@ export function PanelSheetTargetFilter({
               onChangeTargets(
                 normalizeFilterIdList([
                   ...nextC,
+                  ...targetIds.filter((id) => environmentSet.has(id)),
                   ...targetIds.filter((id) => machineSet.has(id)),
                   ...targetIds.filter((id) => appSet.has(id)),
                 ]),
@@ -871,6 +922,25 @@ export function PanelSheetTargetFilter({
             }
             compact
           />
+          {targets.environments ? (
+            <ResourceMultiSelect
+              label={t("monitoring.filter.environments")}
+              icon={<Boxes className="h-3.5 w-3.5" aria-hidden="true" />}
+              options={targets.environments}
+              selectedIds={targetIds.filter((id) => environmentSet.has(id))}
+              onChange={(nextE) =>
+                onChangeTargets(
+                  normalizeFilterIdList([
+                    ...targetIds.filter((id) => clusterSet.has(id)),
+                    ...nextE,
+                    ...targetIds.filter((id) => machineSet.has(id)),
+                    ...targetIds.filter((id) => appSet.has(id)),
+                  ]),
+                )
+              }
+              compact
+            />
+          ) : null}
           <ResourceMultiSelect
             label={t("monitoring.filter.machines")}
             icon={<Server className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -880,6 +950,7 @@ export function PanelSheetTargetFilter({
               onChangeTargets(
                 normalizeFilterIdList([
                   ...targetIds.filter((id) => clusterSet.has(id)),
+                  ...targetIds.filter((id) => environmentSet.has(id)),
                   ...nextM,
                   ...targetIds.filter((id) => appSet.has(id)),
                 ]),
@@ -896,6 +967,7 @@ export function PanelSheetTargetFilter({
               onChangeTargets(
                 normalizeFilterIdList([
                   ...targetIds.filter((id) => clusterSet.has(id)),
+                  ...targetIds.filter((id) => environmentSet.has(id)),
                   ...targetIds.filter((id) => machineSet.has(id)),
                   ...nextA,
                 ]),
@@ -904,13 +976,15 @@ export function PanelSheetTargetFilter({
             compact
           />
         </div>
-      ) : (
+      ) : targetKind === "system" ? null : (
         <div className="flex flex-wrap items-center gap-1.5">
           <ResourceMultiSelect
             label={singleLabel}
             icon={
               targetKind === "cluster" ? (
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : targetKind === "environment" ? (
+                <Boxes className="h-3.5 w-3.5" aria-hidden="true" />
               ) : targetKind === "machine" ? (
                 <Server className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (

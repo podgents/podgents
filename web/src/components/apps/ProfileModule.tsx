@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { useProjects } from "@/hooks/useCatalog";
 import { useDeliveryConnections } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
+import { canManageProject } from "@/lib/catalog";
 import { updateApp, type App, type AppSource, type WorkloadKind } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -88,6 +89,7 @@ export function ProfileModule({
   const { toast } = useToast();
   const { members } = useMembers(session.config);
   const projectsState = useProjects(session.config);
+  const archivedProjectsState = useProjects(session.config, true);
   const connectionsState = useDeliveryConnections(session.config);
 
   const initial = useMemo(() => draftFromApp(app), [app]);
@@ -103,7 +105,15 @@ export function ProfileModule({
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
   const gitConnections = (connectionsState.data ?? []).filter((c) => c.kind === "git");
   const registryConnections = (connectionsState.data ?? []).filter((c) => c.kind === "registry");
-  const projects = projectsState.data ?? [];
+  const projects = useMemo(() => {
+    const active = projectsState.data ?? [];
+    const activeIds = new Set(active.map((p) => p.id));
+    const linked = new Set([...(app.project_ids ?? []), ...draft.projectIds]);
+    const archivedLinked = (archivedProjectsState.data ?? []).filter(
+      (p) => !activeIds.has(p.id) && linked.has(p.id),
+    );
+    return [...active, ...archivedLinked];
+  }, [projectsState.data, archivedProjectsState.data, app.project_ids, draft.projectIds]);
 
   const patch = (updates: Partial<ProfileDraft>) => setDraft((cur) => ({ ...cur, ...updates }));
 
@@ -262,28 +272,34 @@ export function ProfileModule({
               <div className="flex flex-col gap-1.5">
                 <span className="text-mini font-medium text-ink-2">{t("apps.form.projects")}</span>
                 <div className="flex flex-wrap gap-2">
-                  {projects.map((project) => {
-                    const checked = draft.projectIds.includes(project.id);
-                    return (
-                      <label
-                        key={project.id}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line bg-surface px-2.5 py-1 text-mini text-ink-2 transition-colors hover:border-line-2"
-                      >
-                        <Checkbox
-                          checked={checked}
-                          disabled={!canEdit}
-                          onCheckedChange={() =>
-                            patch({
-                              projectIds: checked
-                                ? draft.projectIds.filter((id) => id !== project.id)
-                                : [...draft.projectIds, project.id],
-                            })
-                          }
-                        />
-                        <span>{project.name}</span>
-                      </label>
-                    );
-                  })}
+                  {projects
+                    .filter((project) => draft.projectIds.includes(project.id) || (!project.archived_at && canManageProject(session, project)))
+                    .map((project) => {
+                      const checked = draft.projectIds.includes(project.id);
+                      const projectDisabled = !canEdit || Boolean(project.archived_at) || !canManageProject(session, project);
+                      return (
+                        <label
+                          key={project.id}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-line bg-surface px-2.5 py-1 text-mini text-ink-2 transition-colors hover:border-line-2"
+                        >
+                          <Checkbox
+                            checked={checked}
+                            disabled={projectDisabled}
+                            onCheckedChange={() =>
+                              patch({
+                                projectIds: checked
+                                  ? draft.projectIds.filter((id) => id !== project.id)
+                                  : [...draft.projectIds, project.id],
+                              })
+                            }
+                          />
+                          <span>{project.name}</span>
+                          {project.archived_at ? (
+                            <span className="text-micro text-ink-4">({t("projects.status.archived")})</span>
+                          ) : null}
+                        </label>
+                      );
+                    })}
                 </div>
               </div>
             ) : null}

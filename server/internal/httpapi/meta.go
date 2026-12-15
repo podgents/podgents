@@ -41,6 +41,7 @@ func featureFlags(cfg config.Config) map[string]bool {
 // instanceMeta builds the contract response from config. Using contract types instead of hand-written maps
 // keeps the server response, JSON Schema and TypeScript types from drifting apart.
 func instanceMeta(cfg config.Config, version string) v1.InstanceMeta {
+	vdMeta := cfg.EffectiveVirtualDesktopMeta()
 	return v1.InstanceMeta{
 		Version:            version,
 		Product:            "podgents",
@@ -55,6 +56,7 @@ func instanceMeta(cfg config.Config, version string) v1.InstanceMeta {
 		ICPNumber:          strings.TrimSpace(cfg.Site.ICPNumber),
 		ICPURL:             strings.TrimSpace(cfg.Site.ICPURL),
 		Features:           featureFlags(cfg),
+		VirtualDesktop:     &vdMeta,
 		Support: v1.MetaSupport{
 			MinDaemonVersion:     cfg.Support.MinDaemonVersion,
 			MinWebVersion:        cfg.Support.MinWebVersion,

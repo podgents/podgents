@@ -23,6 +23,7 @@ var publicRoutes = []string{
 	"/readyz",
 	"/install.sh",
 	"/api/v1/meta",
+	"/api/v1/desktop/release",
 	"/api/v1/shell/gateway",
 	"/api/v1/shell/ssh",
 	"/api/v1/shell/web",
@@ -37,6 +38,9 @@ var publicRoutes = []string{
 	"/api/v1/install/artifacts",
 	"/api/v1/install/progress",
 	"/api/v1/machines",
+	"/api/v1/bot/stage/web",
+	"/api/v1/webhooks/bot",
+	"/api/v1/integrations/feishu/events",
 }
 
 func isPublicRoute(route string) bool {
@@ -94,8 +98,10 @@ func TestAgentRulesUseKnownPermissionPoints(t *testing.T) {
 		if rule.point == "" {
 			t.Fatalf("%s 既不是人类专属也没有权限点", key)
 		}
-		if !known[rule.point] {
-			t.Fatalf("%s 声明了不存在的权限点 %q", key, rule.point)
+		for _, pt := range rule.allPoints() {
+			if !known[pt] {
+				t.Fatalf("%s 声明了不存在的权限点 %q", key, pt)
+			}
 		}
 	}
 }
@@ -113,6 +119,11 @@ func TestAgentRulesKeepSelfEscalationHumanOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/automation-tokens"},
 		{http.MethodGet, "/api/v1/auth/session"},
 		{http.MethodPatch, "/api/v1/me"},
+		{http.MethodGet, "/api/v1/integrations/bind/preview"},
+		{http.MethodPost, "/api/v1/integrations/bind/complete"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/feishu/qr/begin"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/feishu/qr/poll"},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/notification-channels/feishu"},
 	}
 	for _, tc := range cases {
 		rule, ok := server.agentRuleFor(tc.method, tc.path)
@@ -169,10 +180,20 @@ func TestAgentRulesOpenEverydayCommands(t *testing.T) {
 		{http.MethodGet, "/api/v1/workspaces/ws-1/alerting/subscriptions", v1.PermInfraRead},
 		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/subscriptions", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/alerting/channels", v1.PermInfraRead},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/channels", v1.PermAlertManage},
 		{http.MethodPut, "/api/v1/workspaces/ws-1/alerting/channels/ch-1", v1.PermAlertManage},
+		{http.MethodDelete, "/api/v1/workspaces/ws-1/alerting/channels/ch-1", v1.PermAlertManage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/channels/ch-1/test", v1.PermAlertManage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/integrations/catalog", v1.PermTopicMessage},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/agents/agent-1/integrations", v1.PermTopicMessage},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations", v1.PermAgentManageAny},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/agent-1/integrations/int-1/send", v1.PermTopicMessage},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/overview", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/incidents", v1.PermInfraRead},
 		{http.MethodGet, "/api/v1/workspaces/ws-1/ops/actions", v1.PermInfraRead},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/apps/app-1/builds", v1.PermAppRead},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/apps/app-1/builds/b-1", v1.PermAppRead},
+		{http.MethodGet, "/api/v1/workspaces/ws-1/audit-logs", v1.PermAuditRead},
 	}
 	for _, tc := range cases {
 		rule, ok := server.agentRuleFor(tc.method, tc.path)
@@ -327,6 +348,85 @@ func TestAgentRequestParamsBindCall(t *testing.T) {
 	}
 	if second["body_sha256"] == params["body_sha256"] {
 		t.Fatal("different bodies must not share a digest")
+	}
+}
+
+func TestAgentClusterCreateIntentPoint(t *testing.T) {
+	path := "/api/v1/workspaces/ws-1/clusters"
+	cases := []struct {
+		name string
+		body string
+		want v1.PermissionPoint
+		ok   bool
+	}{
+		{"default empty body adopts", "", v1.PermClusterAdopt, true},
+		{"omitted source adopts", `{"name":"prod"}`, v1.PermClusterAdopt, true},
+		{"explicit adopted", `{"source":"adopted","name":"prod"}`, v1.PermClusterAdopt, true},
+		{"explicit created", `{"source":"created","name":"prod"}`, v1.PermClusterCreate, true},
+		{"unknown source falls back", `{"source":"other"}`, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body))
+			got, ok := agentClusterCreateIntentPoint(req, path, v1.PermClusterCreate)
+			if ok != tc.ok || got != tc.want {
+				t.Fatalf("got (%v, %v), want (%v, %v)", got, ok, tc.want, tc.ok)
+			}
+			replayed, err := io.ReadAll(req.Body)
+			if err != nil || string(replayed) != tc.body {
+				t.Fatalf("body must be restored intact: got %q, err %v", string(replayed), err)
+			}
+		})
+	}
+}
+
+func TestObserveModeAllowedHTTPAndPoints(t *testing.T) {
+	incidentTopic := "topic-inc-1"
+	allowed := []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/workspaces/ws-1/projects"},
+		{http.MethodHead, "/api/v1/workspaces/ws-1/apps/app-1"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/topics/" + incidentTopic + "/messages"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/monitoring/configs/validate"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/alerting/rules/preview"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/agents/a-1/bot/memory/recall"},
+	}
+	for _, tc := range allowed {
+		if !isObserveModeAllowedHTTP(tc.method, tc.path, incidentTopic) {
+			t.Errorf("%s %s should be allowed in observe mode", tc.method, tc.path)
+		}
+	}
+	blocked := []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/workspaces/ws-1/topics/other-topic/messages"},
+		{http.MethodPatch, "/api/v1/workspaces/ws-1/topics/" + incidentTopic},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/restart"},
+		{http.MethodPut, "/api/v1/workspaces/ws-1/apps/app-1/environments/env-1/replicas"},
+		{http.MethodDelete, "/api/v1/workspaces/ws-1/projects/p-1"},
+		{http.MethodPost, "/api/v1/workspaces/ws-1/clusters/c-1/k8s/apply"},
+	}
+	for _, tc := range blocked {
+		if isObserveModeAllowedHTTP(tc.method, tc.path, incidentTopic) {
+			t.Errorf("%s %s must be blocked in observe mode", tc.method, tc.path)
+		}
+	}
+	if !isReadOnlyPermissionPoint(v1.PermAppRead) || !isReadOnlyPermissionPoint(v1.PermInfraRead) || !isReadOnlyPermissionPoint(v1.PermAuditRead) {
+		t.Fatal("read-only points must be allowed")
+	}
+	for _, p := range []v1.PermissionPoint{v1.PermMachineShell, v1.PermPodExec, v1.PermAppRestart, v1.PermAppRelease, v1.PermNodeManage} {
+		if isReadOnlyPermissionPoint(p) {
+			t.Errorf("mutating point %s must not be read-only", p)
+		}
+	}
+	if got := permissionForOperation("cluster.adopt"); got != v1.PermClusterAdopt {
+		t.Errorf("cluster.adopt = %s, want %s", got, v1.PermClusterAdopt)
+	}
+	if got := permissionForOperation("cluster.create"); got != v1.PermClusterCreate {
+		t.Errorf("cluster.create = %s, want %s", got, v1.PermClusterCreate)
+	}
+	if got := permissionForOperation("ingress.apply"); got != v1.PermIngressManage {
+		t.Errorf("ingress.apply = %s, want %s", got, v1.PermIngressManage)
+	}
+	if got := permissionForOperation("unknown.kind"); got != v1.PermClusterAdopt {
+		t.Errorf("unknown.kind = %s, want %s", got, v1.PermClusterAdopt)
 	}
 }
 

@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { startAgentCursorSession } from "./agent-cursor";
+import { foregroundCursorStyleForAgent, startAgentCursorSession } from "./agent-cursor";
 import { bakedRepoPath, bakedServerUrl } from "./baked";
 import { probeInstance } from "./instance";
 import { loadState, saveState } from "./lib/store";
@@ -42,6 +42,7 @@ import { StageWatcher } from "./stage-watcher";
 import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
 import { clearLeftoverBundles } from "./update-runner";
+import { warmUserShellPath } from "./shell-path";
 import { UpdateService } from "./updater";
 import {
   DOCKER_DESKTOP_DOWNLOAD_URL,
@@ -71,6 +72,7 @@ let virtualDesktop: VirtualDesktopController | null = null;
 let messages: DesktopMessages;
 let loadFailureOpen = false;
 let openSettingsOnLoad = false;
+let lastNotifiedForegroundId = "";
 
 const singleInstance = app.requestSingleInstanceLock();
 if (!singleInstance) {
@@ -91,6 +93,7 @@ if (!singleInstance) {
 }
 
 function boot(): void {
+  void warmUserShellPath();
   messages = messagesForLocale(app.getLocale());
 
   app.setAboutPanelOptions({
@@ -203,6 +206,7 @@ function boot(): void {
     return snapshot;
   });
 
+  let lastForegroundCursorKey = "";
   foregroundGate = new ForegroundGate({
     initialRequireApproval: state.foregroundApprovalRequired !== false,
     captureFocusedWindow: () => {
@@ -238,6 +242,36 @@ function boot(): void {
     onStateChange: (fgState) => {
       foregroundShield?.updateForegroundState(fgState);
       stageWindow?.updateForegroundState(fgState);
+      if (fgState?.kind === "active") {
+        const cursorKey = fgState.leaseId;
+        if (cursorKey !== lastForegroundCursorKey) {
+          lastForegroundCursorKey = cursorKey;
+          localRuntime?.setForegroundCursorOverride(foregroundCursorStyleForAgent());
+        }
+      } else if (lastForegroundCursorKey !== "") {
+        lastForegroundCursorKey = "";
+        localRuntime?.setForegroundCursorOverride(null);
+      }
+      if (fgState?.kind === "pending" && fgState.id !== lastNotifiedForegroundId) {
+        const hostVisibleAndFocused = Boolean(
+          mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused(),
+        );
+        if (!hostVisibleAndFocused && stageWindow?.status().presentation !== "floating") {
+          lastNotifiedForegroundId = fgState.id;
+          const isZh = app.getLocale().toLowerCase().startsWith("zh");
+          const actor = fgState.agentName?.trim() || "PodGents";
+          const target = fgState.appName?.trim() || (isZh ? "桌面" : "Desktop");
+          systemNotifications.show({
+            id: `fg-${fgState.id}`,
+            title: isZh ? `${actor} 请求切到 ${target}` : `${actor} wants to switch to ${target}`,
+            body: fgState.reason?.trim() || fgState.windowTitle?.trim() || (isZh ? "点击前往消息中确认" : "Click to review in messages"),
+            link: fgState.topicId ? `topics/${fgState.topicId}` : "",
+            workspaceId: "",
+          });
+        }
+      } else if (fgState?.kind !== "pending") {
+        lastNotifiedForegroundId = "";
+      }
     },
   });
 
@@ -261,6 +295,7 @@ function boot(): void {
         binary: agentDesktopPath,
         home: agentDesktopHome,
         platform: process.platform,
+        resourcesPath: process.resourcesPath,
       }),
     onAgentDesktopSession: (sessionId) => stageWatcher?.setAgentDesktopSessionId(sessionId),
     onStatus: (next) => sendToWindow("podgents:local-runtime:status", next),
@@ -290,11 +325,7 @@ function boot(): void {
     agentDesktopBinary: agentDesktopPath,
     agentDesktopHome,
     getVirtualDesktopStreamAuth: () => virtualDesktop?.streamAuth() ?? null,
-    getScreenRecordingState: async () => {
-      const snapshot = await permissionsService?.snapshot();
-      const item = snapshot?.items.find((entry) => entry.id === "screen_recording");
-      return item?.state ?? "granted";
-    },
+    getScreenRecordingState: async () => permissionsService?.screenRecordingState() ?? "granted",
     requestScreenRecordingPermission: async () => {
       const result = await permissionsService?.request("screen_recording");
       if (result?.snapshot) sendToWindow("podgents:permissions:status", result.snapshot);
@@ -311,6 +342,7 @@ function boot(): void {
       return foregroundGate?.reclaim() ?? Promise.resolve(false);
     },
     onForegroundPromptHover: (hovered) => foregroundGate?.setPromptHovered(hovered),
+    onOpenTopic: (topicId) => openTopicInMainWindow(topicId),
     extraExcludedMediaSourceIds: () => foregroundShield?.mediaSourceIds() ?? [],
     onStatusChange: (next) => sendToWindow("podgents:live-stage:status", next),
   });
@@ -321,6 +353,7 @@ function boot(): void {
     agentDesktopHome,
     agentDesktopSessionId: localRuntime.agentDesktopSessionId(),
     virtualDesktopStatePath: virtualDesktop.stateFilePath(),
+    stageRunsDir: path.join(runtimeDataDir, "stage-runs"),
     resolveDesktopMeta: (sessionId, hint) =>
       probeAgentDesktopTargetMeta({
         binary: agentDesktopPath,
@@ -328,7 +361,10 @@ function boot(): void {
         sessionId,
         hint,
       }),
-    onChange: (snapshot) => stageWindow?.updateSnapshot(snapshot),
+    onChange: (snapshot) => {
+      stageWindow?.updateSnapshot(snapshot);
+      foregroundShield?.updateDesktopActivity(snapshot);
+    },
   });
   stageWatcher.start();
 
@@ -344,35 +380,6 @@ function boot(): void {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     const next = presentation === "floating" ? "floating" : "embedded";
     return stageWindow?.setPresentation(next, true) ?? null;
-  });
-  ipcMain.handle("podgents:live-stage:set-embedded-bounds", (event, raw: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
-    if (raw === null) {
-      stageWindow?.setEmbeddedBounds(null);
-      return true;
-    }
-    const input = raw as Partial<{ x: unknown; y: unknown; width: unknown; height: unknown; visible: unknown }> | null;
-    if (
-      !input ||
-      typeof input.x !== "number" ||
-      typeof input.y !== "number" ||
-      typeof input.width !== "number" ||
-      typeof input.height !== "number" ||
-      !Number.isFinite(input.x) ||
-      !Number.isFinite(input.y) ||
-      !Number.isFinite(input.width) ||
-      !Number.isFinite(input.height)
-    ) {
-      return false;
-    }
-    stageWindow?.setEmbeddedBounds({
-      x: input.x,
-      y: input.y,
-      width: input.width,
-      height: input.height,
-      visible: input.visible === true,
-    });
-    return true;
   });
   ipcMain.handle("podgents:live-stage:select-session", (event, sessionId: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || typeof sessionId !== "string") return null;
@@ -395,6 +402,21 @@ function boot(): void {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return stageWindow?.hide(true) ?? null;
   });
+  ipcMain.handle("podgents:live-stage:approve-foreground", async (event, id: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+    return (await foregroundGate?.approve(requestId)) ?? false;
+  });
+  ipcMain.handle("podgents:live-stage:deny-foreground", (event, id: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    const requestId = typeof id === "string" && id.trim() ? id.trim() : undefined;
+    return foregroundGate?.deny(requestId) ?? false;
+  });
+  ipcMain.handle("podgents:live-stage:reclaim-foreground", async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    foregroundShield?.hide();
+    return (await foregroundGate?.reclaim()) ?? false;
+  });
   ipcMain.handle("podgents:vdesktop:status", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) return null;
     return virtualDesktop?.status() ?? null;
@@ -413,17 +435,24 @@ function boot(): void {
     await openExternal(DOCKER_DESKTOP_DOWNLOAD_URL);
     return true;
   });
-  ipcMain.handle("podgents:vdesktop:start", (event) => {
+  ipcMain.handle("podgents:vdesktop:prepare", (event, opts: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
-    return virtualDesktop?.start() ?? null;
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.prepare(pull ? { pull: true } : undefined) ?? null;
+  });
+  ipcMain.handle("podgents:vdesktop:start", (event, opts: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.start(pull ? { pull: true } : undefined) ?? null;
   });
   ipcMain.handle("podgents:vdesktop:stop", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
     return virtualDesktop?.stop() ?? null;
   });
-  ipcMain.handle("podgents:vdesktop:restart", (event) => {
+  ipcMain.handle("podgents:vdesktop:restart", (event, opts: unknown) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
-    return virtualDesktop?.restart() ?? null;
+    const pull = Boolean(opts && typeof opts === "object" && (opts as { pull?: unknown }).pull === true);
+    return virtualDesktop?.restart(pull ? { pull: true } : undefined) ?? null;
   });
   ipcMain.handle("podgents:vdesktop:reset", (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error("Unauthorized");
@@ -533,11 +562,21 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+app.on("child-process-gone", (_event, details) => {
+  console.error("desktop: child process gone", {
+    type: details.type,
+    reason: details.reason,
+    exitCode: details.exitCode,
+    serviceName: details.serviceName,
+  });
+});
+
 app.on("before-quit", () => {
   stageWatcher?.stop();
   foregroundShield?.dispose();
   void foregroundGate?.dispose();
   stageWindow?.dispose();
+  virtualDesktop?.cancelPrepare();
   updater?.stop();
   localRuntime?.stop();
 });
@@ -658,7 +697,6 @@ function createMainWindow(base: string): void {
       .catch(() => undefined);
   });
   window.on("closed", () => {
-    stageWindow?.detachHost();
     if (mainWindow === window) mainWindow = null;
     // On Windows and Linux, a hidden floating stage must not keep the app alive after the main window closes.
     if (process.platform !== "darwin") {
@@ -682,6 +720,12 @@ function createMainWindow(base: string): void {
     if (!openSettingsOnLoad) return;
     openSettingsOnLoad = false;
     window.webContents.send("podgents:open-settings");
+  });
+  window.webContents.on("render-process-gone", (_event, details) => {
+    console.error("desktop: main renderer process gone", {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
   });
   window.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     // -3 is ERR_ABORTED: a newer navigation or a redirect cancelled this one.
@@ -777,6 +821,16 @@ function activateNotification(input: NotificationInput): void {
   window.show();
   window.focus();
   window.webContents.send("podgents:notifications:open", input);
+}
+
+/** Brings the main window forward and asks the web client to navigate to a topic. */
+function openTopicInMainWindow(topicId: string): void {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  window.webContents.send("podgents:live-stage:open-topic", topicId);
 }
 
 async function openExternal(url: string): Promise<void> {

@@ -60,7 +60,14 @@ type ShellOutputAck struct {
 
 func (c *Client) withTimeout(timeout time.Duration) *Client {
 	clone := *c
-	clone.HTTP = &http.Client{Timeout: timeout}
+	var transport http.RoundTripper = sharedControlPlaneTransport
+	if c.HTTP != nil && c.HTTP.Transport != nil {
+		transport = c.HTTP.Transport
+	}
+	clone.HTTP = &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
 	return &clone
 }
 

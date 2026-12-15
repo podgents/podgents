@@ -46,10 +46,12 @@ func (e *stepExecutor) run(ctx context.Context, step *controlplane.InfraStep,
 		return e.applyControlPlaneRBAC(ctx, step, progress)
 	case "destroy_cluster":
 		return e.destroyCluster(ctx, step, progress)
+	case "uninstall_node":
+		return e.uninstallNode(ctx, step, progress)
 	default:
 		return StepOutcome{}, &Failure{
 			Stage: step.Name, Code: "unsupported_step",
-			Message: "本机执行器不支持步骤 " + step.Name + "；支持的步骤：precheck、install_control_plane、init_cluster、join_node、install_ingress、verify_cluster、apply_control_plane_rbac、destroy_cluster",
+			Message: "本机执行器不支持步骤 " + step.Name + "；支持的步骤：precheck、install_control_plane、init_cluster、join_node、install_ingress、verify_cluster、apply_control_plane_rbac、destroy_cluster、uninstall_node",
 		}
 	}
 }

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   clampBoundsToWorkArea,
-  clampEmbeddedBounds,
   computeCollapsedBounds,
   computeExpandedBounds,
   computeMiniBounds,
@@ -48,21 +47,6 @@ describe("stage-window geometry", () => {
     );
     expect(midScreen.x).toBe(520);
     expect(midScreen.y).toBe(310);
-  });
-
-  it("clamps embedded view bounds safely inside the main window content area", () => {
-    expect(clampEmbeddedBounds({ x: 880, y: 56, width: 420, height: 700 }, { width: 1200, height: 720 })).toEqual({
-      x: 880,
-      y: 56,
-      width: 320,
-      height: 664,
-    });
-    expect(clampEmbeddedBounds({ x: -20, y: -10, width: 300, height: 200 }, { width: 1000, height: 600 })).toEqual({
-      x: 0,
-      y: 0,
-      width: 300,
-      height: 200,
-    });
   });
 
   it("anchors the collapsed pill cleanly inside the work area", () => {

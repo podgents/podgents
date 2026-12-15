@@ -136,6 +136,9 @@ svg.gent .ts-s {
 svg.gent .ts-eyes {
   transform-box: fill-box;
   transform-origin: center;
+}
+
+svg.gent[class*="ts-anim-"] .ts-eyes {
   animation: blink 5.2s infinite;
 }
 

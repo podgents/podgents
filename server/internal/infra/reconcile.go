@@ -79,7 +79,7 @@ func (s *Service) ReconcileCluster(ctx context.Context, workspaceID, clusterID, 
 			"detail": "重新应用平台控制端最小权限并核验集群能力与节点；只写平台自己的身份，不修改用户身份",
 		},
 		Steps: []stepSpec{
-			{Name: "apply_control_plane_rbac", MachineID: machineID, Params: map[string]any{"cluster_id": clusterID}},
+			{Name: "apply_control_plane_rbac", MachineID: machineID, Params: map[string]any{"cluster_id": clusterID, "rotate_token": true}},
 			{Name: "verify_cluster", MachineID: machineID, Params: map[string]any{"cluster_id": clusterID}},
 			{Name: "verify_reachability", Params: map[string]any{"cluster_id": clusterID}},
 		},

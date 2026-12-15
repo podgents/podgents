@@ -16,6 +16,7 @@ export interface BotStageDialogProps {
   agentName: string;
   stage: RemoteStageController;
   virtualDesktopEnabled?: boolean;
+  stageSurfaces?: BotStageSurface[];
   stageSurface?: BotStageSurface;
   onStageSurfaceChange?: (surface: BotStageSurface) => void;
   activeTakeover: BotTakeover | null;
@@ -37,6 +38,7 @@ export function BotStageDialog({
   agentName,
   stage,
   virtualDesktopEnabled = false,
+  stageSurfaces,
   stageSurface = "browser",
   onStageSurfaceChange,
   activeTakeover,
@@ -63,14 +65,18 @@ export function BotStageDialog({
   );
   const canResolveTakeover = Boolean(activeTakeover && (!takeoverOccupiedByOther || canManage));
 
+  const surfaces: BotStageSurface[] = stageSurfaces ?? (virtualDesktopEnabled ? ["browser", "virtual"] : ["browser"]);
   const accentColor = stage.youAreController
     ? "#24d1a0"
     : occupiedByOther || activeTakeover
       ? "#f2b84b"
       : stageSurface === "virtual"
         ? "#9584ff"
-        : "#24d1a0";
+        : stageSurface === "desktop"
+          ? "#55b5ff"
+          : "#24d1a0";
 
+  const stageError = stage.connectionState === "error" || stage.streamState === "error";
   const badge = stage.youAreController
     ? { dot: "#24d1a0", text: t("bot.desktop.inControl"), cls: "border-[#24d1a0]/40 bg-[#24d1a0]/16 text-[#5ff0c6]" }
     : occupiedByOther
@@ -83,7 +89,57 @@ export function BotStageDialog({
         ? { dot: "#f2b84b", text: t("bot.desktop.needsYou"), cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]" }
         : stage.streamState === "live"
           ? { dot: accentColor, text: t("bot.desktop.live"), cls: "border-white/12 bg-white/[0.06] text-[#eef7f3]" }
-          : { dot: "#6c8279", text: t("bot.desktop.waitingSession"), cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]" };
+          : stage.connectionState === "connecting"
+            ? { dot: "#f2b84b", text: t("bot.desktop.connecting"), cls: "border-white/10 bg-white/[0.05] text-[#cbdcd4]" }
+            : !stage.supported
+              ? {
+                  dot: "#6c8279",
+                  text:
+                    stage.unsupportedReason === "machine_offline"
+                      ? t("bot.desktop.offline")
+                      : stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.offline"),
+                  cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                }
+              : stageError
+                ? stage.errorReason === "machine_offline"
+                  ? { dot: "#6c8279", text: t("bot.desktop.offline"), cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]" }
+                  : stage.errorReason === "vdesktop_not_leased"
+                    ? {
+                        dot: "#6c8279",
+                        text: t("bot.desktop.virtualWaiting"),
+                        cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                      }
+                    : stage.errorReason === "screen_recording_required"
+                      ? {
+                          dot: "#f2b84b",
+                          text: t("bot.desktop.screenRecordingRequired"),
+                          cls: "border-[#f2b84b]/40 bg-[#f2b84b]/16 text-[#f9d98c]",
+                        }
+                      : stage.errorReason === "desktop_unavailable"
+                        ? {
+                            dot: "#6c8279",
+                            text: t("bot.desktop.desktopUnavailable"),
+                            cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                          }
+                        : {
+                            dot: "#f26d66",
+                            text: t("bot.desktop.disconnected"),
+                            cls: "border-[#f26d66]/35 bg-[#f26d66]/12 text-[#ffb4af]",
+                          }
+                : {
+                    dot: "#6c8279",
+                    text:
+                      stageSurface === "virtual"
+                        ? t("bot.desktop.virtualWaiting")
+                        : stageSurface === "desktop"
+                          ? t("bot.desktop.desktopWaiting")
+                          : t("bot.desktop.waitingSession"),
+                    cls: "border-white/10 bg-white/[0.04] text-[#a9bfb5]",
+                  };
 
   const displayUrl = stage.frameUrl || activeTakeover?.target_url || "";
   const safeDisplayUrl = isSafeHttpUrl(displayUrl) ? displayUrl : undefined;
@@ -98,7 +154,7 @@ export function BotStageDialog({
           }
         }}
         className={cn(
-          "relative flex h-[min(90vh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden rounded-[18px] bg-[#070d0b] p-0 text-[#eef7f3] shadow-2xl",
+          "relative flex h-[min(90dvh,860px)] w-[min(96vw,1360px)] max-w-none flex-col gap-0 overflow-hidden rounded-[18px] bg-[#070d0b] p-0 text-[#eef7f3] shadow-2xl",
           stage.youAreController ? "border border-[#24d1a0]/65" : "border border-white/12",
         )}
       >
@@ -116,16 +172,16 @@ export function BotStageDialog({
           }}
         />
 
-        <header className="flex h-12 flex-none items-center gap-2 border-b border-white/[0.07] bg-[#0b1512]/95 px-3.5 backdrop-blur-xl">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate text-small font-semibold text-[#eef7f3]">{agentName}</span>
-            {virtualDesktopEnabled && onStageSurfaceChange ? (
+        <header className="flex min-h-12 flex-none flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-white/[0.07] bg-[#0b1512] px-3 py-2 desk:h-12 desk:flex-nowrap desk:px-3.5 desk:py-0">
+          <div className="flex w-full min-w-0 items-center gap-2 desk:w-auto desk:flex-initial">
+            <span className="min-w-0 flex-1 truncate text-small font-semibold text-[#eef7f3] desk:flex-initial">{agentName}</span>
+            {surfaces.length > 1 && onStageSurfaceChange ? (
               <div
                 role="tablist"
                 aria-label={t("bot.desktop.remoteTitle")}
                 className="inline-flex flex-none items-center rounded-full bg-white/[0.06] p-0.5"
               >
-                {(["browser", "virtual"] as const).map((surface) => {
+                {surfaces.map((surface) => {
                   const selected = stageSurface === surface;
                   return (
                     <button
@@ -135,14 +191,18 @@ export function BotStageDialog({
                       aria-selected={selected}
                       onClick={() => onStageSurfaceChange(surface)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
                         selected ? "bg-white/14 text-white" : "text-[#a9bfb5] hover:text-white",
                       )}
                     >
                       <span
                         className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          surface === "browser" ? "bg-[#24d1a0]" : "bg-[#9584ff]",
+                          "h-1.5 w-1.5 flex-none rounded-full",
+                          surface === "browser"
+                            ? "bg-[#24d1a0]"
+                            : surface === "virtual"
+                              ? "bg-[#9584ff]"
+                              : "bg-[#55b5ff]",
                         )}
                         aria-hidden="true"
                       />
@@ -155,7 +215,7 @@ export function BotStageDialog({
             <span
               data-stage-status-badge="expanded"
               className={cn(
-                "inline-flex flex-none items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-[11px] font-medium",
+                "inline-flex flex-none items-center gap-1.5 whitespace-nowrap rounded-pill border px-2.5 py-0.5 text-[11px] font-medium",
                 badge.cls,
               )}
             >
@@ -168,7 +228,7 @@ export function BotStageDialog({
             </span>
           </div>
 
-          <div className="hidden min-w-0 flex-1 justify-center px-2 sm:flex">
+          <div className="hidden min-w-0 flex-1 justify-center px-2 lg:flex">
             {safeDisplayUrl ? (
               <a
                 href={safeDisplayUrl}
@@ -191,7 +251,7 @@ export function BotStageDialog({
             )}
           </div>
 
-          <div className="ml-auto flex flex-none items-center gap-1.5 sm:ml-0">
+          <div className="flex w-full flex-wrap items-center justify-end gap-1 desk:ml-auto desk:w-auto desk:flex-none desk:flex-nowrap desk:gap-1.5 lg:ml-0">
             {stage.youAreController ? (
               <button
                 type="button"

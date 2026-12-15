@@ -204,6 +204,15 @@ type HeartbeatResponse struct {
 	VirtualDesktopPool *v1.VirtualDesktopPoolConfig `json:"virtual_desktop_pool,omitempty"`
 }
 
+var sharedControlPlaneTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	// A single enrolled workspace runs ~20 concurrent long-poll and heartbeat loops against the same host.
+	t.MaxIdleConns = 64
+	t.MaxIdleConnsPerHost = 32
+	t.IdleConnTimeout = 90 * time.Second
+	return t
+}()
+
 // New constructs a client.
 func New(baseURL, token string, timeout time.Duration) *Client {
 	if timeout <= 0 {
@@ -212,7 +221,10 @@ func New(baseURL, token string, timeout time.Duration) *Client {
 	return &Client{
 		BaseURL: strings.TrimRight(baseURL, "/"),
 		Token:   token,
-		HTTP:    &http.Client{Timeout: timeout},
+		HTTP: &http.Client{
+			Timeout:   timeout,
+			Transport: sharedControlPlaneTransport,
+		},
 	}
 }
 
@@ -444,6 +456,12 @@ func (e *Error) Reason() string {
 	}
 	value, _ := e.Details["reason"].(string)
 	return value
+}
+
+// IsUnauthorized also recognizes 401 responses without a contract error envelope.
+func IsUnauthorized(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && (e.Status == http.StatusUnauthorized || e.Code == v1.ErrUnauthorized)
 }
 
 // IsMachineRevoked reports whether the error means the registration was unbound or the workspace was deleted.

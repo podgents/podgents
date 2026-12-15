@@ -255,6 +255,7 @@ func TestResponsibleAgentEndToEndAlertDispatchPatrolAndActionAudit(t *testing.T)
 	if err := engine.EvaluateRule(context.Background(), ruleObj, now); err != nil {
 		t.Fatalf("evaluate rule: %v", err)
 	}
+	engine.WaitHooks()
 
 	incListResp := e.request(http.MethodGet, "/api/v1/workspaces/"+ws+"/ops/incidents?object_kind=machine&object_id="+machineID, ownerToken, nil)
 	expectStatus(t, incListResp, http.StatusOK, "list incidents")

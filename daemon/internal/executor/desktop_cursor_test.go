@@ -37,13 +37,85 @@ func TestPrepareDesktopCursorEnablesTheSessionOverlay(t *testing.T) {
 		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
 	}
 	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	home := t.TempDir()
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "1")
+	t.Setenv("AGENT_DESKTOP_HOME", home)
 	t.Setenv("AGENT_DESKTOP_SESSION", "run-1")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_IMAGE", "")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_POINTER_IMAGE", "")
 
 	enableDesktopCursor(context.Background())
 
-	want := "cursor-overlay enable --session run-1 --size " + desktopCursorSize
+	arrowPath := filepath.Join(home, "cursor", "arrow.png")
+	pointerPath := filepath.Join(home, "cursor", "pointer.png")
+	want := strings.Join(desktopCursorEnableArgs("run-1", arrowPath, pointerPath), " ")
 	if got := calls(); len(got) != 1 || got[0] != want {
 		t.Fatalf("calls = %q, want [%q]", got, want)
+	}
+	if !isRegularPNG(arrowPath) || !isRegularPNG(pointerPath) {
+		t.Fatalf("expected materialized PNG cursor assets in %s", filepath.Join(home, "cursor"))
+	}
+}
+
+func TestPrepareDesktopCursorUsesBundledImageEnvWhenPresent(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	dir := t.TempDir()
+	arrowPath := filepath.Join(dir, "arrow.png")
+	pointerPath := filepath.Join(dir, "pointer.png")
+	if err := os.WriteFile(arrowPath, desktopCursorArrowPNG, 0o600); err != nil {
+		t.Fatalf("write arrow: %v", err)
+	}
+	if err := os.WriteFile(pointerPath, desktopCursorPointerPNG, 0o600); err != nil {
+		t.Fatalf("write pointer: %v", err)
+	}
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "1")
+	t.Setenv("AGENT_DESKTOP_HOME", "")
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-env")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_IMAGE", arrowPath)
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_POINTER_IMAGE", pointerPath)
+
+	enableDesktopCursor(context.Background())
+
+	want := strings.Join(desktopCursorEnableArgs("run-env", arrowPath, pointerPath), " ")
+	if got := calls(); len(got) != 1 || got[0] != want {
+		t.Fatalf("calls = %q, want [%q]", got, want)
+	}
+}
+
+func TestPrepareDesktopCursorFallsBackWithoutHomeOrImages(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
+	}
+	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "1")
+	t.Setenv("AGENT_DESKTOP_HOME", "")
+	t.Setenv("AGENT_DESKTOP_SESSION", "run-fallback")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_IMAGE", "")
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_POINTER_IMAGE", "")
+
+	enableDesktopCursor(context.Background())
+
+	want := strings.Join(desktopCursorEnableArgs("run-fallback", "", ""), " ")
+	if got := calls(); len(got) != 1 || got[0] != want {
+		t.Fatalf("calls = %q, want [%q]", got, want)
+	}
+}
+
+func TestEmbeddedDesktopCursorPNGsAreRetinaSized(t *testing.T) {
+	pngSig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	for name, raw := range map[string][]byte{
+		"arrow.png":   desktopCursorArrowPNG,
+		"pointer.png": desktopCursorPointerPNG,
+	} {
+		if len(raw) < 32 || string(raw[:8]) != string(pngSig) {
+			t.Fatalf("%s is not a valid PNG", name)
+		}
+		if !strings.Contains(string(raw), "pHYs") {
+			t.Fatalf("%s missing pHYs DPI metadata chunk", name)
+		}
 	}
 }
 
@@ -66,6 +138,8 @@ func TestPrepareDesktopCursorRunsOnceAfterADraw(t *testing.T) {
 		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
 	}
 	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "1")
+	t.Setenv("AGENT_DESKTOP_HOME", "")
 	t.Setenv("AGENT_DESKTOP_SESSION", "run-2")
 
 	executor := &Executor{}
@@ -82,6 +156,8 @@ func TestPrepareDesktopCursorRetriesAfterAnEmptyDraw(t *testing.T) {
 		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
 	}
 	calls := fakeAgentDesktop(t, `{"version":"2.6","ok":true,"data":{"rendered":false}}`)
+	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "1")
+	t.Setenv("AGENT_DESKTOP_HOME", "")
 	t.Setenv("AGENT_DESKTOP_SESSION", "run-3")
 
 	executor := &Executor{}
@@ -98,6 +174,7 @@ func TestPrepareDesktopCursorSkipsWhenOverlayDisabled(t *testing.T) {
 		t.Skip("desktop cursor overlay runs on darwin/windows and the fake CLI is a POSIX shell script")
 	}
 	calls := fakeAgentDesktop(t, cursorDrawnEnvelope)
+	t.Setenv("AGENT_DESKTOP_HOME", "")
 	t.Setenv("AGENT_DESKTOP_SESSION", "run-4")
 	t.Setenv("PODGENTS_DESKTOP_CURSOR_OVERLAY", "0")
 

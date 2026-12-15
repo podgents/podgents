@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -178,7 +179,10 @@ func (s *Store) FinishAttempt(attemptID string, result v1.RunResultRequest) erro
 	return s.persistLocked()
 }
 
+const maxRetainedSubmittedAttempts = 32
+
 // MarkSubmitted marks the result as accepted by the control plane; no further resubmission is attempted.
+// The large result payload is cleared and old submitted records are pruned to bound memory and state-file size.
 func (s *Store) MarkSubmitted(attemptID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,12 +191,37 @@ func (s *Store) MarkSubmitted(attemptID string) error {
 		return nil
 	}
 	record.Submitted = true
+	record.Result = nil
 	record.SubmitTries = 0
 	record.LastError = ""
 	record.NextSubmitAt = time.Time{}
 	record.UpdatedAt = time.Now().UTC()
 	s.data.Attempts[attemptID] = record
+	s.pruneSubmittedAttemptsLocked()
 	return s.persistLocked()
+}
+
+func (s *Store) pruneSubmittedAttemptsLocked() {
+	type submittedEntry struct {
+		id        string
+		updatedAt time.Time
+	}
+	var submitted []submittedEntry
+	for id, rec := range s.data.Attempts {
+		if rec.Submitted {
+			submitted = append(submitted, submittedEntry{id: id, updatedAt: rec.UpdatedAt})
+		}
+	}
+	if len(submitted) <= maxRetainedSubmittedAttempts {
+		return
+	}
+	sort.Slice(submitted, func(i, j int) bool {
+		return submitted[i].updatedAt.Before(submitted[j].updatedAt)
+	})
+	excess := len(submitted) - maxRetainedSubmittedAttempts
+	for i := 0; i < excess; i++ {
+		delete(s.data.Attempts, submitted[i].id)
+	}
 }
 
 // MarkSubmitFailure records a failed submission and schedules the next retry for the attempt.

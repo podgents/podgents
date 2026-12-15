@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,7 +24,9 @@ const (
 	MaxRetentionDays           = 90
 	maxFutureSkew              = 10 * time.Minute
 	metricPartitionLockKey     = int64(781029384710394)
-	maxQuerySeries             = 100
+	defaultQuerySeries         = 100
+	maxQuerySeriesHard         = 5000
+	defaultRawQuerySeries      = 2000
 	maxSamplesPerIngestRequest = 20000
 )
 
@@ -70,6 +73,7 @@ type QueryRequest struct {
 	To          time.Time
 	StepSeconds int
 	Aggregation string // avg, max, min, sum, last
+	Limit       int
 }
 
 // QueryPoint is a single [unix_ms, value] sample point.
@@ -98,6 +102,7 @@ type QueryResult struct {
 	StepSeconds int           `json:"step_seconds"`
 	Aggregation string        `json:"aggregation"`
 	Series      []QuerySeries `json:"series"`
+	Truncated   bool          `json:"truncated,omitempty"`
 }
 
 // TargetSnapshot summarizes live telemetry coverage for one machine, cluster, or app.
@@ -201,12 +206,40 @@ func (s *PGStore) ensureDayPartition(ctx context.Context, day time.Time) error {
 	return nil
 }
 
-// PurgeExpired drops daily sample partitions older than the maximum workspace retention window.
+// PurgeExpired drops daily sample partitions older than the maximum active workspace retention window
+// and removes expired rows for workspaces with shorter retention windows.
 func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
-	var maxRetention int
-	err := s.pool.QueryRow(ctx, `SELECT coalesce(max(retention_days), $1) FROM monitoring_settings`, DefaultRetentionDays).Scan(&maxRetention)
+	wsRows, err := s.pool.Query(ctx, `
+		SELECT w.id::text, coalesce(ms.retention_days, $1)
+		FROM workspaces w
+		LEFT JOIN monitoring_settings ms ON ms.workspace_id = w.id
+		WHERE w.deleted_at IS NULL`, DefaultRetentionDays)
 	if err != nil {
-		maxRetention = DefaultRetentionDays
+		return fmt.Errorf("load workspace monitoring retention: %w", err)
+	}
+	defer wsRows.Close()
+
+	wsRetention := make(map[string]int)
+	maxRetention := 0
+	for wsRows.Next() {
+		var wsID string
+		var days int
+		if err := wsRows.Scan(&wsID, &days); err != nil {
+			return err
+		}
+		if days < MinRetentionDays {
+			days = MinRetentionDays
+		}
+		if days > MaxRetentionDays {
+			days = MaxRetentionDays
+		}
+		wsRetention[wsID] = days
+		if days > maxRetention {
+			maxRetention = days
+		}
+	}
+	if err := wsRows.Err(); err != nil {
+		return err
 	}
 	if maxRetention < MinRetentionDays {
 		maxRetention = DefaultRetentionDays
@@ -218,7 +251,10 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 		FROM pg_inherits i
 		JOIN pg_class parent ON parent.oid = i.inhparent
 		JOIN pg_class c ON c.oid = i.inhrelid
-		WHERE parent.relname = 'metric_samples'`)
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema()
+		  AND parent.relnamespace = n.oid
+		  AND parent.relname = 'metric_samples'`)
 	if err != nil {
 		return err
 	}
@@ -257,22 +293,13 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 	_, _ = s.pool.Exec(ctx, `DELETE FROM metric_series WHERE last_seen_at < $1`, cutoffDay)
 
 	// Enforce shorter per-workspace retention windows inside shared daily partitions.
-	wsRows, wsErr := s.pool.Query(ctx, `
-		SELECT workspace_id::text, retention_days
-		FROM monitoring_settings
-		WHERE retention_days < $1`, maxRetention)
-	if wsErr == nil {
-		defer wsRows.Close()
-		for wsRows.Next() {
-			var wsID string
-			var days int
-			if wsRows.Scan(&wsID, &days) != nil || days < MinRetentionDays {
-				continue
-			}
-			wsCutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
-			_, _ = s.pool.Exec(ctx, `DELETE FROM metric_samples WHERE workspace_id = $1 AND ts < $2`, wsID, wsCutoff)
-			_, _ = s.pool.Exec(ctx, `DELETE FROM metric_series WHERE workspace_id = $1 AND last_seen_at < $2`, wsID, wsCutoff)
+	for wsID, days := range wsRetention {
+		if days >= maxRetention {
+			continue
 		}
+		wsCutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM metric_samples WHERE workspace_id = $1 AND ts < $2`, wsID, wsCutoff)
+		_, _ = s.pool.Exec(ctx, `DELETE FROM metric_series WHERE workspace_id = $1 AND last_seen_at < $2`, wsID, wsCutoff)
 	}
 	return nil
 }
@@ -311,6 +338,7 @@ func (s *PGStore) Ingest(ctx context.Context, workspaceID string, samples []Inge
 		targetID    string
 		plugin      string
 		labelsJSON  []byte
+		firstTS     time.Time
 		lastTS      time.Time
 		lastVal     float64
 	}
@@ -357,13 +385,21 @@ func (s *PGStore) Ingest(ctx context.Context, workspaceID string, samples []Inge
 				targetID:    targetID,
 				plugin:      plugin,
 				labelsJSON:  rawLabels,
+				firstTS:     ts,
 				lastTS:      ts,
 				lastVal:     sample.Value,
 			}
 			seriesMap[fp] = meta
-		} else if !ts.Before(meta.lastTS) {
-			meta.lastTS = ts
-			meta.lastVal = sample.Value
+		} else {
+			if ts.Before(meta.firstTS) {
+				meta.firstTS = ts
+			}
+			if !ts.Before(meta.lastTS) {
+				rawLabels, _ := json.Marshal(labels)
+				meta.labelsJSON = rawLabels
+				meta.lastTS = ts
+				meta.lastVal = sample.Value
+			}
 		}
 		points = append(points, pendingPoint{fingerprint: fp, ts: ts, value: sample.Value})
 		dayKey := ts.Format("20060102")
@@ -388,6 +424,7 @@ func (s *PGStore) Ingest(ctx context.Context, workspaceID string, samples []Inge
 	targetIDs := make([]string, 0, len(seriesMap))
 	plugins := make([]string, 0, len(seriesMap))
 	labelsArr := make([][]byte, 0, len(seriesMap))
+	firstSeens := make([]time.Time, 0, len(seriesMap))
 	lastSeens := make([]time.Time, 0, len(seriesMap))
 	lastValues := make([]float64, 0, len(seriesMap))
 
@@ -398,21 +435,24 @@ func (s *PGStore) Ingest(ctx context.Context, workspaceID string, samples []Inge
 		targetIDs = append(targetIDs, meta.targetID)
 		plugins = append(plugins, meta.plugin)
 		labelsArr = append(labelsArr, meta.labelsJSON)
+		firstSeens = append(firstSeens, meta.firstTS)
 		lastSeens = append(lastSeens, meta.lastTS)
 		lastValues = append(lastValues, meta.lastVal)
 	}
 
 	rows, err := s.pool.Query(ctx, `
 		INSERT INTO metric_series (workspace_id, fingerprint, metric_name, target_kind, target_id, plugin, labels, first_seen_at, last_seen_at, last_value)
-		SELECT $1, u.fp, u.name, u.tk, u.tid, u.plg, u.lbl::jsonb, u.seen, u.seen, u.val
-		FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::double precision[])
-		     AS u(fp, name, tk, tid, plg, lbl, seen, val)
+		SELECT $1, u.fp, u.name, u.tk, u.tid, u.plg, u.lbl::jsonb, u.first_seen, u.last_seen, u.val
+		FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::double precision[])
+		     AS u(fp, name, tk, tid, plg, lbl, first_seen, last_seen, val)
 		ON CONFLICT (workspace_id, fingerprint)
 		DO UPDATE SET
-			last_seen_at = GREATEST(metric_series.last_seen_at, EXCLUDED.last_seen_at),
-			last_value   = CASE WHEN EXCLUDED.last_seen_at >= metric_series.last_seen_at THEN EXCLUDED.last_value ELSE metric_series.last_value END
+			first_seen_at = LEAST(metric_series.first_seen_at, EXCLUDED.first_seen_at),
+			last_seen_at  = GREATEST(metric_series.last_seen_at, EXCLUDED.last_seen_at),
+			last_value    = CASE WHEN EXCLUDED.last_seen_at >= metric_series.last_seen_at THEN EXCLUDED.last_value ELSE metric_series.last_value END,
+			labels        = CASE WHEN EXCLUDED.last_seen_at >= metric_series.last_seen_at THEN EXCLUDED.labels ELSE metric_series.labels END
 		RETURNING fingerprint, id`,
-		workspaceID, fingerprints, metricNames, targetKinds, targetIDs, plugins, bytesToStrings(labelsArr), lastSeens, lastValues)
+		workspaceID, fingerprints, metricNames, targetKinds, targetIDs, plugins, bytesToStrings(labelsArr), firstSeens, lastSeens, lastValues)
 	if err != nil {
 		return 0, fmt.Errorf("upsert metric series: %w", err)
 	}
@@ -570,25 +610,11 @@ func (s *PGStore) ListLabels(ctx context.Context, workspaceID, metricName, targe
 // QueryRange reads bucketed time-series points from PostgreSQL range partitions using date_bin,
 // clamping the requested range to the workspace's configured retention_days window.
 func (s *PGStore) QueryRange(ctx context.Context, req QueryRequest) (QueryResult, error) {
-	now := s.now()
-	if req.To.IsZero() {
-		req.To = now
+	req, agg, empty, err := s.prepareQueryRequest(ctx, req, defaultQuerySeries)
+	if err != nil {
+		return QueryResult{}, err
 	}
-	if req.From.IsZero() {
-		req.From = req.To.Add(-1 * time.Hour)
-	}
-	if req.From.After(req.To) {
-		req.From, req.To = req.To, req.From
-	}
-	retentionCutoff := now.Add(-time.Duration(s.workspaceRetentionDays(ctx, req.WorkspaceID)) * 24 * time.Hour)
-	if req.From.Before(retentionCutoff) {
-		req.From = retentionCutoff
-	}
-	if req.StepSeconds <= 0 {
-		req.StepSeconds = autoStepSeconds(req.To.Sub(req.From))
-	}
-	agg := normalizeAggregation(req.Aggregation)
-	if req.To.Before(retentionCutoff) {
+	if empty {
 		return QueryResult{
 			MetricName:  req.MetricName,
 			From:        req.From.UTC(),
@@ -599,81 +625,8 @@ func (s *PGStore) QueryRange(ctx context.Context, req QueryRequest) (QueryResult
 		}, nil
 	}
 
-	args := []any{req.WorkspaceID, req.MetricName}
-	conds := []string{"workspace_id = $1", "metric_name = $2"}
-	if targetKinds := normalizeQueryTargetKinds(req.TargetKind, req.TargetKinds); len(targetKinds) == 1 {
-		args = append(args, targetKinds[0])
-		conds = append(conds, fmt.Sprintf("target_kind = $%d", len(args)))
-	} else if len(targetKinds) > 1 {
-		args = append(args, targetKinds)
-		conds = append(conds, fmt.Sprintf("target_kind = ANY($%d::text[])", len(args)))
-	}
-	if targetIDs := mergeUniqueStrings(req.TargetID, req.TargetIDs, 100); len(targetIDs) == 1 {
-		args = append(args, targetIDs[0])
-		conds = append(conds, fmt.Sprintf("target_id = $%d", len(args)))
-	} else if len(targetIDs) > 1 {
-		args = append(args, targetIDs)
-		conds = append(conds, fmt.Sprintf("target_id = ANY($%d::text[])", len(args)))
-	}
-	if clusterIDs := mergeUniqueStrings("", req.ClusterIDs, 100); len(clusterIDs) > 0 {
-		args = append(args, clusterIDs)
-		p := len(args)
-		// Match cluster metrics, cluster-labeled app/container metrics, and machines registered to those clusters.
-		conds = append(conds, fmt.Sprintf(
-			"((target_kind = 'cluster' AND target_id = ANY($%d::text[])) OR labels->>'cluster_id' = ANY($%d::text[]) OR (target_kind = 'machine' AND target_id IN (SELECT machine_id::text FROM cluster_nodes WHERE workspace_id = $1 AND cluster_id::text = ANY($%d::text[]) AND machine_id IS NOT NULL AND state <> 'removed')))",
-			p, p, p,
-		))
-	}
-	if req.Plugin != "" {
-		args = append(args, req.Plugin)
-		conds = append(conds, fmt.Sprintf("plugin = $%d", len(args)))
-	}
-	if labelIn := mergeLabelFilters(req.Labels, req.LabelIn); len(labelIn) > 0 {
-		keys := make([]string, 0, len(labelIn))
-		for k := range labelIn {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			vals := labelIn[k]
-			if len(vals) == 1 {
-				args = append(args, k, vals[0])
-				conds = append(conds, fmt.Sprintf("labels->>$%d = $%d", len(args)-1, len(args)))
-			} else if len(vals) > 1 {
-				args = append(args, k, vals)
-				conds = append(conds, fmt.Sprintf("labels->>$%d = ANY($%d::text[])", len(args)-1, len(args)))
-			}
-		}
-	}
-
-	seriesRows, err := s.pool.Query(ctx, `
-		SELECT id, metric_name, target_kind, target_id, plugin, labels, last_value
-		FROM metric_series
-		WHERE `+strings.Join(conds, " AND ")+`
-		ORDER BY last_seen_at DESC
-		LIMIT `+fmt.Sprintf("%d", maxQuerySeries), args...)
+	seriesList, seriesIndex, seriesIDs, truncated, err := s.resolveQuerySeries(ctx, req)
 	if err != nil {
-		return QueryResult{}, err
-	}
-	defer seriesRows.Close()
-
-	seriesList := make([]QuerySeries, 0)
-	seriesIndex := map[int64]int{}
-	seriesIDs := make([]int64, 0)
-	for seriesRows.Next() {
-		var item QuerySeries
-		var rawLabels []byte
-		if err := seriesRows.Scan(&item.SeriesID, &item.MetricName, &item.TargetKind, &item.TargetID, &item.Plugin, &rawLabels, &item.Latest); err != nil {
-			return QueryResult{}, err
-		}
-		item.Labels = map[string]string{}
-		_ = json.Unmarshal(rawLabels, &item.Labels)
-		item.Points = make([]QueryPoint, 0)
-		seriesIndex[item.SeriesID] = len(seriesList)
-		seriesList = append(seriesList, item)
-		seriesIDs = append(seriesIDs, item.SeriesID)
-	}
-	if err := seriesRows.Err(); err != nil {
 		return QueryResult{}, err
 	}
 
@@ -684,6 +637,7 @@ func (s *PGStore) QueryRange(ctx context.Context, req QueryRequest) (QueryResult
 		StepSeconds: req.StepSeconds,
 		Aggregation: agg,
 		Series:      seriesList,
+		Truncated:   truncated,
 	}
 	if len(seriesIDs) == 0 {
 		return result, nil
@@ -735,9 +689,213 @@ func (s *PGStore) QueryRange(ctx context.Context, req QueryRequest) (QueryResult
 	return result, sampleRows.Err()
 }
 
+// QueryRawRange reads unbucketed raw samples within [From, To] for accurate range aggregations and rate evaluation.
+func (s *PGStore) QueryRawRange(ctx context.Context, req QueryRequest) (QueryResult, error) {
+	req, agg, empty, err := s.prepareQueryRequest(ctx, req, defaultRawQuerySeries)
+	if err != nil {
+		return QueryResult{}, err
+	}
+	if empty {
+		return QueryResult{
+			MetricName:  req.MetricName,
+			From:        req.From.UTC(),
+			To:          req.To.UTC(),
+			StepSeconds: req.StepSeconds,
+			Aggregation: agg,
+			Series:      make([]QuerySeries, 0),
+		}, nil
+	}
+
+	seriesList, seriesIndex, seriesIDs, truncated, err := s.resolveQuerySeries(ctx, req)
+	if err != nil {
+		return QueryResult{}, err
+	}
+
+	result := QueryResult{
+		MetricName:  req.MetricName,
+		From:        req.From.UTC(),
+		To:          req.To.UTC(),
+		StepSeconds: req.StepSeconds,
+		Aggregation: agg,
+		Series:      seriesList,
+		Truncated:   truncated,
+	}
+	if len(seriesIDs) == 0 {
+		return result, nil
+	}
+
+	sampleRows, err := s.pool.Query(ctx, `
+		SELECT series_id, ts, value
+		FROM metric_samples
+		WHERE workspace_id = $1
+		  AND series_id = ANY($2::bigint[])
+		  AND ts >= $3
+		  AND ts <= $4
+		ORDER BY series_id, ts ASC`,
+		req.WorkspaceID, seriesIDs, req.From.UTC(), req.To.UTC())
+	if err != nil {
+		return QueryResult{}, err
+	}
+	defer sampleRows.Close()
+
+	for sampleRows.Next() {
+		var sid int64
+		var ts time.Time
+		var val float64
+		if err := sampleRows.Scan(&sid, &ts, &val); err != nil {
+			return QueryResult{}, err
+		}
+		if idx, ok := seriesIndex[sid]; ok {
+			result.Series[idx].Points = append(result.Series[idx].Points, QueryPoint{
+				Timestamp: ts.UTC().UnixMilli(),
+				Value:     val,
+			})
+		}
+	}
+	return result, sampleRows.Err()
+}
+
+func (s *PGStore) prepareQueryRequest(ctx context.Context, req QueryRequest, defaultLimit int) (QueryRequest, string, bool, error) {
+	now := s.now()
+	if req.To.IsZero() {
+		req.To = now
+	}
+	if req.From.IsZero() {
+		req.From = req.To.Add(-1 * time.Hour)
+	}
+	if req.From.After(req.To) {
+		req.From, req.To = req.To, req.From
+	}
+	retentionCutoff := now.Add(-time.Duration(s.workspaceRetentionDays(ctx, req.WorkspaceID)) * 24 * time.Hour)
+	if req.From.Before(retentionCutoff) {
+		req.From = retentionCutoff
+	}
+	if req.StepSeconds <= 0 {
+		req.StepSeconds = autoStepSeconds(req.To.Sub(req.From))
+	}
+	if req.Limit <= 0 {
+		req.Limit = defaultLimit
+	}
+	if req.Limit > maxQuerySeriesHard {
+		req.Limit = maxQuerySeriesHard
+	}
+	agg := normalizeAggregation(req.Aggregation)
+	if req.To.Before(retentionCutoff) {
+		return req, agg, true, nil
+	}
+	return req, agg, false, nil
+}
+
+func (s *PGStore) resolveQuerySeries(ctx context.Context, req QueryRequest) ([]QuerySeries, map[int64]int, []int64, bool, error) {
+	args := []any{req.WorkspaceID, req.MetricName, req.From.UTC(), req.To.UTC()}
+	conds := []string{
+		"workspace_id = $1",
+		"metric_name = $2",
+		"last_seen_at >= $3",
+		"first_seen_at <= $4",
+	}
+	if targetKinds := normalizeQueryTargetKinds(req.TargetKind, req.TargetKinds); len(targetKinds) == 1 {
+		args = append(args, targetKinds[0])
+		conds = append(conds, fmt.Sprintf("target_kind = $%d", len(args)))
+	} else if len(targetKinds) > 1 {
+		args = append(args, targetKinds)
+		conds = append(conds, fmt.Sprintf("target_kind = ANY($%d::text[])", len(args)))
+	}
+	if targetIDs := mergeUniqueStrings(req.TargetID, req.TargetIDs, 100); len(targetIDs) == 1 {
+		args = append(args, targetIDs[0])
+		conds = append(conds, fmt.Sprintf("target_id = $%d", len(args)))
+	} else if len(targetIDs) > 1 {
+		args = append(args, targetIDs)
+		conds = append(conds, fmt.Sprintf("target_id = ANY($%d::text[])", len(args)))
+	}
+	if clusterIDs := mergeUniqueStrings("", req.ClusterIDs, 100); len(clusterIDs) > 0 {
+		args = append(args, clusterIDs)
+		p := len(args)
+		// Match cluster metrics, cluster-labeled app/container metrics, and machines registered to those clusters.
+		conds = append(conds, fmt.Sprintf(
+			"((target_kind = 'cluster' AND target_id = ANY($%d::text[])) OR labels->>'cluster_id' = ANY($%d::text[]) OR (target_kind = 'machine' AND target_id IN (SELECT machine_id::text FROM cluster_nodes WHERE workspace_id = $1 AND cluster_id::text = ANY($%d::text[]) AND machine_id IS NOT NULL AND state <> 'removed')))",
+			p, p, p,
+		))
+	}
+	if req.Plugin != "" {
+		args = append(args, req.Plugin)
+		conds = append(conds, fmt.Sprintf("plugin = $%d", len(args)))
+	}
+	if labelIn := mergeLabelFilters(req.Labels, req.LabelIn); len(labelIn) > 0 {
+		keys := make([]string, 0, len(labelIn))
+		for k := range labelIn {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			vals := labelIn[k]
+			if len(vals) == 1 {
+				args = append(args, k, vals[0])
+				conds = append(conds, fmt.Sprintf("labels->>$%d = $%d", len(args)-1, len(args)))
+			} else if len(vals) > 1 {
+				args = append(args, k, vals)
+				conds = append(conds, fmt.Sprintf("labels->>$%d = ANY($%d::text[])", len(args)-1, len(args)))
+			}
+		}
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultQuerySeries
+	}
+	seriesRows, err := s.pool.Query(ctx, `
+		SELECT id, metric_name, target_kind, target_id, plugin, labels, last_value
+		FROM metric_series
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY last_seen_at DESC
+		LIMIT `+fmt.Sprintf("%d", limit+1), args...)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
+	defer seriesRows.Close()
+
+	seriesList := make([]QuerySeries, 0)
+	seriesIndex := map[int64]int{}
+	seriesIDs := make([]int64, 0)
+	truncated := false
+	for seriesRows.Next() {
+		if len(seriesList) >= limit {
+			truncated = true
+			continue
+		}
+		var item QuerySeries
+		var rawLabels []byte
+		if err := seriesRows.Scan(&item.SeriesID, &item.MetricName, &item.TargetKind, &item.TargetID, &item.Plugin, &rawLabels, &item.Latest); err != nil {
+			return nil, nil, nil, false, err
+		}
+		item.Labels = map[string]string{}
+		_ = json.Unmarshal(rawLabels, &item.Labels)
+		item.Points = make([]QueryPoint, 0)
+		seriesIndex[item.SeriesID] = len(seriesList)
+		seriesList = append(seriesList, item)
+		seriesIDs = append(seriesIDs, item.SeriesID)
+	}
+	if err := seriesRows.Err(); err != nil {
+		return nil, nil, nil, false, err
+	}
+	return seriesList, seriesIndex, seriesIDs, truncated, nil
+}
+
+// volatileDisplayLabels are display-only labels excluded from series fingerprints
+// so renaming an app, cluster, environment, or workspace does not split the time series.
+var volatileDisplayLabels = map[string]bool{
+	"app_name":         true,
+	"cluster_name":     true,
+	"environment_name": true,
+	"workspace_name":   true,
+}
+
 func seriesFingerprint(name, targetKind, targetID, plugin string, labels map[string]string) string {
 	keys := make([]string, 0, len(labels))
 	for k := range labels {
+		if volatileDisplayLabels[k] {
+			continue
+		}
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
@@ -779,15 +937,20 @@ func sanitizeLabels(labels map[string]string) map[string]string {
 		if k == "" || k == "__name__" || v == "" {
 			continue
 		}
-		if len(k) > 128 {
-			k = k[:128]
-		}
-		if len(v) > 512 {
-			v = v[:512]
-		}
+		k = truncateRunes(k, 128)
+		v = truncateRunes(v, 512)
 		out[k] = v
 	}
 	return out
+}
+
+// truncateRunes truncates s to at most maxRunes valid UTF-8 runes.
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }
 
 func autoStepSeconds(span time.Duration) int {

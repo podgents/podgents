@@ -1,0 +1,246 @@
+/*
+ * Flowchart stage, node cards, loop containers, and condition forks
+ * for the automation editor and read-only detail view.
+ */
+
+.automation-flow-stage {
+  position: relative;
+  container-type: inline-size;
+  background-color: var(--bg);
+}
+
+[data-theme="dark"] .automation-flow-stage {
+  background-color: var(--sunken);
+}
+
+/* Flat hairline node card aligned with workbench surface tokens */
+.flow-node-card {
+  position: relative;
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  transition:
+    border-color 0.14s var(--ease),
+    background-color 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
+}
+
+.flow-node-card[data-interactive="true"]:hover {
+  border-color: var(--line-2);
+}
+
+.flow-node-card[data-selected="true"] {
+  border-color: var(--brand-500);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.flow-node-card[data-error="true"] {
+  border-color: var(--err-line);
+  background-color: color-mix(in srgb, var(--err-bg) 40%, var(--surface));
+}
+
+.flow-node-card[data-error="true"][data-selected="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 16%, transparent);
+}
+
+[data-theme="dark"] .flow-node-card {
+  background-color: var(--surface-2);
+  border-color: var(--line);
+}
+
+[data-theme="dark"] .flow-node-card[data-interactive="true"]:hover {
+  border-color: var(--line-2);
+  background-color: color-mix(in srgb, var(--surface-3) 55%, var(--surface-2));
+}
+
+[data-theme="dark"] .flow-node-card[data-selected="true"] {
+  border-color: var(--brand-400);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent);
+}
+
+[data-theme="dark"] .flow-node-card[data-error="true"] {
+  border-color: var(--err-line);
+  background-color: color-mix(in srgb, var(--err-bg) 50%, var(--surface-2));
+}
+
+[data-theme="dark"] .flow-node-card[data-error="true"][data-selected="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+/* Structured loop container with recessed body surface */
+.flow-loop-frame {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background-color: color-mix(in srgb, var(--surface-3) 34%, var(--bg));
+  transition:
+    border-color 0.14s var(--ease),
+    box-shadow 0.14s var(--ease);
+}
+
+.flow-loop-frame[data-selected="true"] {
+  border-color: var(--brand-500);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
+}
+
+.flow-loop-frame[data-error="true"] {
+  border-color: var(--err-line);
+}
+
+.flow-loop-frame[data-error="true"][data-selected="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 16%, transparent);
+}
+
+[data-theme="dark"] .flow-loop-frame {
+  border-color: var(--line-2);
+  background-color: color-mix(in srgb, var(--bg) 56%, var(--sunken));
+}
+
+[data-theme="dark"] .flow-loop-frame[data-selected="true"] {
+  border-color: var(--brand-400);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent);
+}
+
+[data-theme="dark"] .flow-loop-frame[data-error="true"] {
+  border-color: var(--err-line);
+}
+
+[data-theme="dark"] .flow-loop-frame[data-error="true"][data-selected="true"] {
+  border-color: var(--err);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
+}
+
+/* Node reveal transition */
+.flow-node-enter {
+  animation: step-reveal 0.2s var(--ease) both;
+}
+
+/*
+ * Two-column condition fork with hairline split/merge rails.
+ * Collapses into indented left-rail vertical lanes when nested (data-compact="true")
+ * or when the stage container is narrow (< 520px).
+ */
+.flow-fork {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
+.flow-fork-lane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.flow-fork-lane-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding-inline: 8px;
+}
+
+.flow-fork[data-compact="true"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+
+.flow-fork-entry[data-compact="true"] {
+  display: none;
+}
+
+.flow-fork[data-compact="true"] .flow-fork-curve,
+.flow-fork[data-compact="true"] .flow-fork-tail {
+  display: none;
+}
+
+.flow-fork[data-compact="true"] .flow-fork-lane {
+  align-items: stretch;
+  border-left: 1px solid var(--line-2);
+  margin-left: 23px;
+  padding-left: 12px;
+}
+
+.flow-fork[data-compact="true"] .flow-fork-lane-body {
+  align-items: stretch;
+  padding-inline: 0;
+}
+
+.flow-fork[data-compact="true"] .flow-fork-pill-wrap {
+  justify-content: flex-start;
+}
+
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence,
+.flow-compact-lane > .flow-sequence {
+  align-items: stretch;
+}
+
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-break-node,
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-lane-slot-compact,
+.flow-compact-lane > .flow-sequence > .flow-break-node {
+  align-self: flex-start;
+}
+
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-stem-inline,
+.flow-fork[data-compact="true"] > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-stem-inline,
+.flow-compact-lane > .flow-sequence > .flow-stem-inline {
+  justify-content: flex-start;
+  padding-left: 23px;
+}
+
+@container (max-width: 519px) {
+  .flow-fork-entry {
+    display: none;
+  }
+
+  .flow-fork {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+  }
+
+  .flow-fork .flow-fork-curve,
+  .flow-fork .flow-fork-tail {
+    display: none;
+  }
+
+  .flow-fork .flow-fork-lane {
+    align-items: stretch;
+    border-left: 1px solid var(--line-2);
+    margin-left: 23px;
+    padding-left: 12px;
+  }
+
+  .flow-fork .flow-fork-lane-body {
+    align-items: stretch;
+    padding-inline: 0;
+  }
+
+  .flow-fork .flow-fork-pill-wrap {
+    justify-content: flex-start;
+  }
+
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence {
+    align-items: stretch;
+  }
+
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-break-node,
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-lane-slot-compact {
+    align-self: flex-start;
+  }
+
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-stem-inline,
+  .flow-fork > .flow-fork-lane > .flow-fork-lane-body > .flow-sequence > .flow-stem-inline {
+    justify-content: flex-start;
+    padding-left: 23px;
+  }
+}

@@ -255,7 +255,7 @@ func (r *Run) Result() string {
 	if r.state == nil {
 		return ""
 	}
-	return r.state.result
+	return r.state.result.String()
 }
 
 // Usage returns the current cumulative usage (as reported by the tool).
@@ -383,17 +383,19 @@ type appendCapabilityReporter interface {
 
 // Registry resolves adapters and executables by tool.
 type Registry struct {
-	paths    map[tools.Tool]string
-	adapters map[tools.Tool]Adapter
-	lookPath func(string) (string, error)
+	paths        map[tools.Tool]string
+	adapters     map[tools.Tool]Adapter
+	lookPath     func(string) (string, error)
+	pathResolver *tools.PathResolver
 }
 
 // NewRegistry builds from config; empty binary means the tool's default name.
 func NewRegistry(paths map[tools.Tool]string) *Registry {
 	registry := &Registry{
-		paths:    map[tools.Tool]string{},
-		adapters: map[tools.Tool]Adapter{},
-		lookPath: tools.DefaultPathResolver().LookPath,
+		paths:        map[tools.Tool]string{},
+		adapters:     map[tools.Tool]Adapter{},
+		lookPath:     tools.DefaultPathResolver().LookPath,
+		pathResolver: tools.DefaultPathResolver(),
 	}
 	for _, tool := range tools.All() {
 		registry.paths[tool] = strings.TrimSpace(paths[tool])
@@ -437,6 +439,20 @@ func (r *Registry) SetLookPath(fn func(string) (string, error)) {
 	}
 }
 
+// SetPathResolver overrides the PathResolver used to enrich child process PATH values.
+func (r *Registry) SetPathResolver(resolver *tools.PathResolver) {
+	if resolver != nil {
+		r.pathResolver = resolver
+	}
+}
+
+func (r *Registry) resolver() *tools.PathResolver {
+	if r != nil && r.pathResolver != nil {
+		return r.pathResolver
+	}
+	return tools.DefaultPathResolver()
+}
+
 // Binary returns the tool executable path; returns a readable reason when not installed.
 func (r *Registry) Binary(tool tools.Tool) (string, error) {
 	adapter, ok := r.adapters[tool]
@@ -444,11 +460,17 @@ func (r *Registry) Binary(tool tools.Tool) (string, error) {
 		return "", fmt.Errorf("unknown tool %q", tool)
 	}
 	_ = adapter
-	path, err := r.lookPath(r.paths[tool])
-	if err != nil {
-		return "", fmt.Errorf("%w: %s", tools.ErrNotInstalled, r.paths[tool])
+	configured := strings.TrimSpace(r.paths[tool])
+	candidates := []string{configured}
+	if configured == "" || configured == tools.DefaultBinary(tool) {
+		candidates = tools.BinaryCandidates(tool)
 	}
-	return path, nil
+	for _, candidate := range candidates {
+		if path, err := r.lookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", tools.ErrNotInstalled, r.paths[tool])
 }
 
 // Start launches a new tool session. A run-level binary override is resolved through the same

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
+import { Cloud, Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
 
 import { EmbeddedAlertingSection } from "@/components/alerting/EmbeddedAlertingSection";
 import { ObjectAlertControls } from "@/components/alerting/ObjectAlertControls";
@@ -14,9 +14,11 @@ import { Pill, StatusDot, Tag } from "@/components/ui/pill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { useApps, useEnvironmentServices } from "@/hooks/useDelivery";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
+  deleteAppEnvironmentScope,
   deleteEnvironment,
   removeEnvironmentCluster,
   type AppEnvironmentScope,
@@ -29,7 +31,15 @@ import {
 } from "@/lib/infra";
 import { useFormat } from "@/lib/useFormat";
 import { useSession } from "@/lib/session";
-import { AddEnvironmentClusterDialog, CertificateDialog, DeleteCertificateDialog, EnvironmentFormDialog } from "./EnvironmentDialogs";
+import {
+  AddEnvironmentClusterDialog,
+  CertificateDialog,
+  CertificateRowCard,
+  DeleteCertificateDialog,
+  DnsCredentialsDialog,
+  EnvironmentFormDialog,
+  hasInFlightCertificate,
+} from "./EnvironmentDialogs";
 import { IngressCard } from "./IngressCard";
 import { IngressDialog } from "./IngressDialog";
 import { clusterTone, environmentHealth, InfraError, StatePill } from "./shared";
@@ -71,16 +81,26 @@ export function EnvironmentDetailPage({
   const format = useFormat();
   const session = useSession();
   const canManage = session.can("infra.environment.manage");
+  const canManageIngress = session.can("infra.ingress.manage");
+  const canManageCert = session.can("infra.cert.manage");
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
   const [addingCluster, setAddingCluster] = useState(false);
   const [removingCluster, setRemovingCluster] = useState<string | null>(null);
+  const [removingBusy, setRemovingBusy] = useState(false);
   const [removeFailure, setRemoveFailure] = useState<ApiFailure | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [deleteFailure, setDeleteFailure] = useState<ApiFailure | null>(null);
+  const [retiringScope, setRetiringScope] = useState<AppEnvironmentScope | null>(null);
+  const [retiringBusy, setRetiringBusy] = useState(false);
+  const [retireFailure, setRetireFailure] = useState<ApiFailure | null>(null);
   const [certDialog, setCertDialog] = useState(false);
+  const [dnsDialog, setDnsDialog] = useState(false);
   const [certToDelete, setCertToDelete] = useState<Certificate | null>(null);
-  const [ingressFor, setIngressFor] = useState<{ appId: string; route: IngressRoute | null } | null>(null);
+  const [ingressFor, setIngressFor] = useState<{ appId?: string; route: IngressRoute | null } | null>(null);
+
+  useVisiblePolling(onOpenCertificatesChanged, hasInFlightCertificate(certificates), 3_000);
 
   const envScopes = useMemo(
     () => scopes.filter((scope) => scope.environment_id === environment.id),
@@ -89,6 +109,16 @@ export function EnvironmentDetailPage({
   const appsState = useApps(session.config);
   const appNames = useMemo(() => new Map((appsState.data ?? []).map((app) => [app.id, app.name])), [appsState.data]);
   const appName = (id: string) => appNames.get(id) ?? id.slice(0, 8);
+  const ingressApps = useMemo(() => {
+    const scopedIds = new Set(envScopes.map((scope) => scope.app_id));
+    const list = (appsState.data ?? []).map((app) => ({ id: app.id, name: app.name }));
+    list.sort((left, right) => {
+      const leftScoped = scopedIds.has(left.id) ? 0 : 1;
+      const rightScoped = scopedIds.has(right.id) ? 0 : 1;
+      return leftScoped - rightScoped || left.name.localeCompare(right.name);
+    });
+    return list;
+  }, [appsState.data, envScopes]);
   const envIngresses = useMemo(
     () => ingresses.filter((route) => route.environment_id === environment.id),
     [ingresses, environment.id],
@@ -105,7 +135,9 @@ export function EnvironmentDetailPage({
   const health = environmentHealth(environment, clusters);
 
   const removeMapping = async () => {
-    if (!removingCluster) return;
+    if (!removingCluster || removingBusy) return;
+    setRemovingBusy(true);
+    setRemoveFailure(null);
     try {
       await removeEnvironmentCluster(session.config, session.config.workspaceId ?? "", environment.id, removingCluster);
       toast({ message: t("infra.env.removeClusterDone") });
@@ -113,10 +145,15 @@ export function EnvironmentDetailPage({
       onRefresh();
     } catch (error) {
       setRemoveFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setRemovingBusy(false);
     }
   };
 
   const removeEnvironment = async () => {
+    if (deletingBusy) return;
+    setDeletingBusy(true);
+    setDeleteFailure(null);
     try {
       await deleteEnvironment(session.config, session.config.workspaceId ?? "", environment.id);
       toast({ message: t("infra.env.deleteDone") });
@@ -125,6 +162,24 @@ export function EnvironmentDetailPage({
       onRefresh();
     } catch (error) {
       setDeleteFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const retireScope = async () => {
+    if (!retiringScope || retiringBusy) return;
+    setRetiringBusy(true);
+    setRetireFailure(null);
+    try {
+      await deleteAppEnvironmentScope(session.config, session.config.workspaceId ?? "", retiringScope.app_id, environment.id);
+      toast({ message: t("infra.env.retireScopeDone") });
+      setRetiringScope(null);
+      onRefresh();
+    } catch (error) {
+      setRetireFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setRetiringBusy(false);
     }
   };
 
@@ -293,11 +348,30 @@ export function EnvironmentDetailPage({
                         />
                         <Pill tone="outline" size="sm">{t(`infra.env.scopeMode.${scope.mode}`)}</Pill>
                         {scope.pending ? <Pill tone="info" size="sm">{t("infra.env.scopePending")}</Pill> : null}
-                        {canManage ? (
-                          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setIngressFor({ appId: scope.app_id, route: null })}>
-                            <Globe className="ic h-3.5 w-3.5" aria-hidden="true" />
-                            {t("infra.env.addIngress")}
-                          </Button>
+                        {canManageIngress || canManage ? (
+                          <div className="ml-auto flex items-center gap-1">
+                            {canManageIngress ? (
+                              <Button size="sm" variant="ghost" onClick={() => setIngressFor({ appId: scope.app_id, route: null })}>
+                                <Globe className="ic h-3.5 w-3.5" aria-hidden="true" />
+                                {t("infra.env.addIngress")}
+                              </Button>
+                            ) : null}
+                            {canManage ? (
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                className="text-ink-3 hover:text-err"
+                                aria-label={t("infra.env.retireScope")}
+                                title={t("infra.env.retireScope")}
+                                onClick={() => {
+                                  setRetiringScope(scope);
+                                  setRetireFailure(null);
+                                }}
+                              >
+                                <Trash2 className="ic h-3.5 w-3.5" aria-hidden="true" />
+                              </Button>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
 
@@ -430,11 +504,17 @@ export function EnvironmentDetailPage({
             title={t("infra.env.certificates")}
               count={certificates.length}
               action={
-                canManage ? (
-                  <Button size="sm" onClick={() => setCertDialog(true)}>
-                    <Plus className="ic" aria-hidden="true" />
-                    {t("infra.env.importCert")}
-                  </Button>
+                canManageCert ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" onClick={() => setDnsDialog(true)}>
+                      <Cloud className="ic" aria-hidden="true" />
+                      {t("infra.env.dnsCredentials")}
+                    </Button>
+                    <Button size="sm" onClick={() => setCertDialog(true)}>
+                      <Plus className="ic" aria-hidden="true" />
+                      {t("infra.env.addCert")}
+                    </Button>
+                  </div>
                 ) : null
               }
               bodyClassName="p-4"
@@ -449,24 +529,13 @@ export function EnvironmentDetailPage({
               ) : (
                 <div className="grid gap-2 desk:grid-cols-2">
                   {certificates.map((certificate) => (
-                    <div key={certificate.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2.5">
-                      <StatePill tone={certificate.state === "valid" ? "ok" : certificate.state === "expiring" ? "warn" : "err"}>
-                        {t(`infra.env.certState.${certificate.state}`)}
-                      </StatePill>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-mini font-medium text-ink">{certificate.name}</div>
-                        <div className="truncate font-mono text-micro text-ink-3">{certificate.domains.join(", ")}</div>
-                      </div>
-                      <div className="text-right text-micro text-ink-3">
-                        <div>{t("infra.env.certExpires", { time: format.date(certificate.not_after) })}</div>
-                        <div>{t("infra.env.certBound", { count: certificate.bound_route_count ?? 0 })}</div>
-                      </div>
-                      {canManage ? (
-                        <Button size="icon" variant="ghost" aria-label={t("infra.env.deleteCert")} onClick={() => setCertToDelete(certificate)}>
-                          <Trash2 className="ic h-4 w-4" aria-hidden="true" />
-                        </Button>
-                      ) : null}
-                    </div>
+                    <CertificateRowCard
+                      key={certificate.id}
+                      certificate={certificate}
+                      canManage={canManageCert}
+                      onChanged={onOpenCertificatesChanged}
+                      onDelete={setCertToDelete}
+                    />
                   ))}
                 </div>
               )}
@@ -476,6 +545,14 @@ export function EnvironmentDetailPage({
             title={t("infra.env.ingress")}
             count={envIngresses.length}
             icon={<Globe className="h-3.5 w-3.5 text-ink-3" aria-hidden="true" />}
+            action={
+              canManageIngress && ingressApps.length > 0 ? (
+                <Button size="sm" onClick={() => setIngressFor({ route: null })}>
+                  <Plus className="ic" aria-hidden="true" />
+                  {t("infra.env.addIngress")}
+                </Button>
+              ) : null
+            }
             bodyClassName="p-4"
           >
             {failure ? (
@@ -528,14 +605,19 @@ export function EnvironmentDetailPage({
 
       <Modal
         open={Boolean(removingCluster)}
-        onClose={() => setRemovingCluster(null)}
+        onClose={() => {
+          if (!removingBusy) setRemovingCluster(null);
+        }}
         parent={t("infra.title")}
         title={t("infra.env.removeCluster")}
         description={removingCluster ? clusterName(removingCluster) : undefined}
         footer={
           <>
-            <Button onClick={() => setRemovingCluster(null)}>{t("common.cancel")}</Button>
-            <Button variant="danger" onClick={() => void removeMapping()}>{t("infra.env.removeCluster")}</Button>
+            <Button onClick={() => setRemovingCluster(null)} disabled={removingBusy}>{t("common.cancel")}</Button>
+            <Button variant="danger" onClick={() => void removeMapping()} disabled={removingBusy}>
+              {removingBusy ? <MosaicSpinner size={14} /> : null}
+              {t("infra.env.removeCluster")}
+            </Button>
           </>
         }
       >
@@ -545,14 +627,19 @@ export function EnvironmentDetailPage({
 
       <Modal
         open={deleting}
-        onClose={() => setDeleting(false)}
+        onClose={() => {
+          if (!deletingBusy) setDeleting(false);
+        }}
         parent={t("infra.title")}
         title={t("infra.env.deleteTitle")}
         description={environment.name}
         footer={
           <>
-            <Button onClick={() => setDeleting(false)}>{t("common.cancel")}</Button>
-            <Button variant="danger" onClick={() => void removeEnvironment()}>{t("infra.env.delete")}</Button>
+            <Button onClick={() => setDeleting(false)} disabled={deletingBusy}>{t("common.cancel")}</Button>
+            <Button variant="danger" onClick={() => void removeEnvironment()} disabled={deletingBusy}>
+              {deletingBusy ? <MosaicSpinner size={14} /> : null}
+              {t("infra.env.delete")}
+            </Button>
           </>
         }
       >
@@ -560,7 +647,30 @@ export function EnvironmentDetailPage({
         {deleteFailure ? <InfraError failure={deleteFailure} checks={checksFrom(deleteFailure)} /> : null}
       </Modal>
 
+      <Modal
+        open={Boolean(retiringScope)}
+        onClose={() => {
+          if (!retiringBusy) setRetiringScope(null);
+        }}
+        parent={t("infra.title")}
+        title={t("infra.env.retireScopeTitle")}
+        description={retiringScope ? `${appName(retiringScope.app_id)} · ${environment.name}` : undefined}
+        footer={
+          <>
+            <Button onClick={() => setRetiringScope(null)} disabled={retiringBusy}>{t("common.cancel")}</Button>
+            <Button variant="danger" onClick={() => void retireScope()} disabled={retiringBusy}>
+              {retiringBusy ? <MosaicSpinner size={14} /> : null}
+              {t("infra.env.retireScope")}
+            </Button>
+          </>
+        }
+      >
+        <div className="rounded-lg border border-line bg-surface-2 px-3.5 py-3 text-mini text-ink-2">{t("infra.env.retireScopeBody")}</div>
+        {retireFailure ? <InfraError failure={retireFailure} checks={checksFrom(retireFailure)} /> : null}
+      </Modal>
+
       <CertificateDialog open={certDialog} onClose={() => setCertDialog(false)} onDone={onOpenCertificatesChanged} />
+      <DnsCredentialsDialog open={dnsDialog} onClose={() => setDnsDialog(false)} />
       <DeleteCertificateDialog
         certificate={certToDelete}
         open={Boolean(certToDelete)}
@@ -572,6 +682,8 @@ export function EnvironmentDetailPage({
           open={Boolean(ingressFor)}
           environment={environment}
           appId={ingressFor.appId}
+          appName={ingressFor.appId ? appName(ingressFor.appId) : undefined}
+          apps={ingressApps}
           route={ingressFor.route}
           certificates={certificates}
           onClose={() => setIngressFor(null)}

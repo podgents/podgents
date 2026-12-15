@@ -315,3 +315,95 @@ func TestClineKiloGooseCapabilitiesFollowACP(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandCodeDetectionAuthFallbackAndCapabilities(t *testing.T) {
+	help := "Command Code v1.96.1\nCommands\n  command-code status  Show authentication status\n  command-code acp     Run as an ACP agent over stdio\nOptions\n  -m, --model <model>\n  --effort <level>\n"
+	var lookedUp []string
+	detector := New(nil, nil, time.Second)
+	detector.LookPath = func(name string) (string, error) {
+		lookedUp = append(lookedUp, name)
+		if name == "cmdc" {
+			return "/usr/local/bin/cmdc", nil
+		}
+		return "", os.ErrNotExist
+	}
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			return "1.96.1\n", nil
+		case "--help":
+			return help, nil
+		case "status --json":
+			return `{"authenticated":true,"version":"1.96.1","user":"alice"}`, nil
+		default:
+			return "", nil
+		}
+	}
+	detector.RunRPC = func(_ context.Context, _ string, _, _, _ []string) (string, error) {
+		return strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+			`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"cc-1","models":{"availableModels":[{"modelId":"deepseek/deepseek-v4-pro","name":"DeepSeek V4 Pro"}]},"configOptions":[{"id":"effort","category":"thought_level","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}}`,
+		}, "\n"), nil
+	}
+
+	detection := detector.Detect(context.Background(), CommandCode)
+	if !detection.Installed || detection.Binary != "/usr/local/bin/cmdc" || detection.Version != "1.96.1" {
+		t.Fatalf("unexpected detection: %+v", detection)
+	}
+	if strings.Join(lookedUp, ",") != "command-code,cmdc" {
+		t.Fatalf("lookup order = %v, want [command-code cmdc]", lookedUp)
+	}
+	if detection.Authenticated == nil || !*detection.Authenticated {
+		t.Fatalf("authenticated = %v, want true", detection.Authenticated)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilityMCP, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("command-code capability %s = %q, want supported", capName, status)
+		}
+	}
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("command-code append = %q, want unsupported", status)
+	}
+	if len(detection.Models) != 1 || detection.Models[0].ID != "deepseek/deepseek-v4-pro" ||
+		detection.Models[0].Label != "DeepSeek V4 Pro" ||
+		strings.Join(detection.Models[0].ThinkingLevels, ",") != "low,high" ||
+		detection.Models[0].DefaultThinkingLevel != "" {
+		t.Fatalf("unexpected command-code models: %+v", detection.Models)
+	}
+
+	// Ensure `cmd` is never included in BinaryCandidates to avoid colliding with Windows cmd.exe.
+	for _, candidate := range BinaryCandidates(CommandCode) {
+		if candidate == "cmd" {
+			t.Fatalf("command-code candidates must not include cmd: %v", BinaryCandidates(CommandCode))
+		}
+	}
+
+	// Logged-out status JSON returns authenticated=false with empty note.
+	auth, note := parseCommandCodeAuth(`{"authenticated":false,"version":"1.96.1"}`, os.ErrPermission)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("logged-out auth = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// Trailing non-JSON notice after status JSON must still decode the first JSON object cleanly.
+	auth, note = parseCommandCodeAuth("{\"authenticated\":false,\"version\":\"1.96.1\"}\nUpdate available: 1.97.0\n", os.ErrPermission)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("status JSON with trailing notice = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// Plain-text "unauthenticated" fallback must return false rather than matching "authenticated".
+	auth, note = parseCommandCodeAuth("Status: unauthenticated", os.ErrPermission)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("unauthenticated text = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// Error in status JSON stays unknown rather than falsely reporting logged out.
+	auth, note = parseCommandCodeAuth(`{"authenticated":false,"version":"1.96.1","error":"network timeout"}`, os.ErrPermission)
+	if auth != nil || note != "auth_status_unreadable" {
+		t.Fatalf("errored auth = (%v, %q), want (nil, auth_status_unreadable)", auth, note)
+	}
+
+	// Older binary without `acp` in --help must not claim ACP capabilities.
+	legacy := fakeToolDetector(CommandCode, "command-code", "Usage: command-code [prompt] [options]\n  --version  Output version\n  --model    Select model\n", "").Detect(context.Background(), CommandCode)
+	if status := capabilityStatus(legacy, CapabilityResumeSession); status != StatusUnsupported {
+		t.Fatalf("legacy command-code without acp must report unsupported, got %q", status)
+	}
+}

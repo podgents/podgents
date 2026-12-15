@@ -157,7 +157,7 @@ func (s *toolSession) Append(text string) error {
 func (s *toolSession) CloseInput() error { return s.run.CloseInput() }
 
 func (s *toolSession) Events() <-chan Event {
-	out := make(chan Event)
+	out := make(chan Event, 32)
 	source := s.run.Events()
 	go func() {
 		defer close(out)

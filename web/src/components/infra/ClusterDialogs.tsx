@@ -19,6 +19,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import {
   adoptCluster,
+  cancelOperation,
   createCluster,
   isOperationTerminal,
   precheckCluster,
@@ -77,7 +78,7 @@ export function AdoptClusterDialog({
   }, [open]);
 
   const submit = async () => {
-    if (submitting) return;
+    if (submitting || !name.trim() || !apiServer.trim() || !credential.trim()) return;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -86,7 +87,7 @@ export function AdoptClusterDialog({
         name: name.trim(),
         api_server: apiServer.trim(),
         ca_cert_pem: caPem.trim() || undefined,
-        credential: credential.trim() || undefined,
+        credential: credential.trim(),
         ingress_class: ingressClass.trim() || undefined,
       });
       setCluster(result.cluster);
@@ -96,17 +97,6 @@ export function AdoptClusterDialog({
       setFailure(error instanceof ApiFailure ? error : null);
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const retry = async () => {
-    if (!operation) return;
-    try {
-      const next = await retryOperation(session.config, session.config.workspaceId ?? "", operation.id);
-      setOperation(next);
-      tracker.replace(next);
-    } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
     }
   };
 
@@ -145,7 +135,7 @@ export function AdoptClusterDialog({
               {t("create.submit")}
             </Button>
           ) : delegation.stage === "pick" ? null : (
-            <Button variant="primary" onClick={() => void submit()} disabled={submittingVisible || !name.trim() || !apiServer.trim()}>
+            <Button variant="primary" onClick={() => void submit()} disabled={submittingVisible || !name.trim() || !apiServer.trim() || !credential.trim()}>
               {submittingVisible ? <MosaicSpinner size={14} /> : null}
               {t("infra.cluster.adoptSubmit")}
             </Button>
@@ -185,7 +175,7 @@ export function AdoptClusterDialog({
 
       {failure ? <InfraError failure={failure} onRetry={() => void submit()} /> : null}
       {operation ? (
-        <OperationProgress operation={tracker.operation ?? operation} onRetry={() => void retry()} />
+        <OperationProgress operation={tracker.operation ?? operation} />
       ) : null}
       {cluster && cluster.id ? (
         <div className="flex items-center gap-2 text-mini text-ink-2">
@@ -275,9 +265,11 @@ export function CreateClusterDialog({
   const [clusterName, setClusterName] = useState("");
   const [apiServer, setApiServer] = useState("");
   const [creating, setCreating] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const submittingVisible = useMinimumVisible(submitting, MIN_ACTION_MS);
   const creatingVisible = useMinimumVisible(creating, MIN_ACTION_MS);
   const [created, setCreated] = useState<{ cluster: Cluster; operation: ClusterOperation } | null>(null);
+  const wasOpenRef = useRef(false);
 
   const selectedDistro = useMemo(
     () => distributions.find((item) => item.id === distribution) ?? distributions[0] ?? DEFAULT_DISTRIBUTION,
@@ -344,7 +336,12 @@ export function CreateClusterDialog({
   });
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     const initialDistro = distributions[0] ?? DEFAULT_DISTRIBUTION;
     setStep("config");
     setDistribution(initialDistro.id);
@@ -437,6 +434,37 @@ export function CreateClusterDialog({
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const cancelPrecheck = async () => {
+    const current = precheckTracker.operation ?? precheck?.operation;
+    if (!current || cancelling) return;
+    setCancelling(true);
+    try {
+      const next = await cancelOperation(session.config, session.config.workspaceId ?? "", current.id);
+      setPrecheck((value) => (value ? { ...value, operation: next } : value));
+      precheckTracker.replace(next);
+    } catch (error) {
+      setFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const cancelCreate = async () => {
+    if (!created || cancelling) return;
+    const current = createTracker.operation ?? created.operation;
+    setCancelling(true);
+    try {
+      const next = await cancelOperation(session.config, session.config.workspaceId ?? "", current.id);
+      setCreated((value) => (value ? { ...value, operation: next } : value));
+      createTracker.replace(next);
+      onDone(created.cluster);
+    } catch (error) {
+      setFailure(error instanceof ApiFailure ? error : null);
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -886,7 +914,12 @@ export function CreateClusterDialog({
           {failure ? <InfraError failure={failure} onRetry={() => void startPrecheck()} /> : null}
 
           {operation ? (
-            <OperationProgress operation={operation} onRetry={() => void retryPrecheck()} />
+            <OperationProgress
+              operation={operation}
+              onRetry={() => void retryPrecheck()}
+              onCancel={() => void cancelPrecheck()}
+              cancelDisabled={cancelling}
+            />
           ) : null}
 
           {precheckSucceeded && planSteps.length > 0 ? (
@@ -959,6 +992,8 @@ export function CreateClusterDialog({
                     setFailure(error instanceof ApiFailure ? error : null);
                   }
                 }}
+                onCancel={() => void cancelCreate()}
+                cancelDisabled={cancelling}
               />
             </div>
           )}

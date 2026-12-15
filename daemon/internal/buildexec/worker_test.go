@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/podgents/podgents/daemon/internal/controlplane"
 )
@@ -442,10 +444,11 @@ func TestBuildCredentialsAreNotLogged(t *testing.T) {
 		"registry.example.dev/pay/checkout:sha-8f3a2c1d"}, CommandResult{Stdout: "amd64|linux"})
 
 	client := &fakeClient{}
-	report := &reporter{client: client, buildID: task.BuildID, stage: "preparing", password: task.GitAuth.Password}
+	report := &reporter{client: client, buildID: task.BuildID, stage: "preparing", secrets: authSecrets(task)}
 	if _, failure := builder.execute(context.Background(), task, report); failure != nil {
 		t.Fatalf("unexpected failure: %v", failure)
 	}
+	report.flush(context.Background())
 	for _, item := range client.progress {
 		if strings.Contains(item.Message, "s3cret-token") {
 			t.Fatalf("progress leaked the credential: %+v", item)
@@ -479,4 +482,196 @@ func TestBuildGitAuthFailureReturnsActionableCode(t *testing.T) {
 
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestResolveBuildPathsResolvesDockerfileFromRepoRoot(t *testing.T) {
+	workDir := t.TempDir()
+	ctxDir, dockerfile, ok := resolveBuildPaths(workDir, "services/api", "deploy/Dockerfile")
+	if !ok {
+		t.Fatal("resolveBuildPaths returned ok=false")
+	}
+	wantCtx := filepath.Join(workDir, "services", "api")
+	wantDF := filepath.Join(workDir, "deploy", "Dockerfile")
+	if ctxDir != wantCtx {
+		t.Fatalf("contextDir = %q, want %q", ctxDir, wantCtx)
+	}
+	if dockerfile != wantDF {
+		t.Fatalf("dockerfile = %q, want %q", dockerfile, wantDF)
+	}
+}
+
+func TestReporterBatchesWithoutDroppingAndRedactsBothSecrets(t *testing.T) {
+	client := &fakeClient{}
+	task := gitTask()
+	task.GitAuth = &controlplane.AppBuildAuth{Password: "git-secret-123"}
+	task.RegistryAuth = &controlplane.AppBuildAuth{Password: "reg-secret-456"}
+	report := &reporter{client: client, buildID: task.BuildID, stage: "building", secrets: authSecrets(task)}
+
+	for i := 0; i < 5; i++ {
+		report.log(context.Background(), "building", "info", "step with git-secret-123 and reg-secret-456 line "+string(rune('A'+i)))
+	}
+	report.flush(context.Background())
+
+	var combined strings.Builder
+	for _, p := range client.progress {
+		combined.WriteString(p.Message)
+		combined.WriteByte('\n')
+	}
+	out := combined.String()
+	for i := 0; i < 5; i++ {
+		want := "line " + string(rune('A'+i))
+		if !strings.Contains(out, want) {
+			t.Fatalf("batched log dropped %q; got %q", want, out)
+		}
+	}
+	if strings.Contains(out, "git-secret-123") || strings.Contains(out, "reg-secret-456") {
+		t.Fatalf("batched log leaked credentials: %q", out)
+	}
+}
+
+func TestBuildPreservesStderrUsesIsolatedDockerConfigAndCleansImage(t *testing.T) {
+	var seenDockerConfig bool
+	runner := newFakeRunner()
+	fs := newFakeFS()
+	builder := newTestBuilder(t, runner, fs)
+	task := gitTask()
+	task.RegistryAuth = &controlplane.AppBuildAuth{Host: "registry.example.dev", Username: "ci", Password: "reg-password-xyz"}
+	prepareGitFS(t, fs, builder.workDir(task.BuildID))
+
+	// Intercept env via wrapper runner to verify DOCKER_CONFIG isolation outside the source build context.
+	orig := runner
+	wantDockerConfig := builder.dockerConfigDir(task.BuildID)
+	workPrefix := builder.workDir(task.BuildID) + string(filepath.Separator)
+	envRunner := envCapturingRunner{inner: orig, onRun: func(cmd Command) {
+		if cmd.Name == "docker" {
+			for _, e := range cmd.Env {
+				if val, ok := strings.CutPrefix(e, "DOCKER_CONFIG="); ok {
+					if val == wantDockerConfig && val != builder.workDir(task.BuildID) && !strings.HasPrefix(val, workPrefix) {
+						seenDockerConfig = true
+					}
+				}
+			}
+		}
+	}}
+	builder.runner = envRunner
+
+	runner.set("git", []string{"--version"}, CommandResult{})
+	runner.set("git", []string{"fetch", "--quiet", "--depth", "1", "origin", "main"}, CommandResult{})
+	runner.set("git", []string{"rev-parse", "HEAD"}, CommandResult{Stdout: testCommit})
+	runner.set("docker", []string{"version", "--format", "{{.Server.Version}}"}, CommandResult{})
+	runner.set("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)},
+		CommandResult{Stderr: "ERROR: failed to solve with reg-password-xyz"})
+	runner.setFailure("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)},
+		errors.New("exit status 1"))
+
+	report := &reporter{client: &fakeClient{}, buildID: task.BuildID, stage: "preparing", secrets: authSecrets(task)}
+	_, failure := builder.execute(context.Background(), task, report)
+	if failure == nil || failure.Code != "build_failed" {
+		t.Fatalf("failure = %+v", failure)
+	}
+	if !strings.Contains(failure.Message, "failed to solve") {
+		t.Fatalf("stderr detail missing from failure message: %q", failure.Message)
+	}
+	if strings.Contains(failure.Message, "reg-password-xyz") {
+		t.Fatalf("registry secret leaked in failure message: %q", failure.Message)
+	}
+	if !seenDockerConfig {
+		t.Fatal("docker commands must run with isolated DOCKER_CONFIG")
+	}
+
+	// Verify successful build cleans up built local image with docker rmi -f.
+	delete(runner.fail, runner.key("docker", []string{"build", "--file", filepath.Join(builder.workDir(task.BuildID), "deploy", "Dockerfile"),
+		"--tag", "registry.example.dev/pay/checkout:sha-8f3a2c1d", builder.workDir(task.BuildID)}))
+	runner.set("docker", []string{"push", "registry.example.dev/pay/checkout:sha-8f3a2c1d"},
+		CommandResult{Stdout: "digest: " + testDigest})
+	if _, failure := builder.execute(context.Background(), task, report); failure != nil {
+		t.Fatalf("unexpected failure on retry: %v", failure)
+	}
+	if !runner.called("docker", "rmi", "-f", "registry.example.dev/pay/checkout:sha-8f3a2c1d") {
+		t.Fatalf("expected docker rmi -f cleanup, calls = %v", runner.calls)
+	}
+	builder.cleanup(task.BuildID)
+	if fs.Exists(wantDockerConfig) {
+		t.Fatalf("cleanup must remove isolated DOCKER_CONFIG directory %q", wantDockerConfig)
+	}
+}
+
+func TestReporterSerializesConcurrentProgressAndTruncatesUTF8(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	client := &serializedProgressClient{
+		onReport: func() {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(2 * time.Millisecond)
+			inFlight.Add(-1)
+		},
+	}
+	report := &reporter{client: client, buildID: "b-serial", stage: "preparing"}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				report.log(context.Background(), "building", "info", "line")
+				if j%3 == 0 {
+					report.heartbeat(context.Background())
+				}
+			}
+		}(i)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		report.stageChanged(context.Background(), "building")
+		report.stageChanged(context.Background(), "pushing")
+	}()
+	wg.Wait()
+	report.flush(context.Background())
+
+	if maxInFlight.Load() > 1 {
+		t.Fatalf("ReportAppBuildProgress ran concurrently (%d in-flight), want serialized calls", maxInFlight.Load())
+	}
+
+	chinese := strings.Repeat("构建日志测试", 600)
+	prefix := truncateUTF8Prefix(chinese, 3000)
+	if len(prefix) > 3000 || !utf8.ValidString(prefix) {
+		t.Fatalf("prefix truncation produced invalid UTF-8 (len=%d)", len(prefix))
+	}
+	suffix := truncateUTF8Suffix(chinese, 1200)
+	if len(suffix) > 1200 || !utf8.ValidString(suffix) {
+		t.Fatalf("suffix truncation produced invalid UTF-8 (len=%d)", len(suffix))
+	}
+}
+
+type serializedProgressClient struct {
+	fakeClient
+	onReport func()
+}
+
+func (c *serializedProgressClient) ReportAppBuildProgress(ctx context.Context, buildID string, in controlplane.AppBuildProgress) error {
+	if c.onReport != nil {
+		c.onReport()
+	}
+	return c.fakeClient.ReportAppBuildProgress(ctx, buildID, in)
+}
+
+type envCapturingRunner struct {
+	inner Runner
+	onRun func(Command)
+}
+
+func (e envCapturingRunner) Run(ctx context.Context, cmd Command, onLine LineHandler) (CommandResult, error) {
+	if e.onRun != nil {
+		e.onRun(cmd)
+	}
+	return e.inner.Run(ctx, cmd, onLine)
 }

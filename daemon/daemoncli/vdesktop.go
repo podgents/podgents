@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/podgents/podgents/daemon/internal/config"
+	"github.com/podgents/podgents/daemon/internal/tools"
 	"github.com/podgents/podgents/daemon/internal/vdesktop"
 	"github.com/podgents/podgents/daemon/internal/x11stage"
 )
@@ -87,6 +88,7 @@ func runX11Stage(args []string) error {
 }
 
 func runVDesktopCommand(args []string) error {
+	tools.DefaultPathResolver().InheritProcessPath()
 	code, err := runVDesktop(args)
 	if err != nil {
 		return err
@@ -235,11 +237,12 @@ doneFlags:
 		return 0, nil
 	case "prepare":
 		stream := hasFlag(rest, "--stream")
+		pull := hasFlag(rest, "--pull")
 		var cb func(vdesktop.Progress)
 		if stream {
 			cb = emitProgress
 		}
-		st, err := mgr.Prepare(ctx, cb)
+		st, err := mgr.PrepareWithOptions(ctx, vdesktop.PrepareOptions{ForcePull: pull}, cb)
 		if stream {
 			line, _ := json.Marshal(map[string]any{"event": "status", "status": st.PublicStatus()})
 			fmt.Println(string(line))
@@ -252,11 +255,12 @@ doneFlags:
 		return 0, nil
 	case "start":
 		stream := hasFlag(rest, "--stream")
+		pull := hasFlag(rest, "--pull")
 		var cb func(vdesktop.Progress)
 		if stream {
 			cb = emitProgress
 		}
-		st, err := mgr.Start(ctx, workspaceDir, cb)
+		st, err := mgr.StartWithOptions(ctx, workspaceDir, vdesktop.PrepareOptions{ForcePull: pull}, cb)
 		if stream {
 			line, _ := json.Marshal(map[string]any{"event": "status", "status": st.PublicStatus()})
 			fmt.Println(string(line))
@@ -276,11 +280,12 @@ doneFlags:
 		return 0, nil
 	case "restart":
 		stream := hasFlag(rest, "--stream")
+		pull := hasFlag(rest, "--pull")
 		var cb func(vdesktop.Progress)
 		if stream {
 			cb = emitProgress
 		}
-		st, err := mgr.Restart(ctx, workspaceDir, cb)
+		st, err := mgr.RestartWithOptions(ctx, workspaceDir, vdesktop.PrepareOptions{ForcePull: pull}, cb)
 		if stream {
 			line, _ := json.Marshal(map[string]any{"event": "status", "status": st.PublicStatus()})
 			fmt.Println(string(line))
@@ -390,6 +395,10 @@ func runVDesktopConfig(ctx context.Context, configPath string, cfg config.Config
 		return 2, fmt.Errorf("parse config patch: %w", err)
 	}
 	nextCfg := spec.ToConfig()
+	// Keep image omitted on disk when it was not explicitly pinned so daemon upgrades pick up new defaults.
+	if strings.TrimSpace(cfg.VirtualDesktop.Image) == "" {
+		nextCfg.Image = ""
+	}
 	if patch.Enabled != nil {
 		nextCfg.Enabled = *patch.Enabled
 	}
@@ -411,13 +420,15 @@ func runVDesktopConfig(ctx context.Context, configPath string, cfg config.Config
 		nextCfg.MountWorkspace = &v
 	}
 	if patch.Image != nil {
-		nextCfg.Image = *patch.Image
+		nextCfg.Image = strings.TrimSpace(*patch.Image)
 	}
 	normalized, err := nextCfg.Normalize()
 	if err != nil {
 		return 2, err
 	}
-	if err := patchYAMLVirtualDesktop(configPath, normalized.ToConfig()); err != nil {
+	persistedCfg := normalized.ToConfig()
+	persistedCfg.Image = nextCfg.Image
+	if err := patchYAMLVirtualDesktop(configPath, persistedCfg); err != nil {
 		return 1, err
 	}
 	shimDir := filepath.Join(cfg.DataDir, "bin")

@@ -25,6 +25,8 @@ export interface ComposerEditorProps {
   onChange: (markdown: string) => void;
   /** Query while typing `@`; null means no longer in a mention input. */
   onMention: (query: string | null) => void;
+  /** Query while typing `/`; null means no longer in a slash command input. */
+  onSlash?: (query: string | null) => void;
   /** Mod-Enter submits; Enter inserts a new line. */
   onSubmit: () => void;
   /** Files pasted in. */
@@ -63,6 +65,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
   {
     onChange,
     onMention,
+    onSlash,
     onSubmit,
     onPasteFiles,
     attachments,
@@ -170,6 +173,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         value={value}
         onChange={change}
         onMention={onMention}
+        onSlash={onSlash}
         onSubmit={onSubmit}
         onPasteFiles={onPasteFiles}
         onBlur={onBlur}

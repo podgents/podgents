@@ -8,6 +8,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, type CSSProperties 
 import { cn } from "@/lib/cn";
 import { clipboardFiles } from "@/lib/clipboard";
 import { markdownLivePreview } from "@/lib/markdownLivePreview";
+import { extractSlashQuery } from "@/lib/slashMenu";
 
 export interface MarkdownEditorHandle {
   focus: () => void;
@@ -33,6 +34,8 @@ export interface MarkdownEditorProps {
   onSubmit?: () => void;
   /** Called after every change with the text before the caret, for the `@` picker. */
   onMention?: (query: string | null) => void;
+  /** Called after every change with the active `/` query before the caret, or null when inactive. */
+  onSlash?: (query: string | null) => void;
   /** Files pasted into the editor. */
   onPasteFiles?: (files: File[]) => void;
   onBlur?: () => void;
@@ -93,6 +96,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     disabled = false,
     onSubmit,
     onMention,
+    onSlash,
     onPasteFiles,
     onBlur,
     extensions,
@@ -108,6 +112,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onMentionRef = useRef(onMention);
+  const onSlashRef = useRef(onSlash);
   const onPasteRef = useRef(onPasteFiles);
   const onBlurRef = useRef(onBlur);
   const onSubmitRef = useRef(onSubmit);
@@ -117,6 +122,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
 
   onChangeRef.current = onChange;
   onMentionRef.current = onMention;
+  onSlashRef.current = onSlash;
   onPasteRef.current = onPasteFiles;
   onBlurRef.current = onBlur;
   onSubmitRef.current = onSubmit;
@@ -155,11 +161,16 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) onChangeRef.current(update.state.doc.toString());
-            if (!onMentionRef.current || (!update.docChanged && !update.selectionSet)) return;
+            if ((!onMentionRef.current && !onSlashRef.current) || (!update.docChanged && !update.selectionSet)) return;
             const head = update.state.selection.main.head;
             const before = update.state.doc.sliceString(0, head);
-            const match = MENTION_TAIL.exec(before);
-            onMentionRef.current(match ? (match[1] ?? "") : null);
+            const mentionMatch = onMentionRef.current ? MENTION_TAIL.exec(before) : null;
+            if (onMentionRef.current) {
+              onMentionRef.current(mentionMatch ? (mentionMatch[1] ?? "") : null);
+            }
+            if (onSlashRef.current) {
+              onSlashRef.current(mentionMatch ? null : extractSlashQuery(before));
+            }
           }),
           EditorView.domEventHandlers({
             paste(event) {

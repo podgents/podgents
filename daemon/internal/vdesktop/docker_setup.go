@@ -95,6 +95,10 @@ type dockerInfoSnapshot struct {
 	ServerVersion string   `json:"ServerVersion"`
 	OSType        string   `json:"OSType"`
 	Architecture  string   `json:"Architecture"`
+	NCPU          int      `json:"NCPU"`
+	MemTotal      int64    `json:"MemTotal"`
+	SwapLimit     *bool    `json:"SwapLimit"`
+	CgroupVersion string   `json:"CgroupVersion"`
 	ServerErrors  []string `json:"ServerErrors"`
 }
 
@@ -112,6 +116,7 @@ type dockerHost interface {
 	FileExists(path string) bool
 	Run(ctx context.Context, name string, args ...string) ([]byte, int, error)
 	RunElevated(ctx context.Context, filePath string, args ...string) (exitCode int, canceled bool, err error)
+	DockerAppPath() string
 	InspectWindows(ctx context.Context) windowsHostInfo
 	FreeDiskBytes(path string) (uint64, bool)
 	VerifyDockerInstaller(ctx context.Context, installerPath string) error
@@ -142,6 +147,10 @@ func (h *osDockerHost) FileExists(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
+type dockerSplitRunner interface {
+	RunSplit(ctx context.Context, name string, args ...string) (stdout, stderr []byte, exitCode int, err error)
+}
+
 func (h *osDockerHost) Run(ctx context.Context, name string, args ...string) ([]byte, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	configureHiddenWindow(cmd)
@@ -156,9 +165,28 @@ func (h *osDockerHost) Run(ctx context.Context, name string, args ...string) ([]
 	return out, 1, err
 }
 
+func (h *osDockerHost) RunSplit(ctx context.Context, name string, args ...string) ([]byte, []byte, int, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	configureHiddenWindow(cmd)
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+	err := cmd.Run()
+	if err == nil {
+		return stdoutBuf.Bytes(), stderrBuf.Bytes(), 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return stdoutBuf.Bytes(), stderrBuf.Bytes(), exitErr.ExitCode(), err
+	}
+	return stdoutBuf.Bytes(), stderrBuf.Bytes(), 1, err
+}
+
 func (h *osDockerHost) RunElevated(ctx context.Context, filePath string, args ...string) (int, bool, error) {
 	return runWindowsElevated(ctx, filePath, args)
 }
+
+func (h *osDockerHost) DockerAppPath() string { return windowsDockerAppPath() }
 
 func (h *osDockerHost) InspectWindows(ctx context.Context) windowsHostInfo {
 	return inspectWindowsHost(ctx)
@@ -382,7 +410,7 @@ func parseDockerInfoJSON(raw []byte) (dockerInfoSnapshot, bool) {
 	if err := json.Unmarshal([]byte(trimmed[start:end+1]), &snap); err != nil {
 		return dockerInfoSnapshot{}, false
 	}
-	return snap, snap.ServerVersion != "" || snap.OSType != "" || len(snap.ServerErrors) > 0
+	return snap, snap.ServerVersion != "" || snap.OSType != "" || snap.NCPU > 0 || snap.SwapLimit != nil || len(snap.ServerErrors) > 0
 }
 
 func isDockerPermissionError(text string) bool {

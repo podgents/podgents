@@ -134,12 +134,16 @@ func (s *Service) loadTopic(ctx context.Context, q rowQuerier, workspaceID, topi
 const participantColumns = `
 	p.participant_kind, p.participant_id::text, p.role,
 	coalesce(u.display_name, a.name, ''),
-	coalesce(u.avatar, a.avatar, '')`
+	coalesce(u.avatar, a.avatar, ''),
+	coalesce(ab.enabled, false)`
 
 const participantJoins = `
 	FROM topic_participants p
 	LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
-	LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id`
+	LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+	LEFT JOIN agent_bots ab
+	  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+	 AND ab.agent_id = p.participant_id AND ab.enabled = true`
 
 func (s *Service) participants(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -154,7 +158,7 @@ func (s *Service) participants(ctx context.Context, q interface {
 	out := make([]Participant, 0)
 	for rows.Next() {
 		var item Participant
-		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar); err != nil {
+		if err := rows.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar, &item.IsBot); err != nil {
 			return nil, v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		out = append(out, item)
@@ -460,7 +464,10 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if in.ProjectID != "" {
-		if err := s.requireProject(ctx, tx, workspaceID, in.ProjectID); err != nil {
+		if _, err := s.authorizeActor(ctx, tx, workspaceID, actor, v1.PermProjectManage); err != nil {
+			return Topic{}, err
+		}
+		if err := s.requireManageableProject(ctx, tx, workspaceID, in.ProjectID, actorUserID, false); err != nil {
 			return Topic{}, err
 		}
 	}
@@ -542,14 +549,24 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 	}
 	result, err := s.startMessageTx(ctx, tx, &item, messageDraft{
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
-		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body,
+		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body, Blocks: in.FirstMessage.Blocks,
 		Mentions: in.FirstMessage.Mentions, AttachmentIDs: in.FirstMessage.AttachmentIDs,
 		BodyRefs:        in.FirstMessage.BodyRefs,
 		Meta:            in.FirstMessage.Meta,
-		ClientMessageID: in.FirstMessage.ClientMessageID, Trigger: true,
+		ClientMessageID: in.FirstMessage.ClientMessageID, Trigger: in.FirstMessage.ParkGate == nil,
 	})
 	if err != nil {
 		return Topic{}, err
+	}
+	if link := in.FirstMessage.LinkAutomation; link != nil {
+		if err := s.linkAutomationMessageTx(ctx, tx, workspaceID, result.Message, link); err != nil {
+			return Topic{}, err
+		}
+	}
+	if park := in.FirstMessage.ParkGate; park != nil {
+		if err := park(ctx, tx, result.Message); err != nil {
+			return Topic{}, err
+		}
 	}
 	s.audit(ctx, tx, workspaceID, actor, "topic.created", "topic", topicID, map[string]any{
 		"visibility": item.Visibility, "mode": item.Mode, "project_id": item.ProjectID,
@@ -690,11 +707,15 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 			SELECT json_agg(json_build_object(
 				'kind', p.participant_kind, 'id', p.participant_id::text,
 				'role', p.role, 'name', coalesce(u.display_name, a.name, ''),
-				'avatar', coalesce(u.avatar, a.avatar, ''))
+				'avatar', coalesce(u.avatar, a.avatar, ''),
+				'is_bot', coalesce(ab.enabled, false))
 				ORDER BY (p.role = 'owner') DESC, p.added_at)
 			FROM topic_participants p
 			LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
 			LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
+			LEFT JOIN agent_bots ab
+			  ON p.participant_kind = 'agent' AND ab.workspace_id = p.workspace_id
+			 AND ab.agent_id = p.participant_id AND ab.enabled = true
 			WHERE p.workspace_id = t.workspace_id AND p.topic_id = t.id AND p.removed_at IS NULL
 		), '[]'::json)
 		FROM topics t
@@ -883,10 +904,21 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		}
 		visibilityChanged = true
 	}
-	if in.ProjectID != nil {
+	if in.ProjectID != nil && *in.ProjectID != item.ProjectID {
+		if _, err := s.authorizeActor(ctx, tx, workspaceID, actor, v1.PermProjectManage); err != nil {
+			return Topic{}, err
+		}
 		if *in.ProjectID != "" {
-			if err := s.requireProject(ctx, tx, workspaceID, *in.ProjectID); err != nil {
+			if err := s.requireManageableProject(ctx, tx, workspaceID, *in.ProjectID, actorUserID, false); err != nil {
 				return Topic{}, err
+			}
+		}
+		if item.ProjectID != "" {
+			if err := s.requireManageableProject(ctx, tx, workspaceID, item.ProjectID, actorUserID, true); err != nil {
+				var apiErr v1.APIError
+				if !(errors.As(err, &apiErr) && apiErr.Code == v1.ErrInvalidArgument) {
+					return Topic{}, err
+				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `
@@ -1101,7 +1133,7 @@ func (s *Service) CreateSubtopic(ctx context.Context, workspaceID, parentID stri
 	}
 	result, err := s.startMessageTx(ctx, tx, &item, messageDraft{
 		AuthorKind: authorKind(actor), AuthorID: authorID(actor), CausedBy: actorUserID,
-		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body,
+		BodyFormat: in.FirstMessage.BodyFormat, Body: in.FirstMessage.Body, Blocks: in.FirstMessage.Blocks,
 		Mentions: in.FirstMessage.Mentions, AttachmentIDs: in.FirstMessage.AttachmentIDs,
 		BodyRefs:        in.FirstMessage.BodyRefs,
 		Meta:            in.FirstMessage.Meta,
@@ -1288,21 +1320,31 @@ func (v *RunVisibility) Visible(ctx context.Context, workspaceID, runID, userID 
 	return v.service.CanViewTopic(ctx, workspaceID, topicID, userID)
 }
 
-// requireProject verifies the project exists and is not deleted.
-func (s *Service) requireProject(ctx context.Context, q rowQuerier, workspaceID, projectID string) error {
+// requireManageableProject verifies the project exists, is active when allowArchived is false,
+// and can be managed by actorUserID (project creator or workspace admin/superadmin).
+func (s *Service) requireManageableProject(ctx context.Context, q rowQuerier, workspaceID, projectID, actorUserID string, allowArchived bool) error {
 	if _, err := uuid.Parse(projectID); err != nil {
 		return invalid("project_id", "invalid_uuid")
 	}
-	var exists bool
+	var createdBy, role string
+	var archived bool
 	err := q.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM projects
-		 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL)`,
-		workspaceID, projectID).Scan(&exists)
+		SELECT p.created_by::text, (p.archived_at IS NOT NULL), m.role
+		FROM projects p
+		JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
+		workspaceID, projectID, actorUserID).Scan(&createdBy, &archived, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return invalid("project_id", "project_not_found")
+	}
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	if !exists {
-		return invalid("project_id", "project_not_found")
+	if !allowArchived && archived {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived", "project_id": projectID})
+	}
+	if createdBy != actorUserID && role != "admin" && role != "superadmin" {
+		return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager", "project_id": projectID})
 	}
 	return nil
 }
@@ -1405,10 +1447,15 @@ func normalizeMessageInput(in *MessageInput) error {
 	default:
 		return invalid("delivery_mode", "invalid_delivery_mode")
 	}
+	normalizedBlocks, err := NormalizeBlocks(in.Blocks)
+	if err != nil {
+		return err
+	}
+	in.Blocks = normalizedBlocks
 	if in.BodyFormat == "attachment_only" && len(in.AttachmentIDs) == 0 {
 		return invalid("body_format", "attachments_required")
 	}
-	if in.Body == "" && len(in.AttachmentIDs) == 0 {
+	if in.Body == "" && len(in.AttachmentIDs) == 0 && len(in.Blocks) == 0 {
 		return invalid("body", "body_required")
 	}
 	return nil

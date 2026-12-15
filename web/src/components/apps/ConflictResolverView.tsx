@@ -16,8 +16,15 @@ import { useI18n } from "@/lib/i18n";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/cn";
 
+const BINARY_OURS = "__podgents_binary__:ours";
+const BINARY_THEIRS = "__podgents_binary__:theirs";
+
 function containsConflictMarkers(text: string): boolean {
   return text.split("\n").some((line) => line.startsWith("<<<<<<< ") || line === "=======" || line.startsWith(">>>>>>> "));
+}
+
+function isBinarySentinel(value: string): boolean {
+  return value === BINARY_OURS || value === BINARY_THEIRS;
 }
 
 /**
@@ -59,7 +66,7 @@ export function ConflictResolverView({
       const next = { ...cur };
       for (const file of conflict.files) {
         if (next[file.path] === undefined) {
-          next[file.path] = file.conflict_content ?? "";
+          next[file.path] = file.binary ? "" : (file.conflict_content ?? "");
         }
       }
       return next;
@@ -71,9 +78,15 @@ export function ConflictResolverView({
     [files, activePath],
   );
 
-  const activeContent = activeFile ? (drafts[activeFile.path] ?? activeFile.conflict_content ?? "") : "";
-  const activeHasMarkers = containsConflictMarkers(activeContent);
-  const resolvedCount = files.filter((f) => resolvedFiles[f.path] && !containsConflictMarkers(drafts[f.path] ?? "")).length;
+  const activeContent = activeFile ? (drafts[activeFile.path] ?? (activeFile.binary ? "" : (activeFile.conflict_content ?? ""))) : "";
+  const activeIsBinary = Boolean(activeFile?.binary);
+  const activeHasMarkers = !activeIsBinary && containsConflictMarkers(activeContent);
+  const isFileResolved = (file: ConflictFile) => {
+    const value = drafts[file.path] ?? "";
+    if (file.binary) return isBinarySentinel(value);
+    return Boolean(resolvedFiles[file.path]) && !containsConflictMarkers(value);
+  };
+  const resolvedCount = files.filter(isFileResolved).length;
   const allResolved = files.length > 0 && resolvedCount === files.length;
 
   const setFileDraft = (path: string, content: string, autoResolve = false) => {
@@ -87,6 +100,13 @@ export function ConflictResolverView({
 
   const applyStrategy = (strategy: "ours" | "theirs" | "both") => {
     if (!activeFile) return;
+    if (activeFile.binary) {
+      if (strategy === "both") return;
+      const sentinel = strategy === "ours" ? BINARY_OURS : BINARY_THEIRS;
+      setDrafts((cur) => ({ ...cur, [activeFile.path]: sentinel }));
+      setResolvedFiles((cur) => ({ ...cur, [activeFile.path]: true }));
+      return;
+    }
     let next = "";
     if (strategy === "ours") {
       next = activeFile.ours ?? "";
@@ -201,7 +221,7 @@ export function ConflictResolverView({
           <div className="flex max-h-[220px] flex-col divide-y divide-line-soft overflow-y-auto lg:max-h-none">
             {files.map((file) => {
               const isSelected = activeFile?.path === file.path;
-              const isDone = Boolean(resolvedFiles[file.path]) && !containsConflictMarkers(drafts[file.path] ?? "");
+              const isDone = isFileResolved(file);
               return (
                 <button
                   key={file.path}
@@ -235,42 +255,56 @@ export function ConflictResolverView({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button size="sm" variant="outline" className="h-7 px-2.5 text-micro" onClick={() => applyStrategy("ours")}>
-                  {t("apps.conflict.acceptOurs")}
-                </Button>
-                <Button size="sm" variant="outline" className="h-7 px-2.5 text-micro" onClick={() => applyStrategy("theirs")}>
-                  {t("apps.conflict.acceptTheirs")}
-                </Button>
-                <Button size="sm" variant="outline" className="h-7 px-2.5 text-micro" onClick={() => applyStrategy("both")}>
-                  {t("apps.conflict.acceptBoth")}
-                </Button>
-                <Segmented<"edit" | "diff">
-                  value={viewMode}
-                  onValueChange={setViewMode}
-                  size="sm"
-                  label={activeFile.path}
-                  options={[
-                    { value: "edit", label: t("apps.conflict.editTab") },
-                    { value: "diff", label: t("apps.conflict.diffTab") },
-                  ]}
-                />
                 <Button
                   size="sm"
-                  variant={resolvedFiles[activeFile.path] && !activeHasMarkers ? "primary" : "outline"}
+                  variant={activeIsBinary && activeContent === BINARY_OURS ? "primary" : "outline"}
                   className="h-7 px-2.5 text-micro"
-                  disabled={activeHasMarkers}
-                  onClick={() =>
-                    setResolvedFiles((cur) => ({
-                      ...cur,
-                      [activeFile.path]: !cur[activeFile.path],
-                    }))
-                  }
+                  onClick={() => applyStrategy("ours")}
                 >
-                  <Check className="mr-1 h-3 w-3" aria-hidden="true" />
-                  {resolvedFiles[activeFile.path] && !activeHasMarkers
-                    ? t("apps.conflict.resolved")
-                    : t("apps.conflict.markResolved")}
+                  {t("apps.conflict.acceptOurs")}
                 </Button>
+                <Button
+                  size="sm"
+                  variant={activeIsBinary && activeContent === BINARY_THEIRS ? "primary" : "outline"}
+                  className="h-7 px-2.5 text-micro"
+                  onClick={() => applyStrategy("theirs")}
+                >
+                  {t("apps.conflict.acceptTheirs")}
+                </Button>
+                {!activeIsBinary ? (
+                  <>
+                    <Button size="sm" variant="outline" className="h-7 px-2.5 text-micro" onClick={() => applyStrategy("both")}>
+                      {t("apps.conflict.acceptBoth")}
+                    </Button>
+                    <Segmented<"edit" | "diff">
+                      value={viewMode}
+                      onValueChange={setViewMode}
+                      size="sm"
+                      label={activeFile.path}
+                      options={[
+                        { value: "edit", label: t("apps.conflict.editTab") },
+                        { value: "diff", label: t("apps.conflict.diffTab") },
+                      ]}
+                    />
+                    <Button
+                      size="sm"
+                      variant={resolvedFiles[activeFile.path] && !activeHasMarkers ? "primary" : "outline"}
+                      className="h-7 px-2.5 text-micro"
+                      disabled={activeHasMarkers}
+                      onClick={() =>
+                        setResolvedFiles((cur) => ({
+                          ...cur,
+                          [activeFile.path]: !cur[activeFile.path],
+                        }))
+                      }
+                    >
+                      <Check className="mr-1 h-3 w-3" aria-hidden="true" />
+                      {resolvedFiles[activeFile.path] && !activeHasMarkers
+                        ? t("apps.conflict.resolved")
+                        : t("apps.conflict.markResolved")}
+                    </Button>
+                  </>
+                ) : null}
               </div>
             </div>
 
@@ -281,7 +315,16 @@ export function ConflictResolverView({
               </div>
             ) : null}
 
-            {viewMode === "edit" ? (
+            {activeIsBinary ? (
+              <div className="flex min-h-[260px] flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+                <span className="text-body text-ink-2">{t("apps.conflict.binaryHint")}</span>
+                {activeContent === BINARY_OURS ? (
+                  <Pill tone="ok" size="sm">{t("apps.conflict.binarySelectedOurs")}</Pill>
+                ) : activeContent === BINARY_THEIRS ? (
+                  <Pill tone="ok" size="sm">{t("apps.conflict.binarySelectedTheirs")}</Pill>
+                ) : null}
+              </div>
+            ) : viewMode === "edit" ? (
               <textarea
                 value={activeContent}
                 onChange={(e) => setFileDraft(activeFile.path, e.target.value, false)}

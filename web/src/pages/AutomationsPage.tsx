@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Plus } from "lucide-react";
 
 import { AutomationEditorSheet } from "@/components/automations/AutomationEditorSheet";
+import { RunPanel } from "@/components/automations/RunPanel";
 import { AutomationCard } from "@/components/console/widgets/AutomationWidget";
 import { AutomationDetailPage } from "@/pages/AutomationDetailPage";
 import { ModuleCreateCard, ModulePage } from "@/components/shell/ModulePage";
@@ -11,6 +12,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { useWorkGroups } from "@/hooks/useCatalog";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { cn } from "@/lib/cn";
 import { useFormat } from "@/lib/useFormat";
@@ -57,6 +59,7 @@ function AutomationGallery({ groupId, creating }: { groupId?: string; creating: 
   const [sort, setSort] = useState<Sort>("updated");
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
+  const [historyWorkflow, setHistoryWorkflow] = useState<Workflow | null>(null);
   const [duplicating, setDuplicating] = useState<string | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
   const { toast } = useToast();
@@ -105,6 +108,11 @@ function AutomationGallery({ groupId, creating }: { groupId?: string; creating: 
   useEffect(() => {
     if (creating) setEditorOpen(true);
   }, [creating]);
+
+  const hasActiveRun = items.some((item) =>
+    item.last_run_status === "queued" || item.last_run_status === "running" || item.last_run_status === "waiting",
+  );
+  useVisiblePolling(load, !showArchived && hasActiveRun, 4000);
 
   const group = groupsState.data?.find((item) => item.id === groupId);
   usePageCrumb(group ? [group.name] : null);
@@ -358,10 +366,24 @@ function AutomationGallery({ groupId, creating }: { groupId?: string; creating: 
             }}
             onDuplicate={() => void duplicate(item)}
             onRestore={() => void restore(item)}
+            onOpenHistory={() => setHistoryWorkflow(item)}
             onReload={load}
           />
         ))}
       </ModulePage>
+
+      <RunPanel
+        key={historyWorkflow?.id ?? "closed"}
+        open={Boolean(historyWorkflow)}
+        onClose={() => {
+          setHistoryWorkflow(null);
+          load();
+        }}
+        config={session.config}
+        workflowId={historyWorkflow?.id ?? ""}
+        canManage={historyWorkflow ? canManage(historyWorkflow) : false}
+        workflowName={historyWorkflow?.name || t("automation.title")}
+      />
 
       <AutomationEditorSheet
         open={editorOpen}

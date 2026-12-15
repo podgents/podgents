@@ -65,11 +65,14 @@ func TestValidateWrite(t *testing.T) {
 		t.Fatalf("valid definition rejected: %v", err)
 	}
 	cases := map[string]Write{
-		"unknown resource kind":  {ResourceKind: "unknown", Key: "k", Label: "x", FieldType: "text"},
-		"bad key":                {ResourceKind: "topic", Key: "Owner-Team", Label: "x", FieldType: "text"},
-		"unknown type":           {ResourceKind: "topic", Key: "k", Label: "x", FieldType: "json"},
-		"empty label":            {ResourceKind: "topic", Key: "k", Label: " ", FieldType: "text"},
-		"select without options": {ResourceKind: "topic", Key: "k", Label: "x", FieldType: "select"},
+		"unknown resource kind":    {ResourceKind: "unknown", Key: "k", Label: "x", FieldType: "text"},
+		"unwired project resource": {ResourceKind: "project", Key: "k", Label: "x", FieldType: "text"},
+		"unwired app resource":     {ResourceKind: "app", Key: "k", Label: "x", FieldType: "text"},
+		"unwired machine resource": {ResourceKind: "machine", Key: "k", Label: "x", FieldType: "text"},
+		"bad key":                  {ResourceKind: "topic", Key: "Owner-Team", Label: "x", FieldType: "text"},
+		"unknown type":             {ResourceKind: "topic", Key: "k", Label: "x", FieldType: "json"},
+		"empty label":              {ResourceKind: "topic", Key: "k", Label: " ", FieldType: "text"},
+		"select without options":   {ResourceKind: "topic", Key: "k", Label: "x", FieldType: "select"},
 	}
 	for name, input := range cases {
 		candidate := input

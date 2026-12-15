@@ -56,19 +56,21 @@ type PoolManager struct {
 	goos           string
 	goarch         string
 	backendFactory func(workspaceID, desktopID, instanceKey, stateRoot string, labels map[string]string) Backend
-	probeDocker    func(ctx context.Context) ProbeResult
+	probeDocker    func(context.Context, *windowsInventory) ProbeResult
 	probeHealth    func(ctx context.Context, port int) (StreamHealth, bool)
 	now            func() time.Time
 	logger         *slog.Logger
 
-	mu             sync.Mutex
-	configs        map[string]v1.VirtualDesktopPoolConfig
-	instanceLocks  map[string]*sync.Mutex
-	imageLocks     map[string]*sync.Mutex
-	reconciling    map[string]bool
-	lastProbeAt    time.Time
+	mu            sync.Mutex
+	configs       map[string]v1.VirtualDesktopPoolConfig
+	instanceLocks map[string]*sync.Mutex
+	imageLocks    map[string]*sync.Mutex
+	reconciling   map[string]bool
+
+	probeGate      chan struct{}
+	probeExpires   time.Time
 	lastProbeValue ProbeResult
-	hasLastProbe   bool
+	inventory      windowsInventory
 }
 
 // NewPoolManager creates a multi-instance Docker pool manager rooted at opts.DataDir.
@@ -98,6 +100,7 @@ func NewPoolManager(opts PoolManagerOptions) *PoolManager {
 		goos:          goos,
 		goarch:        goarch,
 		probeHealth:   probeHealth,
+		probeGate:     make(chan struct{}, 1),
 		now:           nowFn,
 		logger:        logger,
 		configs:       map[string]v1.VirtualDesktopPoolConfig{},
@@ -116,19 +119,14 @@ func NewPoolManager(opts PoolManagerOptions) *PoolManager {
 				Labels:       labels,
 				GOOS:         pm.goos,
 				GOARCH:       pm.goarch,
+				Logger:       pm.logger,
 			}
 		}
 	}
 	if opts.ProbeDocker != nil {
-		pm.probeDocker = opts.ProbeDocker
+		pm.probeDocker = func(ctx context.Context, _ *windowsInventory) ProbeResult { return opts.ProbeDocker(ctx) }
 	} else {
-		pm.probeDocker = func(ctx context.Context) ProbeResult {
-			return (&DockerBackend{
-				DataDir: pm.dataDir,
-				GOOS:    pm.goos,
-				GOARCH:  pm.goarch,
-			}).Probe(ctx)
-		}
+		pm.probeDocker = (&DockerBackend{DataDir: pm.dataDir, GOOS: pm.goos, GOARCH: pm.goarch}).probe
 	}
 	return pm
 }
@@ -181,21 +179,26 @@ func (m *PoolManager) backendFor(workspaceID, desktopID string) (Backend, string
 	return m.backendFactory(workspaceID, desktopID, key, dir, labels), dir, nil
 }
 
-func (m *PoolManager) dockerProbe(ctx context.Context) ProbeResult {
-	m.mu.Lock()
-	if m.hasLastProbe && m.now().Sub(m.lastProbeAt) < 5*time.Second {
-		val := m.lastProbeValue
-		m.mu.Unlock()
-		return val
+// HeartbeatDockerProbe coalesces the local and pooled reports across workspace heartbeats.
+// User-initiated setup, status and starts always use a fresh probe.
+func (m *PoolManager) HeartbeatDockerProbe(ctx context.Context) ProbeResult {
+	select {
+	case <-ctx.Done():
+		return ProbeResult{}
+	case m.probeGate <- struct{}{}:
 	}
-	m.mu.Unlock()
-
-	val := m.probeDocker(ctx)
-	m.mu.Lock()
-	m.lastProbeValue = val
-	m.lastProbeAt = m.now()
-	m.hasLastProbe = true
-	m.mu.Unlock()
+	defer func() { <-m.probeGate }()
+	if ctx.Err() != nil {
+		return ProbeResult{}
+	}
+	if m.now().Before(m.probeExpires) {
+		return m.lastProbeValue
+	}
+	val := m.probeDocker(ctx, &m.inventory)
+	if ctx.Err() == nil {
+		m.lastProbeValue = val
+		m.probeExpires = m.now().Add(5 * time.Second)
+	}
 	return val
 }
 
@@ -307,7 +310,10 @@ func (m *PoolManager) Report(ctx context.Context, workspaceID string) *v1.Virtua
 	if !IsSafePoolID(workspaceID) {
 		return nil
 	}
-	probe := m.dockerProbe(ctx)
+	probe := m.HeartbeatDockerProbe(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
 	var rev int64
 	if cfg, ok := m.ConfigFor(workspaceID); ok {
 		rev = cfg.Revision
@@ -365,11 +371,16 @@ func (m *PoolManager) Report(ctx context.Context, workspaceID string) *v1.Virtua
 		if st.LastActivityAt != nil {
 			lastAct = st.LastActivityAt.UTC().Format(time.RFC3339)
 		}
+		img := st.RunningImage
+		if img == "" {
+			img = st.Image
+		}
 		out.Instances = append(out.Instances, v1.VirtualDesktopPoolInstanceReport{
 			ID:             id,
 			State:          liveState,
 			Resolution:     st.Resolution,
-			Image:          st.Image,
+			Image:          img,
+			ImageDigest:    st.ImageDigest,
 			Viewers:        viewers,
 			ErrorReason:    st.ErrorReason,
 			LastActivityAt: lastAct,
@@ -410,6 +421,7 @@ func normalizeCommandSpec(in v1.VirtualDesktopCommandSpec) (Spec, error) {
 		PidsLimit:        norm.PidsLimit,
 		MountWorkspace:   false,
 		Image:            norm.Image,
+		ForcePull:        in.ForcePull,
 	}, nil
 }
 
@@ -435,7 +447,7 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 	if err != nil {
 		return State{}, err
 	}
-	probe := m.probeDocker(ctx)
+	probe := m.probeDocker(ctx, nil)
 	if !probe.Supported || !probe.Available {
 		reason := probe.MissingReason
 		if reason == "" {
@@ -448,7 +460,9 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		return State{}, err
 	}
 	stateFile := filepath.Join(dir, "state.json")
-	if existing, ok := ReadStateFile(stateFile); ok && existing.StreamPort > 0 && backend.IsRunning(ctx, existing) && stateMatchesSpec(existing, spec) {
+	existing, hasExisting := ReadStateFile(stateFile)
+	wasRunning := hasExisting && existing.StreamPort > 0 && backend.IsRunning(ctx, existing)
+	if wasRunning && !spec.ForcePull && stateMatchesSpec(existing, spec) {
 		now := m.now().UTC()
 		existing.Enabled = true
 		existing.State = v1.VirtualDesktopStateRunning
@@ -472,8 +486,10 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		Image:            spec.Image,
 		UpdatedAt:        now,
 	}
-	if err := WriteStateFile(stateFile, starting); err != nil {
-		return starting, err
+	if !wasRunning {
+		if err := WriteStateFile(stateFile, starting); err != nil {
+			return starting, err
+		}
 	}
 
 	// Deduplicate concurrent image pulls across pool instances using the same image reference.
@@ -482,12 +498,18 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 	prepErr := backend.EnsurePrepared(ctx, spec, nil)
 	imgMu.Unlock()
 	if prepErr != nil {
+		if wasRunning {
+			return existing, prepErr
+		}
 		starting.State = v1.VirtualDesktopStateError
 		starting.ErrorReason = "prepare_failed"
 		starting.ErrorDetail = prepErr.Error()
 		starting.UpdatedAt = m.now().UTC()
 		_ = WriteStateFile(stateFile, starting)
 		return starting, prepErr
+	}
+	if wasRunning {
+		_ = WriteStateFile(stateFile, starting)
 	}
 
 	inst, startErr := backend.Start(ctx, spec, "")
@@ -512,6 +534,8 @@ func (m *PoolManager) ensureStartedLocked(ctx context.Context, workspaceID, desk
 		ShmSizeMiB:       spec.ShmSizeMiB,
 		PidsLimit:        spec.PidsLimit,
 		Image:            spec.Image,
+		RunningImage:     spec.Image,
+		ImageDigest:      inst.ImageDigest,
 		Progress:         100,
 		StreamPort:       inst.StreamPort,
 		StreamToken:      inst.StreamToken,
@@ -734,6 +758,8 @@ func (m *PoolManager) Stop(ctx context.Context, workspaceID, desktopID string) (
 	st.StreamPort = 0
 	st.StreamToken = ""
 	st.InstanceID = ""
+	st.RunningImage = ""
+	st.ImageDigest = ""
 	st.StartedAt = nil
 	st.ErrorReason = ""
 	st.ErrorDetail = ""
@@ -759,6 +785,8 @@ func (m *PoolManager) Reset(ctx context.Context, workspaceID, desktopID string) 
 	st.StreamPort = 0
 	st.StreamToken = ""
 	st.InstanceID = ""
+	st.RunningImage = ""
+	st.ImageDigest = ""
 	st.StartedAt = nil
 	st.ErrorReason = ""
 	st.ErrorDetail = ""

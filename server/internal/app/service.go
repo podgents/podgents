@@ -57,6 +57,8 @@ type ScopeDirectory interface {
 	// SaveScopeTx writes the pending scope inside the caller's transaction so a config version and its scope commit together.
 	SaveScopeTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID, actorID string,
 		in infra.ScopeInput, meta RequestMeta) (infra.ScopeView, error)
+	// GetScopeTx reads the scope inside the caller's transaction without borrowing a second pool connection.
+	GetScopeTx(ctx context.Context, tx pgx.Tx, workspaceID, appID, environmentID string) (infra.ScopeView, error)
 	GetScope(ctx context.Context, workspaceID, appID, environmentID string) (infra.ScopeView, error)
 }
 

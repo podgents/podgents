@@ -51,7 +51,9 @@ export function seriesDisplayName(series: QuerySeries): string {
     series.labels.host ||
     series.labels.hostname ||
     series.labels.cluster_name ||
+    series.labels.environment_name ||
     series.labels.app_name ||
+    series.labels.workspace_name ||
     series.labels.instance ||
     series.labels.device ||
     series.labels.interface ||

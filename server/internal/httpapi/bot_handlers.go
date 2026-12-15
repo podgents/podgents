@@ -58,7 +58,7 @@ func (s *Server) handleGetBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	view, err := s.Bots.Get(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	view, err := s.Bots.Get(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r), s.botActor(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -195,7 +195,7 @@ func (s *Server) handleWakeBot(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	wakeup, err := s.Bots.Wake(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	wakeup, err := s.Bots.Wake(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -210,7 +210,7 @@ func (s *Server) handleGetBotMemory(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	mem, err := s.Bots.GetMemory(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	mem, err := s.Bots.GetMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r), s.botActor(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -236,7 +236,7 @@ func (s *Server) handleSetBotMemory(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	mem, err := s.Bots.SetMemory(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	mem, err := s.Bots.SetMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), body.Content, ifMatch, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -263,7 +263,7 @@ func (s *Server) handleAppendBotMemory(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	mem, err := s.Bots.AppendMemory(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	mem, err := s.Bots.AppendMemory(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), body.Content, ifMatch, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -435,7 +435,7 @@ func (s *Server) handleListBotTodos(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	items, err := s.Bots.ListTodos(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	items, err := s.Bots.ListTodos(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), strings.TrimSpace(r.URL.Query().Get("status")))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -455,7 +455,7 @@ func (s *Server) handleCreateBotTodo(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	item, err := s.Bots.CreateTodo(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	item, err := s.Bots.CreateTodo(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -481,7 +481,7 @@ func (s *Server) handleUpdateBotTodo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.IfMatch = ifMatch
-	item, err := s.Bots.UpdateTodo(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	item, err := s.Bots.UpdateTodo(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		pathParam(r, "todo_id"), s.botActor(r), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -496,7 +496,7 @@ func (s *Server) handleDeleteBotTodo(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	if err := s.Bots.DeleteTodo(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	if err := s.Bots.DeleteTodo(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		pathParam(r, "todo_id"), s.botActor(r), requestMeta(r)); err != nil {
 		s.failErr(w, r, err)
 		return
@@ -511,7 +511,7 @@ func (s *Server) handleListBotFollowups(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	q := r.URL.Query()
-	items, err := s.Bots.ListFollowups(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	items, err := s.Bots.ListFollowups(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), strings.TrimSpace(q.Get("status")), queryLimit(q.Get("limit")))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -531,7 +531,7 @@ func (s *Server) handleCreateBotFollowup(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, err)
 		return
 	}
-	item, err := s.Bots.CreateFollowup(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	item, err := s.Bots.CreateFollowup(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), body, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -546,7 +546,7 @@ func (s *Server) handleCancelBotFollowup(w http.ResponseWriter, r *http.Request)
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	item, err := s.Bots.CancelFollowup(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	item, err := s.Bots.CancelFollowup(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		pathParam(r, "wakeup_id"), s.botActor(r), requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
@@ -562,7 +562,7 @@ func (s *Server) handleListBotWakeups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	items, err := s.Bots.ListWakeups(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"),
+	items, err := s.Bots.ListWakeups(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
 		s.botActor(r), bot.WakeupFilter{
 			Source: strings.TrimSpace(q.Get("source")),
 			Status: strings.TrimSpace(q.Get("status")),
@@ -581,7 +581,7 @@ func (s *Server) handleListBotWatchers(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	items, err := s.Bots.ListWatchers(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	items, err := s.Bots.ListWatchers(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r), s.botActor(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -674,7 +674,7 @@ func (s *Server) handleListBotWebhooks(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
-	items, err := s.Bots.ListWebhooks(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "agent_id"), s.botActor(r))
+	items, err := s.Bots.ListWebhooks(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r), s.botActor(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -885,6 +885,26 @@ func (s *Server) handleListBotTakeovers(w http.ResponseWriter, r *http.Request) 
 	}
 	q := r.URL.Query()
 	items, err := s.Bots.ListTakeovers(r.Context(), pathParam(r, "workspace_id"), resolveBotAgentID(r),
+		s.botActor(r), bot.TakeoverFilter{
+			Status:  strings.TrimSpace(q.Get("status")),
+			TopicID: strings.TrimSpace(q.Get("topic_id")),
+			Limit:   queryLimit(q.Get("limit")),
+		})
+	if err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handleListTopicTakeovers(w http.ResponseWriter, r *http.Request) {
+	if s.Bots == nil {
+		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	q := r.URL.Query()
+	items, err := s.Bots.ListTopicTakeovers(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "topic_id"),
 		s.botActor(r), bot.TakeoverFilter{
 			Status: strings.TrimSpace(q.Get("status")),
 			Limit:  queryLimit(q.Get("limit")),

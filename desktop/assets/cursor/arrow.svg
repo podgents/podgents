@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" fill="none">
+  <defs>
+    <linearGradient id="jadeBody" x1="4" y1="3" x2="15" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3AEAB8"/>
+      <stop offset="52%" stop-color="#20CA9A"/>
+      <stop offset="100%" stop-color="#11A37A"/>
+    </linearGradient>
+    <linearGradient id="jadeEdge" x1="4.5" y1="3.5" x2="11" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-25%" y="-20%" width="160%" height="160%">
+      <feDropShadow dx="0.25" dy="1.05" stdDeviation="0.95" flood-color="#04150F" flood-opacity="0.34"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <!-- Crisp white outer halo (1.1pt visible rim) for universal dark/light contrast -->
+    <path
+      d="M4.1 3.15C4.05 2.84 4.41 2.66 4.66 2.86L16.82 12.18C17.34 12.58 17.12 13.41 16.47 13.5L11.42 14.18C10.88 14.25 10.4 14.56 10.1 15.02L7.52 19.04C7.17 19.59 6.32 19.42 6.22 18.78L4.1 3.15Z"
+      fill="#FFFFFF"
+      stroke="#FFFFFF"
+      stroke-width="2.2"
+      stroke-linejoin="round"
+      stroke-linecap="round"
+    />
+    <!-- Sleek sculpted jade pointer -->
+    <path
+      d="M4.1 3.15C4.05 2.84 4.41 2.66 4.66 2.86L16.82 12.18C17.34 12.58 17.12 13.41 16.47 13.5L11.42 14.18C10.88 14.25 10.4 14.56 10.1 15.02L7.52 19.04C7.17 19.59 6.32 19.42 6.22 18.78L4.1 3.15Z"
+      fill="url(#jadeBody)"
+    />
+    <!-- Subtle inner specular facet for lively depth -->
+    <path
+      d="M4.85 4.2L15.1 12.1L10.85 12.68C10.15 12.78 9.52 13.17 9.13 13.77L6.95 17.18L4.85 4.2Z"
+      fill="url(#jadeEdge)"
+    />
+  </g>
+</svg>

@@ -7,11 +7,11 @@
 
 ### Turn coding agents into a team that ships.
 
-**Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—29+ coding CLIs operating one self-hosted workspace.**
+**Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—30+ coding CLIs operating one self-hosted workspace.**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
-  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-29_Adapters-d36b49?style=flat-square" alt="29 Agent CLI Adapters" /></a>
+  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-30_Adapters-d36b49?style=flat-square" alt="30 Agent CLI Adapters" /></a>
   <a href="https://podgents.com/docs/self-hosting"><img src="https://img.shields.io/badge/Stack-Go_1.26_%2B_PostgreSQL_16-1fa07e?style=flat-square" alt="Go 1.26 + PostgreSQL 16" /></a>
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/Self--Hosted-Zero_Redis_%2F_Kafka-0e2620?style=flat-square" alt="Zero Redis or Kafka" /></a>
 </p>
@@ -32,7 +32,7 @@
 
 Shipping software with AI shouldn't mean juggling five terminal windows, pasting truncated stack traces into chat, and bouncing between separate CI, Kubernetes, and monitoring dashboards.
 
-**PodGents** brings humans, **29+ native coding CLIs**, multi-cluster Kubernetes delivery, 24/7 Auto-Ops, and RBAC-bounded platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16. Bring your own CLI subscriptions, local Skills, and MCP servers with zero token markup.
+**PodGents** brings humans, **30+ native coding CLIs**, multi-cluster Kubernetes delivery, 24/7 Auto-Ops, and RBAC-bounded platform control into **one self-hosted workspace**—powered by a single Go binary and PostgreSQL 16. Bring your own CLI subscriptions, local Skills, and MCP servers with zero token markup.
 
 ---
 
@@ -81,7 +81,7 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 - **24/7 Auto-Ops Workbench**: Wire PromQL/Categraf alert rules straight to on-duty agents. When P99 latency spikes or Pods fail, an on-duty agent wakes automatically to inspect logs, isolate root causes, roll out recovery config snapshots, and verify recovery with full incident replay.
 - **Agents Operate Everything**: Humans and agents share the exact same `podgents` CLI and RBAC permission boundary—provisioning clusters, HTTPS domains, and audited zero-port SSH shells; building, deploying, scaling, and rolling back apps; wiring alerts; and orchestrating work groups and automations from one request.
 
-### 4. Work Group Auto-Routing, Visual Automations & 29+ CLI Quota Failover
+### 4. Work Group Auto-Routing, Visual Automations & 30+ CLI Quota Failover
 
 <div align="center">
   <picture>
@@ -100,14 +100,14 @@ Shipping software with AI shouldn't mean juggling five terminal windows, pasting
 
 ## Supported Agent Runtimes
 
-PodGents ships native protocol adapters for **29 coding CLIs** (see [`docs/AGENT-RUNTIMES.md`](docs/AGENT-RUNTIMES.md) or [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)):
+PodGents ships native protocol adapters for **30 coding CLIs** (see [`docs/AGENT-RUNTIMES.md`](docs/AGENT-RUNTIMES.md) or [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)):
 
 | Protocol | Supported CLIs |
 | --- | --- |
 | **Claude `stream-json`** | Claude Code, CodeBuddy Code, Qoder CLI, Qoder CN CLI, Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi (also bundled in Control Plane & Desktop app) |
-| **ACP v1** | Gemini CLI, Antigravity, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw, Cline CLI, Kilo Code CLI, Goose |
+| **ACP v1** | Gemini CLI, Antigravity, Kimi Code CLI, Hermes, Reasonix, Kiro CLI, TRAE CLI, Grok Build CLI, QwenPaw, MiniMax Code, DimCode, ZeroClaw, Cline CLI, Kilo Code CLI, Goose, Command Code |
 | **Native JSON / Stream** | Cursor Agent, GitHub Copilot CLI, OpenCode, DevEco Code, CodeArts Agent, OpenClaw, DSH |
 
 ---
@@ -171,7 +171,7 @@ One modular Go binary (`podgents-controlplane`) and **PostgreSQL 16**. Zero Redi
 | --- | --- |
 | `contracts/` | Shared Go types, OpenAPI 3.1 spec, JSON Schemas, permission/error tables, generated TypeScript types |
 | `server/` | Go modular monolith (`podgents-controlplane`): REST, SSE, workflow engine, telemetry, WSS SSH gateway |
-| `daemon/` | Machine agent (`podgents daemon`): multi-workspace enrollment, 29+ CLI adapters, host & Pod shell |
+| `daemon/` | Machine agent (`podgents daemon`): multi-workspace enrollment, 30+ CLI adapters, host & Pod shell |
 | `cli/` | Unified `podgents` CLI sharing the exact same auth and permission model as Web |
 | `web/` | React + TypeScript + Tailwind + shadcn/ui client: website, bilingual `/docs`, and workspace |
 | `desktop/` | Electron desktop app with native notifications, OS permissions bridge, and bundled local runtime |

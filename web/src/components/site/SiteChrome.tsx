@@ -11,12 +11,14 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload";
 import { usePreferences } from "@/providers/preferences";
 
 export const SITE_DOMAIN = "podgents.com";
 export const SITE_URL = "https://podgents.com";
 export const SITE_EMAIL = "info@podgents.com";
 export const GITHUB_REPO_URL = "https://github.com/podgents/podgents";
+export const DEFAULT_DESKTOP_DOWNLOAD_URL = "https://dl.podgents.com/desktop";
 export const DEFAULT_ICP_URL = "https://beian.miit.gov.cn/";
 
 export function GitHubIcon({ className }: { className?: string }) {
@@ -289,7 +291,7 @@ export function SiteHeader({
               </SheetHeader>
               <div className="mt-6 flex flex-col gap-1">
                 <MobileNavItem onClick={() => goSection("features")}>{zh ? "核心能力" : "Features"}</MobileNavItem>
-                <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "29+ 运行时" : "29+ Runtimes"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "30+ 运行时" : "30+ Runtimes"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("contact")}>{zh ? "合作与联系" : "Contact"}</MobileNavItem>
@@ -427,15 +429,20 @@ function MobileNavItem({ children, onClick }: { children: React.ReactNode; onCli
 export function SiteFooter({
   meta,
   onJumpContact,
+  onOpenDownload,
 }: {
   meta?: Meta | null;
   onJumpContact?: () => void;
+  onOpenDownload?: () => void;
 }) {
   const { locale, t } = useI18n();
   const zh = locale === "zh-CN";
   const icpNumber = meta?.icp_number?.trim() || "";
   const icpUrl = meta?.icp_url?.trim() || DEFAULT_ICP_URL;
-  const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
+    downloadUrl: meta ? meta.desktop_download_url : DEFAULT_DESKTOP_DOWNLOAD_URL,
+  });
+  const handleDesktopDownload = onOpenDownload ?? openDownload;
 
   function handleContactClick() {
     if (onJumpContact) {
@@ -480,7 +487,7 @@ export function SiteFooter({
 
           <FooterCol title={zh ? "产品" : "Product"}>
             <FooterButton onClick={() => navigate("login")}>{zh ? "进入工作空间" : "Workspace"}</FooterButton>
-            <FooterExternal href={downloadUrl}>{zh ? "桌面客户端" : "Desktop App"}</FooterExternal>
+            <FooterButton onClick={handleDesktopDownload}>{zh ? "桌面客户端" : "Desktop App"}</FooterButton>
             <FooterExternal href={`${GITHUB_REPO_URL}/releases`}>{zh ? "版本发布" : "Releases"}</FooterExternal>
             <FooterButton onClick={() => navigate("docs/self-hosting")}>{zh ? "自部署指南" : "Self-Hosting"}</FooterButton>
           </FooterCol>
@@ -525,6 +532,7 @@ export function SiteFooter({
           </div>
         </div>
       </div>
+      {onOpenDownload ? null : fallbackModal}
     </footer>
   );
 }

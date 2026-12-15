@@ -25,7 +25,7 @@ export function MonitoringWidget({
   onConfigure?: () => void;
 }) {
   const { locale } = useI18n();
-  const { machines, clusters, apps, monitoringRefreshTick } = useConsoleData();
+  const { machines, clusters, environments, apps, monitoringRefreshTick } = useConsoleData();
 
   const panel = useMemo(
     () =>
@@ -39,9 +39,10 @@ export function MonitoringWidget({
     const map = new Map<string, string>();
     for (const m of machines) map.set(`machine:${m.id}`, m.name);
     for (const c of clusters) map.set(`cluster:${c.id}`, c.name);
+    for (const e of environments) map.set(`environment:${e.id}`, e.name);
     for (const a of apps) map.set(`app:${a.id}`, a.name);
     return map;
-  }, [machines, clusters, apps]);
+  }, [machines, clusters, environments, apps]);
 
   return (
     <MonitoringPanelCard

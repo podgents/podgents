@@ -55,7 +55,7 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { readDraft } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, readDraft } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -1308,6 +1308,24 @@ export const TopicCard = memo(function TopicCard({
               withdrawingMessageId={withdrawingMessageId}
               onInterruptForMessage={(runIds) => void stopRuns(runIds)}
               interruptingRuns={stopPending}
+              onSubmitInteraction={async (messageId, blockId, payload) => {
+                await conversation.actions.submitInteraction(messageId, blockId, payload);
+                onTopicUpdated();
+              }}
+              onQuickReply={async (text, replyTo) => {
+                const mentions =
+                  replyTo.author_kind === "agent" &&
+                  topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
+                    ? [replyTo.author_id]
+                    : undefined;
+                await conversation.actions.send(text, { mentions });
+                onTopicUpdated();
+              }}
+              onQuoteToDraft={(snippet) => {
+                enqueueDraftSnippet(topic.id, snippet);
+                setComposerActive(true);
+                toast({ message: t("run.changes.quotedToast") });
+              }}
             />
           )}
         </div>
@@ -1358,6 +1376,9 @@ export const TopicCard = memo(function TopicCard({
                 onPreviewAttachment={(att) => onPreviewAttachment(att)}
                 draftId={topic.id}
                 onRestoreAttachments={attachmentDraft.restore}
+                onAttachExisting={attachmentDraft.attach}
+                config={config}
+                topicId={topic.id}
                 onSend={sendMessage}
                 canInterrupt={canInterruptComposer}
                 restoreDraftRequest={restoreDraftRequest}

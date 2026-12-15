@@ -33,8 +33,18 @@ type InstanceMeta struct {
 	ICPURL string `json:"icp_url,omitempty"`
 	// Features holds login methods and instance capability switches, keyed by stable identifiers (e.g. password_login / github_login).
 	Features map[string]bool `json:"features"`
-	Support  MetaSupport     `json:"support"`
-	Limits   MetaLimits      `json:"limits"`
+	// VirtualDesktop advertises the recommended OCI image and selectable tags for virtual desktops.
+	VirtualDesktop *MetaVirtualDesktop `json:"virtual_desktop,omitempty"`
+	Support        MetaSupport         `json:"support"`
+	Limits         MetaLimits          `json:"limits"`
+}
+
+// MetaVirtualDesktop describes the recommended virtual desktop OCI image and known selectable tags.
+type MetaVirtualDesktop struct {
+	Repository       string   `json:"repository"`
+	RecommendedTag   string   `json:"recommended_tag"`
+	RecommendedImage string   `json:"recommended_image"`
+	AvailableTags    []string `json:"available_tags,omitempty"`
 }
 
 // MetaSupport is the minimum client versions declared in the support matrix.

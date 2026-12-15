@@ -23,6 +23,41 @@ describe("StageWatcher", () => {
     expect(formatBrowserTitle("about:blank", "task-1")).toBe("task-1");
   });
 
+  it("skips idle run scans and rereads only changed provenance while sessions are live", () => {
+    const dir = makeTempDir("podgents-stage-cache-");
+    const stageRunsDir = path.join(dir, "runs");
+    fs.mkdirSync(stageRunsDir);
+    const run = path.join(stageRunsDir, "run.json");
+    const other = path.join(stageRunsDir, "other.json");
+    const topic = (id: string) => JSON.stringify({ browser_session: "a", topic_id: id });
+    fs.writeFileSync(run, topic("first"));
+    fs.writeFileSync(other, JSON.stringify({ browser_session: "b", topic_id: "second" }));
+    const watcher = new StageWatcher({ browserRunDir: dir, stageRunsDir, onChange: () => {} });
+    const read = vi.spyOn(fs, "readFileSync");
+    const runReads = () => read.mock.calls.filter(([file]) => file === run || file === other).length;
+    try {
+      expect(watcher.refresh().sessions).toHaveLength(0);
+      expect(runReads()).toBe(0);
+      fs.writeFileSync(path.join(dir, "a.stream"), "5123");
+      fs.writeFileSync(path.join(dir, "b.stream"), "5124");
+      const current = () => watcher.refresh().sessions.find((s) => s.id === "browser:a")?.topicId;
+      expect(current()).toBe("first");
+      expect(current()).toBe("first");
+      expect(runReads()).toBe(2);
+      fs.writeFileSync(run + ".tmp", topic("third"));
+      fs.renameSync(run + ".tmp", run);
+      expect(current()).toBe("third");
+      expect(runReads()).toBe(3);
+      fs.unlinkSync(run);
+      expect(current()).toBeUndefined();
+      expect(runReads()).toBe(3);
+    } finally {
+      read.mockRestore();
+      watcher.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("discovers live agent-browser sessions and skips stale dead PIDs", () => {
     const browserRunDir = makeTempDir("podgents-stage-browser-");
     fs.writeFileSync(path.join(browserRunDir, "live.stream"), "62361\n");
@@ -254,5 +289,287 @@ describe("StageWatcher", () => {
       expect(s?.kind === "desktop" && s.windowId).toBe("w-888");
     });
     watcher.stop();
+  });
+
+  it("attributes browser, desktop, and virtual desktop sessions to their owning topic and agent", () => {
+    const browserRunDir = makeTempDir("podgents-stage-attr-browser-");
+    const desktopHome = makeTempDir("podgents-stage-attr-desktop-");
+    const stageRunsDir = makeTempDir("podgents-stage-attr-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-attr-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+
+    fs.writeFileSync(path.join(browserRunDir, "topic-394662f9-849c4ce4.stream"), "62400\n");
+    fs.writeFileSync(path.join(browserRunDir, "topic-394662f9-849c4ce4.pid"), "5151\n");
+    fs.writeFileSync(
+      path.join(browserRunDir, "topic-394662f9-849c4ce4.target"),
+      JSON.stringify({ url: "https://podgents.dev/docs" }),
+    );
+
+    const traceDir = path.join(desktopHome, "sessions", "desk-1", "trace");
+    fs.mkdirSync(traceDir, { recursive: true });
+    const now = 1_700_000_200_000;
+    fs.writeFileSync(
+      path.join(traceDir, "1.jsonl"),
+      JSON.stringify({ event: "command.start", command: "click", app: "Notes", ts_ms: now }) + "\n",
+    );
+
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-1.json"),
+      JSON.stringify({
+        run_id: "run-1",
+        workspace_id: "ws-1",
+        topic_id: "394662f9-ca22-4691-a1b1-084c61d5634e",
+        topic_title: "话题小窗支持内嵌与窗口模式",
+        agent_id: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+        agent_name: "Gemini Neon",
+        browser_session: "topic-394662f9-849c4ce4",
+        desktop_session: "desk-1",
+        active: true,
+        updated_at: new Date(now).toISOString(),
+      }),
+    );
+
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "boxlite",
+        resolution: "1280x800",
+        stream_port: 62500,
+        pid: 5152,
+        last_topic_id: "topic-vd-1",
+        last_topic_title: "虚拟桌面任务",
+        last_agent_id: "agent-vd-1",
+        last_agent_name: "Claude Ops",
+        last_activity_at: new Date(now).toISOString(),
+      }),
+    );
+
+    const watcher = new StageWatcher({
+      browserRunDir,
+      agentDesktopHome: desktopHome,
+      agentDesktopSessionId: "desk-1",
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => pid === 5151 || pid === 5152,
+      now: () => now,
+      onChange: () => undefined,
+    });
+
+    const snap = watcher.refresh();
+    const browser = snap.sessions.find((s) => s.kind === "browser");
+    const desktop = snap.sessions.find((s) => s.kind === "desktop");
+    const virtual = snap.sessions.find((s) => s.kind === "virtual");
+
+    expect(browser).toMatchObject({
+      topicId: "394662f9-ca22-4691-a1b1-084c61d5634e",
+      topicTitle: "话题小窗支持内嵌与窗口模式",
+      agentId: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+      agentName: "Gemini Neon",
+    });
+    expect(desktop).toMatchObject({
+      topicId: "394662f9-ca22-4691-a1b1-084c61d5634e",
+      topicTitle: "话题小窗支持内嵌与窗口模式",
+      agentId: "849c4ce4-959c-4dd1-a814-2514e6e82485",
+      agentName: "Gemini Neon",
+    });
+    expect(virtual).toMatchObject({
+      topicId: "topic-vd-1",
+      topicTitle: "虚拟桌面任务",
+      agentId: "agent-vd-1",
+      agentName: "Claude Ops",
+      active: true,
+    });
+    watcher.stop();
+  });
+
+  it("marks browser and virtual desktop sessions inactive once their owning run finishes or goes idle", () => {
+    const browserRunDir = makeTempDir("podgents-stage-idle-browser-");
+    const stageRunsDir = makeTempDir("podgents-stage-idle-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-idle-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+    let clock = 1_700_000_500_000;
+
+    fs.writeFileSync(path.join(browserRunDir, "bot-abc12345.stream"), "62410\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-abc12345.pid"), "5252\n");
+    fs.writeFileSync(
+      path.join(browserRunDir, "bot-abc12345.target"),
+      JSON.stringify({ url: "https://mail.podgents.com" }),
+    );
+
+    const runPath = path.join(stageRunsDir, "run-bot-1.json");
+    const writeRun = (active: boolean, updatedAt: number) => {
+      fs.writeFileSync(
+        runPath + ".tmp",
+        JSON.stringify({
+          run_id: "run-bot-1",
+          workspace_id: "ws-1",
+          topic_id: "topic-home-1",
+          topic_title: "PodGents 官方运营",
+          agent_id: "abc12345-0000-0000-0000-000000000001",
+          agent_name: "PodGents 官方运营",
+          browser_session: "bot-abc12345",
+          active,
+          updated_at: new Date(updatedAt).toISOString(),
+        }),
+      );
+      fs.renameSync(runPath + ".tmp", runPath);
+    };
+
+    writeRun(true, clock);
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "docker",
+        resolution: "1280x800",
+        stream_port: 62510,
+        pid: 5253,
+        last_topic_id: "topic-home-1",
+        last_topic_title: "PodGents 官方运营",
+        last_agent_id: "abc12345-0000-0000-0000-000000000001",
+        last_agent_name: "PodGents 官方运营",
+        last_activity_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    const watcher = new StageWatcher({
+      browserRunDir,
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => pid === 5252 || pid === 5253,
+      now: () => clock,
+      onChange: () => undefined,
+    });
+
+    try {
+      const runningSnap = watcher.refresh();
+      expect(runningSnap.hasActiveSessions).toBe(true);
+      expect(runningSnap.sessions.filter((s) => s.active)).toHaveLength(2);
+
+      // Once the run finishes, both persistent browser and warm virtual desktop become inactive.
+      clock += 2_000;
+      writeRun(false, clock);
+      const finishedSnap = watcher.refresh();
+      expect(finishedSnap.hasActiveSessions).toBe(false);
+      expect(finishedSnap.sessions).toHaveLength(2);
+      expect(finishedSnap.sessions.every((s) => s.active === false)).toBe(true);
+    } finally {
+      watcher.stop();
+      fs.rmSync(browserRunDir, { recursive: true, force: true });
+      fs.rmSync(stageRunsDir, { recursive: true, force: true });
+      fs.rmSync(vdesktopDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not misattribute pruned named browsers, partial vdesktop matches, or crashed daemon runs", () => {
+    const browserRunDir = makeTempDir("podgents-stage-strict-browser-");
+    const stageRunsDir = makeTempDir("podgents-stage-strict-runs-");
+    const vdesktopDir = makeTempDir("podgents-stage-strict-vdesktop-");
+    const vdesktopStatePath = path.join(vdesktopDir, "state.json");
+    let clock = 1_700_000_900_000;
+
+    // Old named bot browser whose run record has already been pruned (>30m ago).
+    const oldStream = path.join(browserRunDir, "bot-deadbeef.stream");
+    fs.writeFileSync(oldStream, "62420\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-deadbeef.pid"), "6100\n");
+    const oldTime = new Date(clock - 120_000);
+    fs.utimesSync(oldStream, oldTime, oldTime);
+
+    // Warm virtual desktop whose last owner was (agent-a, topic-a) two minutes ago.
+    fs.writeFileSync(
+      vdesktopStatePath,
+      JSON.stringify({
+        enabled: true,
+        state: "running",
+        backend: "docker",
+        resolution: "1280x800",
+        stream_port: 62520,
+        pid: 6101,
+        last_topic_id: "topic-a",
+        last_agent_id: "agent-a",
+        last_activity_at: new Date(clock - 120_000).toISOString(),
+      }),
+    );
+
+    // An unrelated active run for the SAME agent in a DIFFERENT topic (topic-b).
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-other.json"),
+      JSON.stringify({
+        run_id: "run-other",
+        topic_id: "topic-b",
+        topic_title: "其他话题",
+        agent_id: "agent-a",
+        agent_name: "Agent A",
+        browser_session: "topic-topicb-agenta",
+        daemon_pid: 6200,
+        active: true,
+        updated_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    // A browser owned by a run whose daemon PID already exited without writing active: false.
+    const crashedStream = path.join(browserRunDir, "bot-c0ffee01.stream");
+    fs.writeFileSync(crashedStream, "62421\n");
+    fs.writeFileSync(path.join(browserRunDir, "bot-c0ffee01.pid"), "6102\n");
+    fs.utimesSync(crashedStream, oldTime, oldTime);
+    fs.writeFileSync(
+      path.join(stageRunsDir, "run-crashed.json"),
+      JSON.stringify({
+        run_id: "run-crashed",
+        topic_id: "topic-c",
+        agent_id: "c0ffee01-0000-0000-0000-000000000001",
+        browser_session: "bot-c0ffee01",
+        daemon_pid: 99999,
+        active: true,
+        updated_at: new Date(clock).toISOString(),
+      }),
+    );
+
+    const alivePids = new Set([6100, 6101, 6102, 6200]);
+    const watcher = new StageWatcher({
+      browserRunDir,
+      virtualDesktopStatePath: vdesktopStatePath,
+      stageRunsDir,
+      isPidAlive: (pid) => alivePids.has(pid),
+      now: () => clock,
+      onChange: () => undefined,
+    });
+
+    try {
+      const snap = watcher.refresh();
+      const oldBrowser = snap.sessions.find((s) => s.id === "browser:bot-deadbeef");
+      const vdesktop = snap.sessions.find((s) => s.id === "virtual:vdesktop");
+      const crashedBrowser = snap.sessions.find((s) => s.id === "browser:bot-c0ffee01");
+
+      expect(oldBrowser?.active).toBe(false);
+      expect(oldBrowser?.topicId).toBeUndefined();
+      expect(oldBrowser?.agentId).toBeUndefined();
+      expect(vdesktop?.active).toBe(false);
+      expect(crashedBrowser?.active).toBe(false);
+      expect(snap.hasActiveSessions).toBe(false);
+
+      // Even a legacy active record without daemon_pid expires once staleRunTtlMs elapses.
+      fs.writeFileSync(
+        path.join(stageRunsDir, "run-legacy.json"),
+        JSON.stringify({
+          run_id: "run-legacy",
+          topic_id: "topic-legacy",
+          agent_id: "deadbeef-0000-0000-0000-000000000001",
+          browser_session: "bot-deadbeef",
+          active: true,
+          updated_at: new Date(clock - 3 * 60 * 60 * 1_000).toISOString(),
+        }),
+      );
+      const staleSnap = watcher.refresh();
+      expect(staleSnap.sessions.find((s) => s.id === "browser:bot-deadbeef")?.active).toBe(false);
+    } finally {
+      watcher.stop();
+      fs.rmSync(browserRunDir, { recursive: true, force: true });
+      fs.rmSync(stageRunsDir, { recursive: true, force: true });
+      fs.rmSync(vdesktopDir, { recursive: true, force: true });
+    }
   });
 });

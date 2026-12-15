@@ -1,5 +1,49 @@
 {
   "$defs": {
+    "AgentIntegrationUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "deleted",
+            "status_changed"
+          ],
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "integration_id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "disconnected",
+            "connecting",
+            "connected",
+            "error"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "integration_id",
+        "provider",
+        "action",
+        "enabled"
+      ],
+      "title": "AgentIntegrationUpdatedPayload",
+      "type": "object"
+    },
     "AppBuildFinishedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -536,6 +580,36 @@
         "retryable"
       ],
       "title": "MessageFailedPayload",
+      "type": "object"
+    },
+    "MessageInteractedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "actor_id": {
+          "type": "string"
+        },
+        "block_id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "form",
+            "confirm",
+            "checklist"
+          ],
+          "type": "string"
+        },
+        "reply_message_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "block_id",
+        "kind",
+        "actor_id"
+      ],
+      "title": "MessageInteractedPayload",
       "type": "object"
     },
     "MessageProcessedPayload": {
@@ -1248,6 +1322,12 @@
   "$id": "https://podgents.dev/contracts/schema/v1/event-payloads.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "event_types": {
+    "agent.integration.updated": {
+      "payload": "#/$defs/AgentIntegrationUpdatedPayload",
+      "required_subject": [
+        "agent_id"
+      ]
+    },
     "app.build.finished": {
       "payload": "#/$defs/AppBuildFinishedPayload",
       "required_subject": [
@@ -1340,6 +1420,13 @@
     },
     "message.failed": {
       "payload": "#/$defs/MessageFailedPayload",
+      "required_subject": [
+        "topic_id",
+        "message_id"
+      ]
+    },
+    "message.interacted": {
+      "payload": "#/$defs/MessageInteractedPayload",
       "required_subject": [
         "topic_id",
         "message_id"
@@ -1544,6 +1631,9 @@
   },
   "oneOf": [
     {
+      "$ref": "#/$defs/AgentIntegrationUpdatedPayload"
+    },
+    {
       "$ref": "#/$defs/AppBuildFinishedPayload"
     },
     {
@@ -1587,6 +1677,9 @@
     },
     {
       "$ref": "#/$defs/MessageFailedPayload"
+    },
+    {
+      "$ref": "#/$defs/MessageInteractedPayload"
     },
     {
       "$ref": "#/$defs/MessageProcessedPayload"

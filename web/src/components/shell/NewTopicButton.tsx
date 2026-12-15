@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { useAgents, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useMembers } from "@/hooks/useMembers";
+import { canManageProject } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
 import { navigate, useRoute } from "@/lib/router";
 import { useOptionalSession, useSession } from "@/lib/session";
@@ -100,6 +101,8 @@ export function NewTopicEntry({
   const projects = useProjects(session.config);
   const { members } = useMembers(session.config);
 
+  const manageableProjects = (projects.data ?? []).filter((project) => canManageProject(session, project));
+
   return (
     <Suspense fallback={null}>
       <NewTopicDialog
@@ -109,7 +112,7 @@ export function NewTopicEntry({
         agents={agents.data ?? []}
         members={members}
         groups={groups.data ?? []}
-        projects={projects.data ?? []}
+        projects={manageableProjects}
         initialProjectId={projectId}
         initialAgentId={agentId}
         initialGroupId={groupId}

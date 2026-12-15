@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 
 import { ProjectCard } from "@/components/console/widgets/OrgWidgets";
@@ -11,7 +11,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { useApps } from "@/hooks/useDelivery";
 import { useProjects } from "@/hooks/useCatalog";
 import { useWorkspaceOpsAssignments } from "@/hooks/useOps";
-import { getProject, setProjectArchived, type Project } from "@/lib/catalog";
+import { canManageProject, setProjectArchived, type Project } from "@/lib/catalog";
 import { ApiFailure } from "@/lib/errors";
 import { cn } from "@/lib/cn";
 import { useFormat } from "@/lib/useFormat";
@@ -27,9 +27,8 @@ const byUpdated = (left: Project, right: Project) => Date.parse(right.updated_at
 /**
  * Project list.
  *
- * Each card is a project's front page: what it gathers, how much of it is still open, and the
- * newest topic that opens directly. Counts come from `GET /projects/{id}`, since the list
- * carries app ids only.
+ * Each card shows the project's visible topics and authorized linked apps straight from the
+ * list payload without per-project detail fetches.
  */
 export function ProjectsPage() {
   const { t } = useI18n();
@@ -39,7 +38,6 @@ export function ProjectsPage() {
   const archivedState = useProjects(session.config, true);
   const appsState = useApps(session.config);
   const opsAssignments = useWorkspaceOpsAssignments(session.config);
-  const [details, setDetails] = useState<Record<string, Project>>({});
   const [creating, setCreating] = useState(false);
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [topicProjectId, setTopicProjectId] = useState<string | null>(null);
@@ -68,39 +66,17 @@ export function ProjectsPage() {
       .sort((left, right) => {
         if (sort === "name") return left.name.localeCompare(right.name, format.locale);
         if (sort === "topics")
-          return (details[right.id]?.topics?.length ?? 0) - (details[left.id]?.topics?.length ?? 0) || byUpdated(left, right);
+          return (right.topics?.length ?? 0) - (left.topics?.length ?? 0) || byUpdated(left, right);
         if (sort === "created") return Date.parse(right.created_at) - Date.parse(left.created_at);
         return byUpdated(left, right);
       });
-  }, [projects, query, filter, myId, sort, details, format.locale]);
+  }, [projects, query, filter, myId, sort, format.locale]);
 
   const apps = useMemo(() => new Map((appsState.data ?? []).map((app) => [app.id, app])), [appsState.data]);
 
-  // Cards show topic counts, so details for both views are fetched up front.
-  const detailList = useMemo(
-    () => [...(projectsState.data ?? []), ...(archivedState.data ?? [])],
-    [projectsState.data, archivedState.data],
-  );
-  useEffect(() => {
-    if (detailList.length === 0) return;
-    const controller = new AbortController();
-    Promise.all(
-      detailList.map((project) =>
-        getProject(session.config, session.config.workspaceId ?? "", project.id, controller.signal).catch(() => null),
-      ),
-    )
-      .then((items) => {
-        if (controller.signal.aborted) return;
-        const next: Record<string, Project> = {};
-        for (const item of items) if (item) next[item.id] = item;
-        setDetails(next);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [detailList, session.config.workspaceId, session.config.token, session.config.baseUrl]);
-
-  const canManage = (project: Project) =>
-    project.created_by === session.user?.id || session.can("collab.project.manage");
+  const canCreate = session.can("collab.project.manage");
+  const canCreateTopic = session.can("collab.topic.create");
+  const canManage = (project: Project) => canManageProject(session, project);
 
   /** Restoring from the archived card keeps the user where they are; both views reload behind it. */
   const restore = async (project: Project) => {
@@ -173,10 +149,12 @@ export function ProjectsPage() {
           </>
         }
         actions={
-          <Button variant="primary" onClick={open}>
-            <Plus className="ic" aria-hidden="true" />
-            {t("projects.new")}
-          </Button>
+          canCreate ? (
+            <Button variant="primary" onClick={open}>
+              <Plus className="ic" aria-hidden="true" />
+              {t("projects.new")}
+            </Button>
+          ) : undefined
         }
         failure={state.failure}
         onRetry={() => {
@@ -202,12 +180,12 @@ export function ProjectsPage() {
                 title: t("projects.empty.title"),
                 prop: "box",
                 expression: "idle",
-                action: (
+                action: canCreate ? (
                   <Button variant="primary" size="sm" onClick={open}>
                     <Plus className="ic" aria-hidden="true" />
                     {t("projects.new")}
                   </Button>
-                ),
+                ) : undefined,
               }
         }
         noMatch={{
@@ -225,7 +203,7 @@ export function ProjectsPage() {
           ),
         }}
         create={
-          !showArchived && filter === "all" && !query ? (
+          canCreate && !showArchived && filter === "all" && !query ? (
             <ModuleCreateCard
               title={t("projects.newCard.title")}
               body={t("projects.newCard.body")}
@@ -236,8 +214,8 @@ export function ProjectsPage() {
         }
       >
         {visible.map((project) => {
-          const detail = details[project.id] ?? project;
-          const topics = [...(detail.topics ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+          const topics = [...(project.topics ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+          const manageable = canManage(project);
           return (
             <ProjectCard
               key={project.id}
@@ -245,11 +223,11 @@ export function ProjectsPage() {
               topics={topics}
               appsById={apps}
               responsibleAgent={opsAssignments.forObject("project", project.id)}
-              canManage={canManage(project)}
+              canManage={manageable}
               restoring={restoring === project.id}
-              onEdit={() => setEditingProject(detail)}
-              onRestore={() => void restore(project)}
-              onNewTopic={() => setTopicProjectId(project.id)}
+              onEdit={manageable ? () => setEditingProject(project) : undefined}
+              onRestore={manageable ? () => void restore(project) : undefined}
+              onNewTopic={manageable && canCreateTopic ? () => setTopicProjectId(project.id) : undefined}
             />
           );
         })}
@@ -270,6 +248,11 @@ export function ProjectsPage() {
           if (!wasEditing) {
             navigate(`projects/${saved.id}`);
           }
+        }}
+        onDeleted={() => {
+          setEditingProject(null);
+          projectsState.reload();
+          archivedState.reload();
         }}
       />
 

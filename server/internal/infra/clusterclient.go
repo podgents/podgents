@@ -118,16 +118,21 @@ func kubeStatusMessage(payload []byte) string {
 const logAccept = "text/plain, */*"
 
 // Stream opens a streaming response from the cluster API (instance log follow). The caller must
-// close the returned body. It shares credentials and TLS config with Do but uses a streaming
-// client without a whole-request Timeout: follow duration is decided by the container and must
-// not be cut short by the 5s timeout used for verification probes.
+// close the returned body. Non-2xx responses return a nil body and the upstream HTTP status.
 func (c *ClusterClient) Stream(ctx context.Context, path string) (io.ReadCloser, int, error) {
+	body, status, _, err := c.StreamWithErrorBody(ctx, path)
+	return body, status, err
+}
+
+// StreamWithErrorBody opens a streaming response like Stream and also returns a bounded error body on non-2xx responses
+// so callers can surface upstream Kubernetes Status diagnostics.
+func (c *ClusterClient) StreamWithErrorBody(ctx context.Context, path string) (io.ReadCloser, int, []byte, error) {
 	if c == nil {
-		return nil, 0, errUnavailable("cluster_client_missing")
+		return nil, 0, nil, errUnavailable("cluster_client_missing")
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint.base+path, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	request.Header.Set("Accept", logAccept)
 	if token := strings.TrimSpace(c.endpoint.token); token != "" {
@@ -139,13 +144,14 @@ func (c *ClusterClient) Stream(ctx context.Context, path string) (io.ReadCloser,
 	}
 	response, err := doer.Do(request)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 		_ = response.Body.Close()
-		return nil, response.StatusCode, nil
+		return nil, response.StatusCode, errBody, nil
 	}
-	return response.Body, response.StatusCode, nil
+	return response.Body, response.StatusCode, nil, nil
 }
 
 // EnsureNamespace ensures the platform-named namespace exists; existing user labels are untouched.

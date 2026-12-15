@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang/snappy"
@@ -129,7 +130,9 @@ type controlPlaneWriter struct {
 	endpoint  string
 	token     string
 	machineID string
+	transport *http.Transport
 	client    *http.Client
+	gzipPool  sync.Pool
 }
 
 func newControlPlaneWriter(baseURL, machineToken, machineID string) *controlPlaneWriter {
@@ -144,7 +147,17 @@ func newControlPlaneWriter(baseURL, machineToken, machineID string) *controlPlan
 		endpoint:  endpoint,
 		token:     strings.TrimSpace(machineToken),
 		machineID: strings.TrimSpace(machineID),
+		transport: transport,
 		client:    client,
+		gzipPool: sync.Pool{
+			New: func() any { return gzip.NewWriter(io.Discard) },
+		},
+	}
+}
+
+func (w *controlPlaneWriter) close() {
+	if w != nil && w.transport != nil {
+		w.transport.CloseIdleConnections()
 	}
 }
 
@@ -183,6 +196,10 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeri
 		if plugin == "" {
 			plugin = strings.TrimPrefix(labels["podgents_collector"], "categraf.")
 		}
+		if targetKind != "machine" && !isHostInputPlugin(plugin) {
+			delete(labels, "podgents_host_id")
+			delete(labels, "agent_hostname")
+		}
 		for _, pt := range ts.Samples {
 			sampleTS := now
 			if pt.Timestamp > 0 {
@@ -204,13 +221,21 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeri
 	}
 
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	if err := json.NewEncoder(gz).Encode(map[string]any{"samples": samples}); err != nil {
-		_ = gz.Close()
-		return err
+	gz, _ := w.gzipPool.Get().(*gzip.Writer)
+	if gz == nil {
+		gz = gzip.NewWriter(&buf)
+	} else {
+		gz.Reset(&buf)
 	}
-	if err := gz.Close(); err != nil {
-		return err
+	encErr := json.NewEncoder(gz).Encode(map[string]any{"samples": samples})
+	closeErr := gz.Close()
+	gz.Reset(io.Discard)
+	w.gzipPool.Put(gz)
+	if encErr != nil {
+		return encErr
+	}
+	if closeErr != nil {
+		return closeErr
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.endpoint, &buf)

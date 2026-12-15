@@ -63,6 +63,32 @@
         "min_kubernetes_version"
       ],
       "type": "object"
+    },
+    "MetaVirtualDesktop": {
+      "additionalProperties": false,
+      "properties": {
+        "available_tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "recommended_image": {
+          "type": "string"
+        },
+        "recommended_tag": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "recommended_tag",
+        "recommended_image"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://podgents.dev/contracts/schema/v1/meta",
@@ -138,6 +164,9 @@
     },
     "version": {
       "type": "string"
+    },
+    "virtual_desktop": {
+      "$ref": "#/$defs/MetaVirtualDesktop"
     }
   },
   "required": [

@@ -6,13 +6,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -32,7 +36,10 @@ type DockerBackend struct {
 	ReadyTimeout  time.Duration
 	SwitchTimeout time.Duration
 	PollInterval  time.Duration
+	Logger        *slog.Logger
 	hostImpl      dockerHost
+	waitHealthFn  func(ctx context.Context, port int, timeout time.Duration) error
+	numCPUFn      func() int
 }
 
 func (b *DockerBackend) Name() string { return v1.VirtualDesktopBackendDocker }
@@ -56,6 +63,36 @@ func (b *DockerBackend) host() dockerHost {
 		return b.hostImpl
 	}
 	return &osDockerHost{lookPathFn: b.LookPath}
+}
+
+func (b *DockerBackend) logger() *slog.Logger {
+	if b.Logger != nil {
+		return b.Logger
+	}
+	return slog.Default()
+}
+
+func (b *DockerBackend) numCPU() int {
+	if b.numCPUFn != nil {
+		return b.numCPUFn()
+	}
+	return runtime.NumCPU()
+}
+
+func (b *DockerBackend) waitHealth(ctx context.Context, port int, timeout time.Duration) error {
+	if b.waitHealthFn != nil {
+		return b.waitHealthFn(ctx, port, timeout)
+	}
+	return waitForStreamHealth(ctx, port, timeout)
+}
+
+func (b *DockerBackend) runDockerSplit(ctx context.Context, bin string, args ...string) ([]byte, []byte, int, error) {
+	h := b.host()
+	if sr, ok := h.(dockerSplitRunner); ok {
+		return sr.RunSplit(ctx, bin, args...)
+	}
+	out, code, err := h.Run(ctx, bin, args...)
+	return out, nil, code, err
 }
 
 func (b *DockerBackend) readyTimeout() time.Duration {
@@ -196,7 +233,7 @@ func (b *DockerBackend) findWorkingDockerContext(ctx context.Context, bin string
 func (b *DockerBackend) lookPathDocker() (string, error) {
 	var info windowsHostInfo
 	if b.goos() == "windows" {
-		info = b.host().InspectWindows(context.Background())
+		info.DockerAppPath = b.host().DockerAppPath()
 	}
 	if bin, ok := b.resolveDockerBinary(info); ok {
 		return bin, nil
@@ -226,15 +263,45 @@ func (b *DockerBackend) volumeName() string {
 	return "podgents-vdesktop-data-" + b.slug()
 }
 
+// windowsInventory is shared only by heartbeats serialized by the pool's probe gate.
+// Cache PowerShell/CIM diagnostics, not Docker's installation path or engine state.
+type windowsInventory struct {
+	info    windowsHostInfo
+	expires time.Time
+}
+
 func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
+	return b.probe(ctx, nil)
+}
+
+func (b *DockerBackend) probe(ctx context.Context, inventory *windowsInventory) ProbeResult {
 	h := b.host()
 	isWin := b.goos() == "windows"
-	var info windowsHostInfo
-	if isWin {
-		info = h.InspectWindows(ctx)
-	}
-
 	marker, hasMarker := readPendingDockerSetup(b.DataDir)
+	var info windowsHostInfo
+	// Full host diagnostics launch PowerShell and several CIM queries. Only a pending
+	// setup or failed discovery needs them, not a healthy engine or a path lookup.
+	inspect := sync.OnceValue(func() windowsHostInfo {
+		if inventory == nil || hasMarker {
+			return h.InspectWindows(ctx)
+		}
+		if h.Now().Before(inventory.expires) {
+			return inventory.info
+		}
+		fresh := h.InspectWindows(ctx)
+		if ctx.Err() == nil {
+			inventory.info = fresh
+			inventory.expires = h.Now().Add(2 * time.Minute)
+		}
+		return fresh
+	})
+	if isWin {
+		if hasMarker {
+			info = inspect()
+		} else {
+			info.DockerAppPath = h.DockerAppPath()
+		}
+	}
 	if hasMarker && !markerStillActive(marker, info) {
 		clearPendingDockerSetup(b.DataDir)
 		hasMarker = false
@@ -331,7 +398,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "WSL 2 requires installation or kernel update",
 			}
 		}
-		if isWin && info.virtualizationDisabled() {
+		if isWin && inspect().virtualizationDisabled() {
 			return ProbeResult{
 				Backend:       b.Name(),
 				Supported:     true,
@@ -372,6 +439,7 @@ func (b *DockerBackend) Probe(ctx context.Context) ProbeResult {
 				Detail:        "Docker Desktop is installed but not running",
 			}
 		}
+		info = inspect()
 		if b.goarch() == "386" || (info.Probed && ((info.Build > 0 && info.Build < minWindowsBuildForDocker) || info.isServerEdition())) {
 			return ProbeResult{
 				Backend:       b.Name(),
@@ -438,13 +506,15 @@ func (b *DockerBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgres
 	if err != nil {
 		return fmt.Errorf("docker_required: %w", err)
 	}
-	inspectCmd := exec.CommandContext(ctx, bin, "image", "inspect", spec.Image)
-	configureHiddenWindow(inspectCmd)
-	if inspectCmd.Run() == nil {
-		if onProgress != nil {
-			onProgress(Progress{Phase: "ready", Percent: 100})
+	if !spec.ForcePull {
+		inspectCmd := exec.CommandContext(ctx, bin, "image", "inspect", spec.Image)
+		configureHiddenWindow(inspectCmd)
+		if inspectCmd.Run() == nil {
+			if onProgress != nil {
+				onProgress(Progress{Phase: "ready", Percent: 100})
+			}
+			return nil
 		}
-		return nil
 	}
 	if onProgress != nil {
 		onProgress(Progress{Phase: "image", Percent: 10, Detail: spec.Image})
@@ -496,6 +566,182 @@ func (b *DockerBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgres
 	return nil
 }
 
+type dockerHostLimits struct {
+	HostCPUs      int
+	SwapLimit     *bool
+	CgroupVersion string
+}
+
+// disableSwap reports whether container swap should be explicitly disabled via --memory-swap.
+// It returns true unless the Docker engine explicitly reports that swap limit accounting is unavailable.
+func (l dockerHostLimits) disableSwap() bool {
+	return l.SwapLimit == nil || *l.SwapLimit
+}
+
+func (b *DockerBackend) inspectDockerHostLimits(ctx context.Context, bin string) dockerHostLimits {
+	var limits dockerHostLimits
+	if raw, code, err := b.runDockerInfo(ctx, bin, ""); err == nil && code == 0 {
+		if snap, ok := parseDockerInfoJSON(raw); ok {
+			limits.HostCPUs = snap.NCPU
+			limits.SwapLimit = snap.SwapLimit
+			limits.CgroupVersion = snap.CgroupVersion
+		}
+	}
+	if limits.HostCPUs <= 0 && b.goos() == "linux" {
+		limits.HostCPUs = b.numCPU()
+	}
+	return limits
+}
+
+// maxDockerContainerCPUs reserves host CPU headroom (25% of host cores, up to 1 full core)
+// so a single container cannot saturate all host CPUs.
+func maxDockerContainerCPUs(hostCPUs int) float64 {
+	if hostCPUs <= 0 {
+		return 0
+	}
+	reserve := float64(hostCPUs) * 0.25
+	if reserve > 1.0 {
+		reserve = 1.0
+	}
+	capCPUs := float64(hostCPUs) - reserve
+	if capCPUs < 0.25 {
+		capCPUs = 0.25
+	}
+	return capCPUs
+}
+
+// effectiveDockerCPUs resolves the container CPU quota clamped to host headroom when known.
+func effectiveDockerCPUs(requestedCPUs int, hostCPUs int) float64 {
+	if requestedCPUs <= 0 {
+		requestedCPUs = v1.DefaultVirtualDesktopCPUs
+	}
+	req := float64(requestedCPUs)
+	if capCPUs := maxDockerContainerCPUs(hostCPUs); capCPUs > 0 && req > capCPUs {
+		return capCPUs
+	}
+	return req
+}
+
+// formatDockerCPUs formats a fractional or whole CPU limit for Docker's --cpus flag.
+func formatDockerCPUs(cpus float64) string {
+	rounded := math.Round(cpus*100) / 100
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+type dockerRunParams struct {
+	Name           string
+	Volume         string
+	EnvFile        string
+	Port           int
+	Spec           Spec
+	Labels         map[string]string
+	WorkspaceMount string
+	EffectiveCPUs  float64
+	DisableSwap    bool
+}
+
+// buildDockerRunArgs constructs the `docker run` argument list for a virtual desktop container.
+func buildDockerRunArgs(p dockerRunParams) []string {
+	shmMiB := p.Spec.ShmSizeMiB
+	if shmMiB <= 0 {
+		shmMiB = v1.DefaultVirtualDesktopShmSizeMiB
+	}
+	memMiB := p.Spec.MemoryMiB
+	if memMiB <= 0 {
+		memMiB = v1.DefaultVirtualDesktopMemoryMiB
+	}
+	cpus := p.EffectiveCPUs
+	if cpus <= 0 {
+		cpus = effectiveDockerCPUs(p.Spec.CPUs, 0)
+	}
+	memLimit := fmt.Sprintf("%dm", memMiB)
+
+	args := []string{
+		"run", "-d",
+		"--name", p.Name,
+		"--init",
+		"--shm-size", fmt.Sprintf("%dm", shmMiB),
+		"--cpus", formatDockerCPUs(cpus),
+		"--memory", memLimit,
+	}
+	if p.DisableSwap {
+		// Setting --memory-swap equal to --memory sets the container swap ceiling to zero.
+		args = append(args, "--memory-swap", memLimit)
+	}
+	args = append(args,
+		"--security-opt", "no-new-privileges:true",
+		"--env-file", p.EnvFile,
+		"-p", fmt.Sprintf("127.0.0.1:%d:%d", p.Port, DefaultGuestStreamPort),
+		"-v", p.Volume+":/home/podgents",
+	)
+	if p.Spec.PidsLimit > 0 {
+		args = append(args, "--pids-limit", fmt.Sprintf("%d", p.Spec.PidsLimit))
+	}
+	if len(p.Labels) > 0 {
+		keys := make([]string, 0, len(p.Labels))
+		for k := range p.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			args = append(args, "--label", k+"="+p.Labels[k])
+		}
+	}
+	if p.Spec.MountWorkspace && strings.TrimSpace(p.WorkspaceMount) != "" {
+		args = append(args, "-v", filepath.Clean(p.WorkspaceMount)+":/workspace")
+	}
+	args = append(args, p.Spec.Image)
+	return args
+}
+
+// isDockerSwapLimitUnsupportedError reports whether a `docker run` failure indicates
+// the host kernel or cgroup runtime does not support setting --memory-swap.
+func isDockerSwapLimitUnsupportedError(text string) bool {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "does not support swap limit") ||
+		strings.Contains(lower, "no swap limit support") ||
+		strings.Contains(lower, "memory.swap.max") ||
+		strings.Contains(lower, "memory.memsw") {
+		return true
+	}
+	if strings.Contains(lower, "memory-swap") || strings.Contains(lower, "swap limit") {
+		return strings.Contains(lower, "not support") ||
+			strings.Contains(lower, "unsupported") ||
+			strings.Contains(lower, "no such file") ||
+			strings.Contains(lower, "permission denied") ||
+			strings.Contains(lower, "operation not permitted") ||
+			strings.Contains(lower, "cannot set")
+	}
+	return false
+}
+
+// extractDockerContainerID returns the container ID printed by `docker run -d`,
+// skipping warning lines if stdout and stderr were merged.
+func extractDockerContainerID(raw []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(strings.ToUpper(line), "WARNING:") {
+			continue
+		}
+		return line
+	}
+	return ""
+}
+
+func formatDockerError(stdout, stderr []byte, err error) string {
+	if s := strings.TrimSpace(string(stderr)); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(string(stdout)); s != "" {
+		return s
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "unknown error"
+}
+
 func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount string) (Instance, error) {
 	bin, err := b.lookPathDocker()
 	if err != nil {
@@ -506,9 +752,7 @@ func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount str
 
 	// Recreate container wrapper on start so resolution, CPU/memory, port, token, and workspace mount
 	// always reflect the latest settings while preserving the persistent user home volume.
-	rmCmd := exec.CommandContext(ctx, bin, "rm", "-f", name)
-	configureHiddenWindow(rmCmd)
-	_ = rmCmd.Run()
+	_, _, _ = b.host().Run(ctx, bin, "rm", "-f", name)
 
 	port, err := allocateLoopbackPort()
 	if err != nil {
@@ -530,62 +774,91 @@ func (b *DockerBackend) Start(ctx context.Context, spec Spec, workspaceMount str
 	}
 	defer os.Remove(envFile)
 
-	shmMiB := spec.ShmSizeMiB
-	if shmMiB <= 0 {
-		shmMiB = v1.DefaultVirtualDesktopShmSizeMiB
+	limits := b.inspectDockerHostLimits(ctx, bin)
+	requestedCPUs := spec.CPUs
+	if requestedCPUs <= 0 {
+		requestedCPUs = v1.DefaultVirtualDesktopCPUs
 	}
-	args := []string{
-		"run", "-d",
-		"--name", name,
-		"--init",
-		"--shm-size", fmt.Sprintf("%dm", shmMiB),
-		"--cpus", fmt.Sprintf("%d", spec.CPUs),
-		"--memory", fmt.Sprintf("%dm", spec.MemoryMiB),
-		"--security-opt", "no-new-privileges:true",
-		"--env-file", envFile,
-		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, DefaultGuestStreamPort),
-		"-v", vol + ":/home/podgents",
+	effectiveCPUs := effectiveDockerCPUs(requestedCPUs, limits.HostCPUs)
+	if effectiveCPUs < float64(requestedCPUs) {
+		b.logger().Info("vdesktop_docker_cpus_clamped",
+			"container", name,
+			"requested_cpus", requestedCPUs,
+			"effective_cpus", formatDockerCPUs(effectiveCPUs),
+			"host_cpus", limits.HostCPUs,
+		)
 	}
-	if spec.PidsLimit > 0 {
-		args = append(args, "--pids-limit", fmt.Sprintf("%d", spec.PidsLimit))
+	disableSwap := limits.disableSwap()
+	if !disableSwap {
+		b.logger().Warn("vdesktop_docker_swap_limit_unavailable",
+			"container", name,
+			"cgroup_version", limits.CgroupVersion,
+		)
 	}
-	if len(b.Labels) > 0 {
-		keys := make([]string, 0, len(b.Labels))
-		for k := range b.Labels {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			args = append(args, "--label", k+"="+b.Labels[k])
-		}
-	}
-	if spec.MountWorkspace && strings.TrimSpace(workspaceMount) != "" {
-		args = append(args, "-v", filepath.Clean(workspaceMount)+":/workspace")
-	}
-	args = append(args, spec.Image)
 
-	runCmd := exec.CommandContext(ctx, bin, args...)
-	configureHiddenWindow(runCmd)
-	out, err := runCmd.CombinedOutput()
-	if err != nil {
-		return Instance{}, fmt.Errorf("docker run failed: %s", strings.TrimSpace(string(out)))
+	params := dockerRunParams{
+		Name:           name,
+		Volume:         vol,
+		EnvFile:        envFile,
+		Port:           port,
+		Spec:           spec,
+		Labels:         b.Labels,
+		WorkspaceMount: workspaceMount,
+		EffectiveCPUs:  effectiveCPUs,
+		DisableSwap:    disableSwap,
 	}
-	containerID := strings.TrimSpace(string(out))
+	args := buildDockerRunArgs(params)
 
-	if err := waitForStreamHealth(ctx, port, 25*time.Second); err != nil {
-		cleanupCmd := exec.CommandContext(context.Background(), bin, "rm", "-f", name)
-		configureHiddenWindow(cleanupCmd)
-		_ = cleanupCmd.Run()
+	stdout, stderr, runCode, runErr := b.runDockerSplit(ctx, bin, args...)
+	if (runErr != nil || runCode != 0) && disableSwap && ctx.Err() == nil {
+		errDetail := formatDockerError(stdout, stderr, runErr)
+		if isDockerSwapLimitUnsupportedError(errDetail) {
+			b.logger().Warn("vdesktop_docker_swap_limit_fallback",
+				"container", name,
+				"error", errDetail,
+			)
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_, _, _ = b.host().Run(cleanupCtx, bin, "rm", "-f", name)
+			cleanupCancel()
+
+			params.DisableSwap = false
+			stdout, stderr, runCode, runErr = b.runDockerSplit(ctx, bin, buildDockerRunArgs(params)...)
+		}
+	}
+	if runErr != nil || runCode != 0 {
+		return Instance{}, fmt.Errorf("docker run failed: %s", formatDockerError(stdout, stderr, runErr))
+	}
+	containerID := extractDockerContainerID(stdout)
+
+	if err := b.waitHealth(ctx, port, 25*time.Second); err != nil {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _, _ = b.host().Run(cleanupCtx, bin, "rm", "-f", name)
+		cleanupCancel()
 		return Instance{}, err
 	}
+	imageDigest := b.inspectImageDigest(ctx, bin, spec.Image)
 	return Instance{
 		Backend:        b.Name(),
 		StreamPort:     port,
 		StreamToken:    token,
 		Display:        DefaultGuestDisplay,
 		InstanceID:     containerID,
+		ImageDigest:    imageDigest,
 		WorkspaceMount: workspaceMount,
 	}, nil
+}
+
+// inspectImageDigest reads the resolved local image ID for diagnostics and change tracking.
+func (b *DockerBackend) inspectImageDigest(ctx context.Context, bin, image string) string {
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, bin, "image", "inspect", "--format", "{{.Id}}", image)
+	configureHiddenWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func (b *DockerBackend) Stop(ctx context.Context, _ State) error {

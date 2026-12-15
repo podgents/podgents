@@ -35,6 +35,11 @@ const DURATION_PRESETS = [
   { value: "10080", key: "alerting.silence.dur.7d" },
 ] as const;
 
+function toLocalDateTimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export function AlertSilenceDialog({
   open,
   event,
@@ -56,7 +61,10 @@ export function AlertSilenceDialog({
   const [name, setName] = useState("");
   const [scopeKind, setScopeKind] = useState<string>("all");
   const [severity, setSeverity] = useState<string>("all");
+  const [scheduleMode, setScheduleMode] = useState<"duration" | "window">("duration");
   const [duration, setDuration] = useState("60");
+  const [startsAt, setStartsAt] = useState("");
+  const [endsAt, setEndsAt] = useState("");
   const [comment, setComment] = useState("");
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
@@ -65,7 +73,11 @@ export function AlertSilenceDialog({
     if (!open) return;
     setFailure(null);
     setComment("");
+    setScheduleMode("duration");
     setDuration("60");
+    const now = new Date();
+    setStartsAt(toLocalDateTimeInput(now));
+    setEndsAt(toLocalDateTimeInput(new Date(now.getTime() + 60 * 60 * 1000)));
     if (event) {
       setName(event.target_name ? `${event.rule_name} · ${event.target_name}` : event.rule_name);
       setScopeKind(event.scope_kind);
@@ -81,12 +93,29 @@ export function AlertSilenceDialog({
     }
   }, [open, event, lockedScope]);
 
+  const parsedStart = startsAt ? new Date(startsAt) : null;
+  const parsedEnd = endsAt ? new Date(endsAt) : null;
+  const windowValid =
+    scheduleMode !== "window" ||
+    Boolean(
+      parsedStart &&
+        parsedEnd &&
+        Number.isFinite(parsedStart.getTime()) &&
+        Number.isFinite(parsedEnd.getTime()) &&
+        parsedEnd.getTime() > parsedStart.getTime() &&
+        parsedEnd.getTime() > Date.now(),
+    );
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || !ws) return;
+    if (saving || !ws || !windowValid) return;
     setSaving(true);
     setFailure(null);
     try {
+      const timing =
+        scheduleMode === "window" && parsedStart && parsedEnd
+          ? { starts_at: parsedStart.toISOString(), ends_at: parsedEnd.toISOString() }
+          : { duration_minutes: Number(duration) || 60 };
       const created = await createAlertSilence(config, ws, {
         name: name.trim() || undefined,
         comment: comment.trim(),
@@ -101,7 +130,7 @@ export function AlertSilenceDialog({
               : (scopeKind as AlertScopeKind),
         scope_id: event?.scope_id ?? lockedScope?.id,
         severity: event ? event.severity : severity === "all" ? "" : (severity as AlertSeverity),
-        duration_minutes: Number(duration) || 60,
+        ...timing,
       });
       toast({ message: t("alerting.silences.created") });
       onSaved(created);
@@ -126,7 +155,7 @@ export function AlertSilenceDialog({
           <Button type="button" disabled={saving} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button type="submit" form="alert-silence-form" variant="primary" disabled={saving}>
+          <Button type="submit" form="alert-silence-form" variant="primary" disabled={saving || !windowValid}>
             {saving ? t("common.saving") : t("alerting.silences.confirm")}
           </Button>
         </>
@@ -147,14 +176,53 @@ export function AlertSilenceDialog({
           </Field>
 
           <Field>
-            <FieldLabel>{t("alerting.silences.duration")}</FieldLabel>
-            <Segmented
-              size="sm"
-              value={duration}
-              label={t("alerting.silences.duration")}
-              options={DURATION_PRESETS.map((p) => ({ value: p.value, label: t(p.key) }))}
-              onValueChange={setDuration}
-            />
+            <div className="flex items-center justify-between gap-2">
+              <FieldLabel>
+                {t(scheduleMode === "window" ? "alerting.silences.mode.window" : "alerting.silences.duration")}
+              </FieldLabel>
+              <Segmented
+                size="sm"
+                value={scheduleMode}
+                label={t("alerting.silences.duration")}
+                options={[
+                  { value: "duration", label: t("alerting.silences.mode.duration") },
+                  { value: "window", label: t("alerting.silences.mode.window") },
+                ]}
+                onValueChange={(v) => setScheduleMode(v as "duration" | "window")}
+              />
+            </div>
+            {scheduleMode === "duration" ? (
+              <Segmented
+                size="sm"
+                value={duration}
+                label={t("alerting.silences.duration")}
+                options={DURATION_PRESETS.map((p) => ({ value: p.value, label: t(p.key) }))}
+                onValueChange={setDuration}
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="silence-starts-at">{t("alerting.silences.startsAt")}</FieldLabel>
+                  <Input
+                    id="silence-starts-at"
+                    type="datetime-local"
+                    value={startsAt}
+                    disabled={saving}
+                    onChange={(e) => setStartsAt(e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="silence-ends-at">{t("alerting.silences.endsAt")}</FieldLabel>
+                  <Input
+                    id="silence-ends-at"
+                    type="datetime-local"
+                    value={endsAt}
+                    disabled={saving}
+                    onChange={(e) => setEndsAt(e.target.value)}
+                  />
+                </Field>
+              </div>
+            )}
           </Field>
 
           {!event ? (

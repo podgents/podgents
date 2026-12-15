@@ -115,13 +115,14 @@ type RuleInput struct {
 
 // RuleFilter filters listed alert rules.
 type RuleFilter struct {
-	ScopeKind string
-	ScopeID   string
-	Builtin   string // "", "builtin", "custom"
-	Severity  string
-	Enabled   string // "", "true", "false"
-	Query     string
-	UserID    string
+	ScopeKind     string
+	ScopeID       string
+	Builtin       string // "", "builtin", "custom"
+	Severity      string
+	Enabled       string // "", "true", "false"
+	Query         string
+	UserID        string
+	AllowedAppIDs []string
 }
 
 // PreviewSeries represents one evaluated series returned by live rule preview.
@@ -206,13 +207,15 @@ type EventDetail struct {
 
 // EventFilter filters alert events.
 type EventFilter struct {
-	Status    string // active, history, all, firing, acknowledged, resolved, closed
-	Severity  string
-	ScopeKind string
-	ScopeID   string
-	RuleID    string
-	Query     string
-	Limit     int
+	Status          string // active, history, all, firing, acknowledged, resolved, closed
+	Severity        string
+	ScopeKind       string
+	ScopeID         string
+	RuleID          string
+	Query           string
+	Limit           int
+	AllowedAppIDs   []string
+	ExcludeSilenced bool
 }
 
 // Summary provides live KPI counts for the monitoring overview and alerts workbench.
@@ -304,25 +307,30 @@ type BatchSubscriptionInput struct {
 
 // Channel represents a configured alert notification channel in a workspace.
 type Channel struct {
-	ID          string         `json:"id"`
-	WorkspaceID string         `json:"workspace_id"`
-	Name        string         `json:"name"`
-	ChannelType string         `json:"channel_type"`
-	Enabled     bool           `json:"enabled"`
-	IsDefault   bool           `json:"is_default"`
-	Config      map[string]any `json:"config"`
-	HasSecrets  bool           `json:"has_secrets"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
+	ID              string            `json:"id"`
+	WorkspaceID     string            `json:"workspace_id"`
+	Name            string            `json:"name"`
+	ChannelType     string            `json:"channel_type"`
+	Enabled         bool              `json:"enabled"`
+	IsDefault       bool              `json:"is_default"`
+	Config          map[string]any    `json:"config"`
+	HasSecrets      bool              `json:"has_secrets"`
+	SecretFields    []string          `json:"secret_fields,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	secretPlaintext map[string]string `json:"-"`
 }
 
 // ChannelInput creates or updates an alert notification channel.
 type ChannelInput struct {
-	Name        string         `json:"name"`
-	ChannelType string         `json:"channel_type"`
-	Enabled     *bool          `json:"enabled,omitempty"`
-	IsDefault   bool           `json:"is_default,omitempty"`
-	Config      map[string]any `json:"config,omitempty"`
+	Name            string            `json:"name"`
+	ChannelType     string            `json:"channel_type"`
+	Enabled         *bool             `json:"enabled,omitempty"`
+	IsDefault       bool              `json:"is_default,omitempty"`
+	Config          map[string]any    `json:"config,omitempty"`
+	Secrets         map[string]string `json:"secrets,omitempty"`
+	ClearSecrets    []string          `json:"clear_secrets,omitempty"`
+	SecretOperation string            `json:"secret_operation,omitempty"` // keep, set, clear
 }
 
 // Delivery records one notification dispatch attempt for an alert event.

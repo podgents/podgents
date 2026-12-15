@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -434,48 +435,7 @@ func (s *Service) EffectiveMachineCollector(ctx context.Context, workspaceID, ma
 		}
 	}
 
-	// Build sorted set of online workspace machines for deterministic single-executor assignment.
-	onlineSet := map[string]bool{machineID: true}
-	if mRows, mErr := s.pool.Query(ctx, `
-		SELECT id::text
-		FROM machines
-		WHERE workspace_id = $1 AND kind IN ('user', 'desktop') AND daemon_state = 'online' AND revoked_at IS NULL`, workspaceID); mErr == nil {
-		defer mRows.Close()
-		for mRows.Next() {
-			var mid string
-			if mRows.Scan(&mid) == nil && mid != "" {
-				onlineSet[mid] = true
-			}
-		}
-	}
-	onlineMachines := sortedKeys(onlineSet)
-
-	// Build cluster membership maps for this machine and for all active cluster nodes in the workspace.
-	machineClusters := map[string]bool{}
-	clusterHasRegisteredNodes := map[string]bool{}
-	clusterOnlineMachines := map[string]map[string]bool{}
-	if cRows, cErr := s.pool.Query(ctx, `
-		SELECT cluster_id::text, machine_id::text
-		FROM cluster_nodes
-		WHERE workspace_id = $1 AND machine_id IS NOT NULL AND state <> 'removed'`, workspaceID); cErr == nil {
-		defer cRows.Close()
-		for cRows.Next() {
-			var cid, mid string
-			if cRows.Scan(&cid, &mid) != nil || cid == "" || mid == "" {
-				continue
-			}
-			clusterHasRegisteredNodes[cid] = true
-			if mid == machineID {
-				machineClusters[cid] = true
-			}
-			if onlineSet[mid] {
-				if clusterOnlineMachines[cid] == nil {
-					clusterOnlineMachines[cid] = map[string]bool{}
-				}
-				clusterOnlineMachines[cid][mid] = true
-			}
-		}
-	}
+	onlineMachines, machineClusters, clusterHasRegisteredNodes, clusterOnlineMachines := s.loadDispatchTopology(ctx, workspaceID, machineID)
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, name, scope_kind, coalesce(scope_id::text, ''), plugin, interval_seconds,
@@ -568,14 +528,260 @@ func shouldDispatchToMachine(
 	}
 }
 
+// loadDispatchTopology loads online machines and active cluster node memberships for executor assignment.
+func (s *Service) loadDispatchTopology(ctx context.Context, workspaceID, machineID string) (
+	onlineMachines []string,
+	machineClusters map[string]bool,
+	clusterHasRegisteredNodes map[string]bool,
+	clusterOnlineMachines map[string]map[string]bool,
+) {
+	onlineSet := map[string]bool{machineID: true}
+	if mRows, mErr := s.pool.Query(ctx, `
+		SELECT id::text
+		FROM machines
+		WHERE workspace_id = $1 AND kind IN ('user', 'desktop') AND daemon_state = 'online' AND revoked_at IS NULL`, workspaceID); mErr == nil {
+		defer mRows.Close()
+		for mRows.Next() {
+			var mid string
+			if mRows.Scan(&mid) == nil && mid != "" {
+				onlineSet[mid] = true
+			}
+		}
+	}
+	onlineMachines = sortedKeys(onlineSet)
+
+	machineClusters = map[string]bool{}
+	clusterHasRegisteredNodes = map[string]bool{}
+	clusterOnlineMachines = map[string]map[string]bool{}
+	if cRows, cErr := s.pool.Query(ctx, `
+		SELECT cluster_id::text, machine_id::text
+		FROM cluster_nodes
+		WHERE workspace_id = $1 AND machine_id IS NOT NULL AND state <> 'removed'`, workspaceID); cErr == nil {
+		defer cRows.Close()
+		for cRows.Next() {
+			var cid, mid string
+			if cRows.Scan(&cid, &mid) != nil || cid == "" || mid == "" {
+				continue
+			}
+			clusterHasRegisteredNodes[cid] = true
+			if mid == machineID {
+				machineClusters[cid] = true
+			}
+			if onlineSet[mid] {
+				if clusterOnlineMachines[cid] == nil {
+					clusterOnlineMachines[cid] = map[string]bool{}
+				}
+				clusterOnlineMachines[cid][mid] = true
+			}
+		}
+	}
+	return onlineMachines, machineClusters, clusterHasRegisteredNodes, clusterOnlineMachines
+}
+
+// AuthorizeMachineSamples verifies every pushed metric sample belongs to the authenticated machine
+// or an enabled monitoring config dispatched to it, and rewrites target/executor labels authoritatively.
+func (s *Service) AuthorizeMachineSamples(ctx context.Context, workspaceID, machineID string, samples []IngestSample) ([]IngestSample, error) {
+	if len(samples) == 0 {
+		return nil, nil
+	}
+	var machineHostID string
+	_ = s.pool.QueryRow(ctx, `SELECT coalesce(host_id, '') FROM machines WHERE workspace_id = $1 AND id = $2`, workspaceID, machineID).Scan(&machineHostID)
+
+	var (
+		configsLoaded             bool
+		configsByID               map[string]v1.CollectorPluginConfig
+		onlineMachines            []string
+		machineClusters           map[string]bool
+		clusterHasRegisteredNodes map[string]bool
+		clusterOnlineMachines     map[string]map[string]bool
+	)
+	loadConfigs := func() error {
+		if configsLoaded {
+			return nil
+		}
+		onlineMachines, machineClusters, clusterHasRegisteredNodes, clusterOnlineMachines = s.loadDispatchTopology(ctx, workspaceID, machineID)
+		configsByID = make(map[string]v1.CollectorPluginConfig)
+		rows, err := s.pool.Query(ctx, `
+			SELECT id::text, scope_kind, coalesce(scope_id::text, ''), plugin
+			FROM monitoring_configs
+			WHERE workspace_id = $1 AND enabled = true`, workspaceID)
+		if err != nil {
+			return v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cfg v1.CollectorPluginConfig
+			if err := rows.Scan(&cfg.ID, &cfg.ScopeKind, &cfg.ScopeID, &cfg.Plugin); err != nil {
+				return v1.NewAPIError(v1.ErrInternal, nil)
+			}
+			configsByID[cfg.ID] = cfg
+		}
+		if err := rows.Err(); err != nil {
+			return v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		configsLoaded = true
+		return nil
+	}
+
+	isOwnMachineID := func(id string) bool {
+		if id == "" || id == machineID {
+			return true
+		}
+		return machineHostID != "" && id == machineHostID
+	}
+
+	out := make([]IngestSample, len(samples))
+	for i, sample := range samples {
+		labels := make(map[string]string, len(sample.Labels)+1)
+		for k, v := range sample.Labels {
+			labels[k] = v
+		}
+		sample.Labels = labels
+
+		configID := strings.TrimSpace(labels["podgents_config_id"])
+		claimedKind := strings.ToLower(strings.TrimSpace(sample.TargetKind))
+		labelTargetKind := strings.ToLower(strings.TrimSpace(labels["podgents_target_kind"]))
+		labelScopeKind := strings.ToLower(strings.TrimSpace(labels["podgents_scope_kind"]))
+		claimedID := strings.TrimSpace(sample.TargetID)
+		labelTargetID := strings.TrimSpace(labels["podgents_target_id"])
+		labelScopeID := strings.TrimSpace(labels["podgents_scope_id"])
+
+		// Control-plane-only target kinds can never be pushed by machine daemons.
+		for _, k := range []string{claimedKind, labelTargetKind, labelScopeKind} {
+			if k == "environment" || k == "system" {
+				return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+			}
+		}
+
+		if configID == "" {
+			for _, k := range []string{claimedKind, labelTargetKind, labelScopeKind} {
+				if k != "" && k != "machine" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+			}
+			for _, id := range []string{claimedID, labelTargetID, labelScopeID} {
+				if !isOwnMachineID(id) {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+			}
+			if mid := strings.TrimSpace(labels["machine_id"]); mid != "" && mid != machineID {
+				return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+			}
+			sample.TargetKind = "machine"
+			sample.TargetID = machineID
+			labels["machine_id"] = machineID
+			delete(labels, "podgents_target_kind")
+			delete(labels, "podgents_target_id")
+			delete(labels, "podgents_scope_kind")
+			delete(labels, "podgents_scope_id")
+			out[i] = sample
+			continue
+		}
+
+		if err := loadConfigs(); err != nil {
+			return nil, err
+		}
+		cfg, exists := configsByID[configID]
+		if !exists || !shouldDispatchToMachine(cfg, machineID, onlineMachines, machineClusters, clusterHasRegisteredNodes, clusterOnlineMachines) {
+			return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "monitoring_config_not_assigned"})
+		}
+
+		sample.Plugin = cfg.Plugin
+		delete(labels, "podgents_target_kind")
+		delete(labels, "podgents_target_id")
+		delete(labels, "podgents_scope_kind")
+		delete(labels, "podgents_scope_id")
+		labels["podgents_config_id"] = cfg.ID
+
+		if IsHostPlugin(cfg.Plugin) {
+			switch cfg.ScopeKind {
+			case "machine", "workspace":
+				if claimedKind != "" && claimedKind != "machine" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				if !isOwnMachineID(claimedID) {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				sample.TargetKind = "machine"
+				sample.TargetID = machineID
+				labels["machine_id"] = machineID
+			case "cluster":
+				if claimedKind != "" && claimedKind != "cluster" && claimedKind != "machine" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				if claimedID != "" && claimedID != cfg.ScopeID && !isOwnMachineID(claimedID) {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				sample.TargetKind = "machine"
+				sample.TargetID = machineID
+				labels["machine_id"] = machineID
+				labels["cluster_id"] = cfg.ScopeID
+			default:
+				return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+			}
+		} else {
+			// Strip executor-specific labels on remote probes so executor failovers keep series continuous.
+			delete(labels, "machine_id")
+			delete(labels, "podgents_host_id")
+			delete(labels, "agent_hostname")
+			switch cfg.ScopeKind {
+			case "workspace":
+				if claimedKind != "" && claimedKind != "custom" && claimedKind != "machine" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				if claimedID != "" && claimedID != cfg.ID && claimedID != workspaceID && !isOwnMachineID(claimedID) {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				sample.TargetKind = "custom"
+				sample.TargetID = cfg.ID
+			case "machine":
+				if claimedKind != "" && claimedKind != "machine" {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				if !isOwnMachineID(claimedID) {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				sample.TargetKind = "machine"
+				sample.TargetID = machineID
+				labels["machine_id"] = machineID
+			case "cluster", "app":
+				if claimedKind != "" && claimedKind != cfg.ScopeKind {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				if claimedID != "" && claimedID != cfg.ScopeID {
+					return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+				}
+				sample.TargetKind = cfg.ScopeKind
+				sample.TargetID = cfg.ScopeID
+			default:
+				return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "metrics_target_spoofing"})
+			}
+		}
+		out[i] = sample
+	}
+	return out, nil
+}
+
+// pickExecutor uses highest random weight (rendezvous) hashing so adding or removing
+// unrelated online machines minimizes executor churn across remote probe configs.
 func pickExecutor(configID string, sortedCandidates []string) string {
 	if len(sortedCandidates) == 0 {
 		return ""
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(configID))
-	idx := int(h.Sum64() % uint64(len(sortedCandidates)))
-	return sortedCandidates[idx]
+	best := sortedCandidates[0]
+	var bestScore uint64
+	for i, candidate := range sortedCandidates {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(configID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(candidate))
+		score := h.Sum64()
+		if i == 0 || score > bestScore {
+			bestScore = score
+			best = candidate
+		}
+	}
+	return best
 }
 
 func sortedKeys(set map[string]bool) []string {
@@ -636,41 +842,135 @@ func (s *Service) Overview(ctx context.Context, workspaceID string) (OverviewRes
 		memBytes      *float64
 	}
 	statsByTarget := map[string]*aggStats{}
+	ensureStats := func(key string) *aggStats {
+		st := statsByTarget[key]
+		if st == nil {
+			st = &aggStats{}
+			statsByTarget[key] = st
+		}
+		return st
+	}
+	// Coverage count and last seen timestamp span the workspace retention window.
 	if rows, err := s.pool.Query(ctx, `
-		SELECT target_kind, target_id, metric_name, count(*)::int, max(last_seen_at), avg(last_value)
+		SELECT target_kind, target_id, count(*)::int, max(last_seen_at)
 		FROM metric_series
 		WHERE workspace_id = $1 AND target_id <> '' AND last_seen_at >= $2
-		GROUP BY target_kind, target_id, metric_name`, workspaceID, retentionCutoff); err == nil {
+		GROUP BY target_kind, target_id`, workspaceID, retentionCutoff); err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var kind, id, mname string
+			var kind, id string
 			var cnt int
 			var seen time.Time
-			var avgVal float64
-			if rows.Scan(&kind, &id, &mname, &cnt, &seen, &avgVal) != nil {
+			if rows.Scan(&kind, &id, &cnt, &seen) != nil {
 				continue
 			}
-			key := kind + ":" + id
-			st := statsByTarget[key]
-			if st == nil {
-				st = &aggStats{}
-				statsByTarget[key] = st
-			}
-			st.seriesCount += cnt
+			st := ensureStats(kind + ":" + id)
+			st.seriesCount = cnt
 			utc := seen.UTC()
-			if st.lastSeen == nil || utc.After(*st.lastSeen) {
-				st.lastSeen = &utc
+			st.lastSeen = &utc
+		}
+	}
+
+	// Live machine CPU/memory snapshots only use active series within activeCutoff.
+	if rows, err := s.pool.Query(ctx, `
+		SELECT target_id,
+		       coalesce(
+		           avg(last_value) FILTER (WHERE metric_name = 'cpu_usage_active' AND labels->>'cpu' = 'cpu-total'),
+		           avg(last_value) FILTER (WHERE metric_name = 'cpu_usage_active')
+		       ),
+		       avg(last_value) FILTER (WHERE metric_name = 'mem_used_percent')
+		FROM metric_series
+		WHERE workspace_id = $1
+		  AND target_kind = 'machine'
+		  AND target_id <> ''
+		  AND last_seen_at >= $2
+		  AND metric_name IN ('cpu_usage_active', 'mem_used_percent')
+		GROUP BY target_id`, workspaceID, activeCutoff); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var cpuPct, memPct *float64
+			if rows.Scan(&id, &cpuPct, &memPct) != nil {
+				continue
 			}
-			val := avgVal
+			st := ensureStats("machine:" + id)
+			st.cpuPct = cpuPct
+			st.memPct = memPct
+		}
+	}
+
+	// Live cluster CPU/memory snapshots use only the latest active cluster totals.
+	if rows, err := s.pool.Query(ctx, `
+		SELECT target_id, metric_name, last_value
+		FROM (
+			SELECT DISTINCT ON (target_id, metric_name) target_id, metric_name, last_value
+			FROM metric_series
+			WHERE workspace_id = $1
+			  AND target_kind = 'cluster'
+			  AND target_id <> ''
+			  AND last_seen_at >= $2
+			  AND metric_name IN ('cluster_cpu_millicores', 'cluster_memory_bytes')
+			ORDER BY target_id, metric_name, last_seen_at DESC
+		) latest`, workspaceID, activeCutoff); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, mname string
+			var val float64
+			if rows.Scan(&id, &mname, &val) != nil {
+				continue
+			}
+			st := ensureStats("cluster:" + id)
+			v := val
 			switch mname {
-			case "cpu_usage_active":
-				st.cpuPct = &val
-			case "mem_used_percent":
-				st.memPct = &val
-			case "cluster_cpu_millicores", "app_cpu_millicores", "container_cpu_millicores":
-				st.cpuMillicores = &val
-			case "cluster_memory_bytes", "app_memory_bytes", "container_memory_bytes":
-				st.memBytes = &val
+			case "cluster_cpu_millicores":
+				st.cpuMillicores = &v
+			case "cluster_memory_bytes":
+				st.memBytes = &v
+			}
+		}
+	}
+
+	// Live app CPU/memory snapshots sum active app-level totals across deployment targets,
+	// excluding per-container series and stale pods outside activeCutoff.
+	if rows, err := s.pool.Query(ctx, `
+		SELECT target_id, metric_name, sum(last_value)
+		FROM (
+			SELECT DISTINCT ON (
+				target_id,
+				metric_name,
+				coalesce(labels->>'environment_id', ''),
+				coalesce(labels->>'cluster_id', ''),
+				coalesce(labels->>'namespace', '')
+			) target_id, metric_name, last_value
+			FROM metric_series
+			WHERE workspace_id = $1
+			  AND target_kind = 'app'
+			  AND target_id <> ''
+			  AND last_seen_at >= $2
+			  AND metric_name IN ('app_cpu_millicores', 'app_memory_bytes')
+			ORDER BY
+				target_id,
+				metric_name,
+				coalesce(labels->>'environment_id', ''),
+				coalesce(labels->>'cluster_id', ''),
+				coalesce(labels->>'namespace', ''),
+				last_seen_at DESC
+		) latest
+		GROUP BY target_id, metric_name`, workspaceID, activeCutoff); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, mname string
+			var val float64
+			if rows.Scan(&id, &mname, &val) != nil {
+				continue
+			}
+			st := ensureStats("app:" + id)
+			v := val
+			switch mname {
+			case "app_cpu_millicores":
+				st.cpuMillicores = &v
+			case "app_memory_bytes":
+				st.memBytes = &v
 			}
 		}
 	}
@@ -745,7 +1045,7 @@ func (s *Service) Overview(ctx context.Context, workspaceID string) (OverviewRes
 	if rows, err := s.pool.Query(ctx, `
 		SELECT id::text, name
 		FROM apps
-		WHERE workspace_id = $1
+		WHERE workspace_id = $1 AND deleted_at IS NULL
 		ORDER BY name ASC`, workspaceID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -847,7 +1147,7 @@ func (s *Service) normalizeConfigInput(in ConfigInput) (
 	interval int, labels map[string]string, formValues map[string]any, effectiveTOML string, err error,
 ) {
 	name = strings.TrimSpace(in.Name)
-	if name == "" || len(name) > 120 {
+	if name == "" || utf8.RuneCountInString(name) > 120 {
 		err = v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "name"})
 		return
 	}

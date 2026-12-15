@@ -143,12 +143,22 @@ func existingComponents(procRoot string) []string {
 	return found
 }
 
-// ipv4Addresses returns all non-loopback IPv4 addresses ordered by interface and address.
-//
-// It only reads local addresses and does not scan adjacent subnets: on multi-NIC machines (e.g. a cloud
-// NAT NIC plus a bridged NIC) the host alone cannot tell which NIC the controller can use, so install
-// writes all addresses into the certificate SAN and the controller later picks the reachable one after
-// authenticating connectivity from its own network position.
+// isVirtualNetworkInterface reports whether an interface belongs to a container, bridge, or overlay network
+// whose addresses are not reachable from external nodes or the control plane.
+func isVirtualNetworkInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, prefix := range []string{
+		"docker", "cni", "virbr", "br-", "flannel", "veth",
+		"cali", "tunl", "vxlan", "kube-ipvs", "cilium", "lxc", "podman",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ipv4Addresses returns all non-loopback IPv4 addresses on host interfaces ordered by interface and address.
 func ipv4Addresses() []string {
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -157,6 +167,9 @@ func ipv4Addresses() []string {
 	out := make([]string, 0, 4)
 	for _, item := range interfaces {
 		if item.Flags&net.FlagUp == 0 || item.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if isVirtualNetworkInterface(item.Name) {
 			continue
 		}
 		addresses, err := item.Addrs()
@@ -179,7 +192,16 @@ func ipv4Addresses() []string {
 }
 
 // portAvailable tries to bind the port to check whether it is in use.
+// Port 8472 is Flannel VXLAN and is verified over UDP; all other cluster ports use TCP.
 func portAvailable(port int) bool {
+	if port == 8472 {
+		conn, err := net.ListenPacket("udp", fmt.Sprintf("0.0.0.0:%d", port))
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}
 	listener, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
 	if err != nil {
 		return false

@@ -270,7 +270,26 @@ func (s *Server) handleRunToolRequest(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	result, err := s.Runs.AuthorizeTool(r.Context(), credential, pathParam(r, "run_id"), body,
+	runID := pathParam(r, "run_id")
+	if !isReadOnlyPermissionPoint(v1.PermissionPoint(body.PermissionPoint)) {
+		topicID := ""
+		if tid, ok, topicErr := s.Runs.TopicForRun(r.Context(), credential.WorkspaceID, runID); topicErr == nil && ok {
+			topicID = tid
+		}
+		observe, obsErr := s.isObserveModeRun(r.Context(), credential.WorkspaceID, runID, topicID)
+		if obsErr != nil {
+			s.failErr(w, r, obsErr)
+			return
+		}
+		if observe {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+				"reason":           "ops_observe_mode_read_only",
+				"permission_point": body.PermissionPoint,
+			}))
+			return
+		}
+	}
+	result, err := s.Runs.AuthorizeTool(r.Context(), credential, runID, body,
 		run.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())})
 	if err != nil {
 		s.failErr(w, r, err)

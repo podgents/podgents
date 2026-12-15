@@ -113,6 +113,7 @@ const (
 	PermAgentManageAny   PermissionPoint = "workspace.agent.manage_any"
 	PermSkillManage      PermissionPoint = "workspace.skill.manage"
 	PermFieldDefine      PermissionPoint = "workspace.field.define"
+	PermAuditRead        PermissionPoint = "workspace.audit.read"
 )
 
 // UserRole is a user's role within a workspace; it is not inherited across workspaces.
@@ -198,6 +199,7 @@ var permissionSpecs = []PermissionSpec{
 	{PermAgentManageAny, CategoryWorkspaceAdmin, "perm.workspace.agent_manage_any", false, RoleAdmin, true},
 	{PermSkillManage, CategoryWorkspaceAdmin, "perm.workspace.skill_manage", false, RoleAdmin, true},
 	{PermFieldDefine, CategoryWorkspaceAdmin, "perm.workspace.field_define", false, RoleAdmin, true},
+	{PermAuditRead, CategoryWorkspaceAdmin, "perm.workspace.audit_read", false, RoleAdmin, false},
 }
 
 // PermissionSpecs returns all permission point definitions in declaration order, grouped by category.

@@ -110,7 +110,7 @@ export function ApplyYamlModal({
   const { toast } = useToast();
   const [yaml, setYaml] = useState("");
   const [namespace, setNamespace] = useState(defaultNamespace === "_all" ? "default" : defaultNamespace || "default");
-  const [busy, setBusy] = useState(false);
+  const [busyMode, setBusyMode] = useState<"apply" | "dry_run" | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [results, setResults] = useState<KubeApplyItemResult[] | null>(null);
 
@@ -123,19 +123,26 @@ export function ApplyYamlModal({
 
   const nsOptions = namespaces.length > 0 ? namespaces : ["default"];
 
-  const submit = async () => {
-    if (busy || !yaml.trim()) return;
-    setBusy(true);
+  const submit = async (dryRun: boolean) => {
+    if (busyMode !== null || !yaml.trim()) return;
+    setBusyMode(dryRun ? "dry_run" : "apply");
     setFailure(null);
     setResults(null);
     try {
       const response = await applyKubeYAML(session.config, session.config.workspaceId ?? "", clusterId, {
         yaml,
         default_namespace: namespace,
+        dry_run: dryRun || undefined,
       });
       const list = response.results ?? [];
       setResults(list);
       const okCount = list.filter((item) => item.action !== "error").length;
+      if (dryRun) {
+        if (okCount > 0) {
+          toast({ message: t("infra.k8s.applyDryRunDone", { ok: okCount, total: list.length }) });
+        }
+        return;
+      }
       if (okCount > 0) {
         toast({ message: t("infra.k8s.applyDone", { ok: okCount, total: list.length }) });
         onApplied();
@@ -147,7 +154,7 @@ export function ApplyYamlModal({
     } catch (error) {
       setFailure(error instanceof ApiFailure ? error : null);
     } finally {
-      setBusy(false);
+      setBusyMode(null);
     }
   };
 
@@ -165,11 +172,15 @@ export function ApplyYamlModal({
       }
       footer={
         <>
-          <Button onClick={onClose} disabled={busy}>
+          <Button onClick={onClose} disabled={busyMode !== null}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={busy || !yaml.trim()}>
-            {busy ? <MosaicSpinner size={14} /> : null}
+          <Button variant="outline" onClick={() => void submit(true)} disabled={busyMode !== null || !yaml.trim()}>
+            {busyMode === "dry_run" ? <MosaicSpinner size={14} /> : null}
+            {t("infra.k8s.applyDryRun")}
+          </Button>
+          <Button variant="primary" onClick={() => void submit(false)} disabled={busyMode !== null || !yaml.trim()}>
+            {busyMode === "apply" ? <MosaicSpinner size={14} /> : null}
             {t("infra.k8s.applySubmit")}
           </Button>
         </>
@@ -238,9 +249,14 @@ export function ApplyYamlModal({
               <span className="truncate font-mono font-medium text-ink">
                 {item.namespace ? `${item.namespace}/${item.name}` : item.name || "—"}
               </span>
-              <Pill tone={item.action === "error" ? "err" : "ok"} size="sm" className="ml-auto">
-                {t(`infra.k8s.applyAction.${item.action}`)}
-              </Pill>
+              <div className="ml-auto flex items-center gap-1.5">
+                {item.dry_run ? (
+                  <Tag className="font-mono text-micro">{t("infra.k8s.applyDryRunTag")}</Tag>
+                ) : null}
+                <Pill tone={item.action === "error" ? "err" : "ok"} size="sm">
+                  {t(`infra.k8s.applyAction.${item.action}`)}
+                </Pill>
+              </div>
               {item.error ? <span className="max-w-[280px] truncate text-tiny text-err">{item.error}</span> : null}
             </div>
           ))}

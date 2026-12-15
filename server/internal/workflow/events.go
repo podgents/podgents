@@ -164,6 +164,9 @@ func (s *Service) startEventRun(ctx context.Context, workspaceID, workflowID, to
 	if _, err := tx.Exec(ctx, `UPDATE workflow_event_fires SET run_id = $2 WHERE id = $1`, fireID, runID); err != nil {
 		return unavailable()
 	}
+	if _, err := tx.Exec(ctx, `UPDATE workflows SET last_run_at = now() WHERE workspace_id = $1 AND id = $2`, workspaceID, workflowID); err != nil {
+		return unavailable()
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return unavailable()
 	}
@@ -248,6 +251,9 @@ func (s *Service) StartAutomation(ctx context.Context, workspaceID, topicID, wor
 	}
 	if _, err := tx.Exec(ctx, `UPDATE topic_routing_decisions SET workflow_run_id = $2 WHERE id = $1`,
 		decisionID, runID); err != nil {
+		return "", unavailable()
+	}
+	if _, err := tx.Exec(ctx, `UPDATE workflows SET last_run_at = now() WHERE workspace_id = $1 AND id = $2`, workspaceID, workflowID); err != nil {
 		return "", unavailable()
 	}
 	if err := tx.Commit(ctx); err != nil {

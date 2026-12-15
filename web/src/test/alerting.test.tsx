@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AlertChannelDialog } from "@/components/alerting/AlertChannelDialog";
 import { AlertsView } from "@/components/alerting/AlertsView";
 import { AlertRuleSheet } from "@/components/alerting/AlertRuleSheet";
+import { AlertSilenceDialog } from "@/components/alerting/AlertSilenceDialog";
 import { EmbeddedAlertingSection } from "@/components/alerting/EmbeddedAlertingSection";
 import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
@@ -553,5 +555,99 @@ describe("AlertsView", () => {
 
     const promqlBox = (await screen.findByLabelText("PromQL")) as HTMLTextAreaElement;
     expect(promqlBox.value).toBe('rate(net_bytes_recv{interface!~"lo|docker.*"}[5m]) >= 104857600');
+  });
+
+  it("supports custom time window in AlertSilenceDialog and dynamic fields in AlertChannelDialog", async () => {
+    const posted: { url: string; body: Record<string, unknown> }[] = [];
+    let sessionFetched = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/v1/auth/session")) {
+        sessionFetched = true;
+        return jsonResponse({
+          user: { id: "u-1", email: "ops@example.test", display_name: "Ops Admin", locale: "zh-CN", timezone: "UTC" },
+          workspaces: [{ id: WORKSPACE_ID, name: "Prod Space", role: "superadmin", permissions: ["infra.alert.manage"] }],
+        });
+      }
+      if ((init?.method ?? "GET").toUpperCase() === "POST") {
+        posted.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+        return jsonResponse({ id: "created-1", name: "x" }, 201);
+      }
+      return jsonResponse({});
+    });
+
+    window.localStorage.setItem("podgents.sessionToken", "tok-test");
+    window.localStorage.setItem("podgents.workspaceId", WORKSPACE_ID);
+
+    const { unmount } = render(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <SessionProvider baseUrl="http://localhost">
+              <AlertSilenceDialog open onClose={() => {}} onSaved={() => {}} />
+            </SessionProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    await waitFor(() => expect(sessionFetched).toBe(true));
+    fireEvent.click(screen.getByRole("radio", { name: "时间窗口" }));
+    expect(screen.getByLabelText("开始时间")).toBeInTheDocument();
+    expect(screen.getByLabelText("结束时间")).toBeInTheDocument();
+    const confirmBtn = screen.getByRole("button", { name: "确认屏蔽" });
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.submit(document.getElementById("alert-silence-form")!);
+
+    await waitFor(() => {
+      expect(posted.some((p) => p.url.endsWith("/alerting/silences"))).toBe(true);
+    });
+    const silencePayload = posted.find((p) => p.url.endsWith("/alerting/silences"))!.body;
+    expect(typeof silencePayload.starts_at).toBe("string");
+    expect(typeof silencePayload.ends_at).toBe("string");
+    expect(silencePayload.duration_minutes).toBeUndefined();
+
+    unmount();
+
+    sessionFetched = false;
+    render(
+      <PreferencesProvider>
+        <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+          <ToastProvider>
+            <SessionProvider baseUrl="http://localhost">
+              <AlertChannelDialog
+                open
+                editing={null}
+                channelDescriptor={{
+                  type: "webhook",
+                  name: { "zh-CN": "Webhook", en: "Webhook" },
+                  available: true,
+                  built_in: false,
+                  fields: [
+                    { key: "url", type: "string", required: true, placeholder: "https://hooks.example.com/alerts", label: { "zh-CN": "回调地址", en: "Endpoint URL" } },
+                    { key: "secret", type: "secret", label: { "zh-CN": "签名密钥", en: "Signing Secret" } },
+                  ],
+                }}
+                onClose={() => {}}
+                onSaved={() => {}}
+              />
+            </SessionProvider>
+          </ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>,
+    );
+
+    await waitFor(() => expect(sessionFetched).toBe(true));
+
+    fireEvent.change(screen.getByPlaceholderText("例如：线上告警通知群"), { target: { value: "Pager Hook" } });
+    fireEvent.change(screen.getByPlaceholderText("https://hooks.example.com/alerts"), { target: { value: "https://hooks.example.com/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(posted.some((p) => p.url.endsWith("/alerting/channels"))).toBe(true);
+    });
+    const chPayload = posted.find((p) => p.url.endsWith("/alerting/channels"))!.body;
+    expect(chPayload.channel_type).toBe("webhook");
+    expect(chPayload.config).toEqual({ url: "https://hooks.example.com/v1" });
   });
 });

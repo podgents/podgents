@@ -132,7 +132,10 @@ type Options struct {
 	Targets []string
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string
-	// CacheDir is the local cache directory for artifacts downloaded from GitHub releases.
+	// BaseURL is an optional static HTTP(S) mirror URL hosting release artifacts
+	// ({base_url}/v{version}/manifest.json or {base_url}/manifest.json alongside tarballs).
+	BaseURL string
+	// CacheDir is the local cache directory for artifacts downloaded from remote sources.
 	CacheDir string
 	// GitHubRepo is the repository holding releases (owner/name).
 	GitHubRepo string
@@ -215,6 +218,26 @@ func newSource(opts Options) (artifactSource, []string) {
 	var warnings []string
 	if dir := strings.TrimSpace(opts.LocalDir); dir != "" {
 		return &dirSource{dir: dir, version: version}, warnings
+	}
+	if rawBaseURL := strings.TrimSpace(opts.BaseURL); rawBaseURL != "" {
+		parsed, err := url.Parse(rawBaseURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return nil, []string{"artifacts.base_url_invalid"}
+		}
+		cacheDir := strings.TrimSpace(opts.CacheDir)
+		if cacheDir == "" {
+			cacheDir = filepath.Join(os.TempDir(), "podgents-artifacts-cache")
+		}
+		return &httpMirrorSource{
+			baseURL:        strings.TrimRight(rawBaseURL, "/"),
+			version:        version,
+			client:         opts.HTTPClient,
+			downloadClient: opts.DownloadClient,
+			ttl:            60 * time.Second,
+			cacheDir:       cacheDir,
+			logger:         opts.Logger,
+			now:            opts.Now,
+		}, warnings
 	}
 	if repo := strings.TrimSpace(opts.GitHubRepo); repo != "" {
 		token := ""

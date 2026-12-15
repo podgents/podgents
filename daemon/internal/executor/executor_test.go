@@ -767,6 +767,11 @@ func TestClassifyToolFailure(t *testing.T) {
 		{"overflow", errors.New("exit status 1"), "prompt is too long: 215432 tokens > 200000 maximum", true, ReasonContextOverflow, "context", true},
 		{"stale_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", true, ReasonStaleSession, "context", true},
 		{"stale_not_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", false, ReasonToolExited, "tool", true},
+		{"acp_model_catalog_unavailable", errors.New("acp model catalog unavailable: antigravity session returned no available models"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_no_model_banner", errors.New("acp model unavailable: failed to construct executor: plan model not specified; you must specify a valid model"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_model_selection_transient", errors.New("acp model selection failed for \"gemini-4-neon-high\" (session/set_model): internal error"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_tls_handshake_timeout", errors.New("Post https://daily-cloudcode-pa.googleapis.com: net/http: TLS handshake timeout"), "", false, ReasonToolStartFailed, "spawn", true},
+		{"acp_invalid_model", errors.New(`acp invalid model "typo-model" (session/set_config_option): Unknown model ID: typo-model`), "", false, ReasonToolStartFailed, "spawn", false},
 		{"plain", errors.New("exit status 2"), "boom", false, ReasonToolExited, "tool", true},
 	}
 	for _, tc := range cases {
@@ -1675,5 +1680,41 @@ func TestBundledBinaryOnlyForLocalRuntime(t *testing.T) {
 	lease.Execution.ModelService = &v1.RunModelService{}
 	if got := executor.bundledBinary(lease); got != bundled {
 		t.Fatalf("local runtime binary = %q, want %q", got, bundled)
+	}
+}
+
+func TestStoreMarkSubmittedClearsResultAndPrunesOldAttempts(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := maxRetainedSubmittedAttempts + 15
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("att-%03d", i)
+		if err := store.SaveAttempt(AttemptRecord{AttemptID: id, RunID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.FinishAttempt(id, v1.RunResultRequest{
+			AttemptID: id,
+			State:     v1.AttemptResultSucceeded,
+			Reply:     &v1.RunReply{BodyFormat: "markdown", Body: strings.Repeat("x", 4096)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.MarkSubmitted(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store.mu.Lock()
+	remaining := len(store.data.Attempts)
+	latest := store.data.Attempts[fmt.Sprintf("att-%03d", total-1)]
+	store.mu.Unlock()
+
+	if remaining != maxRetainedSubmittedAttempts {
+		t.Fatalf("retained submitted attempts = %d, want %d", remaining, maxRetainedSubmittedAttempts)
+	}
+	if !latest.Submitted || latest.Result != nil {
+		t.Fatalf("latest submitted attempt must clear Result payload: %+v", latest)
 	}
 }

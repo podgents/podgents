@@ -91,10 +91,10 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	if err := process.Start(); err != nil {
 		return CommandResult{}, err
 	}
-	var collected bytes.Buffer
+	var stdoutBuf, stderrBuf bytes.Buffer
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	consume := func(reader io.Reader) {
+	consume := func(reader io.Reader, target *bytes.Buffer) {
 		defer wg.Done()
 		buffer := make([]byte, 0, 4096)
 		chunk := make([]byte, 1024)
@@ -110,9 +110,9 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 					line := strings.TrimRight(string(buffer[:index]), "\r")
 					buffer = buffer[index+1:]
 					mu.Lock()
-					if collected.Len() < 1<<20 {
-						collected.WriteString(line)
-						collected.WriteByte('\n')
+					if target.Len() < 1<<20 {
+						target.WriteString(line)
+						target.WriteByte('\n')
 					}
 					mu.Unlock()
 					if onLine != nil {
@@ -124,9 +124,9 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 				if len(buffer) > 0 {
 					line := strings.TrimRight(string(buffer), "\r")
 					mu.Lock()
-					if collected.Len() < 1<<20 {
-						collected.WriteString(line)
-						collected.WriteByte('\n')
+					if target.Len() < 1<<20 {
+						target.WriteString(line)
+						target.WriteByte('\n')
 					}
 					mu.Unlock()
 					if onLine != nil {
@@ -138,11 +138,16 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 		}
 	}
 	wg.Add(2)
-	go consume(stdout)
-	go consume(stderr)
-	waitErr := process.Wait()
+	go consume(stdout, &stdoutBuf)
+	go consume(stderr, &stderrBuf)
+	// Drain stdout and stderr pipes completely before Wait closes them.
 	wg.Wait()
-	result := CommandResult{Stdout: collected.String(), ExitCode: process.ProcessState.ExitCode()}
+	waitErr := process.Wait()
+	result := CommandResult{
+		Stdout:   stdoutBuf.String(),
+		Stderr:   stderrBuf.String(),
+		ExitCode: process.ProcessState.ExitCode(),
+	}
 	if waitErr != nil {
 		if result.ExitCode == 0 {
 			result.ExitCode = -1

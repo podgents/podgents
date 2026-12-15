@@ -122,7 +122,7 @@ export function NodeTable({
   };
 
   const drainable = (node: ClusterNode) => node.state !== "removed" && node.state !== "draining" && node.state !== "drained";
-  const removable = (node: ClusterNode) => node.state === "drained";
+  const removable = (node: ClusterNode) => node.state === "drained" || node.state === "drain_failed";
 
   if (nodes.length === 0) {
     return (
@@ -331,7 +331,10 @@ export function NodeTable({
             <Input id="drain-timeout" type="number" min={1} max={300} value={timeout} onChange={(event) => setTimeoutValue(event.target.value)} />
           </FormField>
         </div>
-        <Checkbox checked={ack} onCheckedChange={(next) => setAck(next === true)} aria-label={t("infra.node.drainAck")} />
+        <label htmlFor="drain-ack" className="flex cursor-pointer items-center gap-2 text-mini text-ink-2">
+          <Checkbox id="drain-ack" checked={ack} onCheckedChange={(next) => setAck(next === true)} />
+          <span>{t("infra.node.drainAck")}</span>
+        </label>
         {failure ? <InfraError failure={failure} /> : null}
       </Modal>
 
@@ -355,7 +358,7 @@ export function NodeTable({
         {removeFailure ? <InfraError failure={removeFailure} /> : null}
         <div className={cn("flex items-center gap-2 text-tiny", removing?.state === "drained" ? "text-ok" : "text-warn")}>
           <Pill tone={removing?.state === "drained" ? "ok" : "warn"} size="sm">
-            {removing?.state === "drained" ? t("infra.node.state.drained") : t("infra.reason.node_not_drained")}
+            {removing ? t(`infra.node.state.${removing.state}`) : t("infra.reason.node_not_drained")}
           </Pill>
         </div>
       </Modal>

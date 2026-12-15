@@ -147,13 +147,20 @@ export function useAppBuildsPaged(config: ClientConfig, appId: string, originRun
   );
 }
 
-/** Release history. */
-export function useReleasesPaged(config: ClientConfig, appId: string) {
+/** Release history, optionally scoped to one environment on the server. */
+export function useReleasesPaged(config: ClientConfig, appId: string, environmentId?: string | null) {
   const workspaceId = config.workspaceId ?? "";
   return usePagedList<ReleaseSummary>(
-    catalogKey(config, `app:${appId}:releases:paged`),
-    (window, signal) => listReleasesPage(config, workspaceId, appId, window, signal),
-    isCatalogReady(config) && Boolean(appId),
+    catalogKey(config, `app:${appId}:releases:${environmentId ?? "all"}:paged`),
+    (window, signal) =>
+      listReleasesPage(
+        config,
+        workspaceId,
+        appId,
+        environmentId ? { ...window, environment_id: environmentId } : window,
+        signal,
+      ),
+    isCatalogReady(config) && Boolean(appId) && (environmentId === undefined || Boolean(environmentId)),
   );
 }
 
@@ -354,7 +361,7 @@ export function useRelease(config: ClientConfig, appId: string, releaseId: strin
     ),
     isCatalogReady(config) && Boolean(releaseId),
     2000,
-    (data) => Boolean(data && (data.state === "created" || data.state === "deploying")),
+    (data) => Boolean(data && (data.state === "created" || data.state === "deploying" || data.health_receipt?.status === "observing")),
   );
 }
 

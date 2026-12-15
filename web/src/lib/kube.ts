@@ -130,6 +130,7 @@ export interface KubePodItem {
   owner_kind?: string;
   owner_name?: string;
   containers: KubePodContainer[];
+  init_containers?: KubePodContainer[];
   cpu_millicores?: number;
   memory_bytes?: number;
   created_at?: string;
@@ -296,6 +297,7 @@ export interface KubeApplyItemResult {
   namespace?: string;
   name: string;
   action: "created" | "updated" | "error";
+  dry_run?: boolean;
   error?: string;
 }
 
@@ -374,7 +376,7 @@ export function applyKubeYAML(
   config: ClientConfig,
   workspaceId: string,
   clusterId: string,
-  body: { yaml: string; default_namespace?: string },
+  body: { yaml: string; default_namespace?: string; dry_run?: boolean },
 ) {
   return request<{ results: KubeApplyItemResult[] }>(config, k8sPath(workspaceId, clusterId, "/apply"), {
     method: "POST",

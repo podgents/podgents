@@ -210,6 +210,39 @@ func TestParticipantRosterNamesEveryone(t *testing.T) {
 	}
 }
 
+func TestBotIdentityInPrefixAndRoster(t *testing.T) {
+	prefix := buildPrefixFor(&agent.Execution{Name: "OpsBot", RolePrompt: "Watch prod"}, 8000, true)
+	for _, want := range []string{
+		"你是 PodGents 空间内的 Bot「OpsBot」",
+		"Bot 配置「我的授权」",
+		"## 长期记忆",
+		"失忆测试",
+		"MEMORY.md",
+		"--supersedes",
+	} {
+		if !strings.Contains(prefix, want) {
+			t.Fatalf("bot prefix missing %q:\n%s", want, prefix)
+		}
+	}
+	agentPrefix := buildPrefixFor(&agent.Execution{Name: "Worker", RolePrompt: "Code"}, 8000, false)
+	if strings.Contains(agentPrefix, "## 长期记忆") {
+		t.Fatalf("non-bot prefix should not include bot memory guidance:\n%s", agentPrefix)
+	}
+	roster := participantRoster([]promptParticipant{
+		{Kind: "user", ID: "user-1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "agent-1", Name: "OpsBot", Role: "member", IsBot: true, Description: "常驻运维"},
+		{Kind: "agent", ID: "agent-2", Name: "Reviewer", Role: "member", IsBot: false},
+	}, "OpsBot", "agent-1")
+	for _, want := range []string{
+		"- OpsBot（Bot，你 · 职责：常驻运维）",
+		"- Reviewer（智能体）",
+	} {
+		if !strings.Contains(roster, want) {
+			t.Fatalf("bot roster missing %q:\n%s", want, roster)
+		}
+	}
+}
+
 // Role descriptions stay on one line to keep the roster readable.
 func TestParticipantRoleLineStaysOneLine(t *testing.T) {
 	participants := []promptParticipant{
@@ -238,7 +271,8 @@ func TestRespondingGuidelinesFollowTheMode(t *testing.T) {
 		"每回合只发一条消息",
 		"只输出 " + v1.NoReplyToken,
 		"@名字 就是请对方接着回应",
-		"不要发起结构化提问",
+		"不要调用运行器内置的本地阻塞提问工具",
+		"--form-file",
 		"使用话题正在使用的语言",
 	} {
 		if !strings.Contains(free, want) {
@@ -710,5 +744,60 @@ func TestBotPromptMemoryBudgetDisplay(t *testing.T) {
 	writeBotContextDelta(&delta, &agent.Execution{AgentID: "agent-1"}, &sessionPlan{PrevMemoryHash: "sha256:old"}, ctx)
 	if !strings.Contains(delta.String(), wantMeta) {
 		t.Fatalf("writeBotContextDelta missing %q:\n%s", wantMeta, delta.String())
+	}
+}
+
+// TestFormatPendingInputIncludesBlockSummary verifies pending input formatting preserves rich
+// block summaries even when the message body is empty.
+func TestFormatPendingInputIncludesBlockSummary(t *testing.T) {
+	blocksJSON := []byte(`[{"id":"b1","type":"form","title":"Deploy Config","fields":[{"name":"env","label":"Env","type":"text"}]}]`)
+
+	blocksOnly := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "", blocksJSON)
+	if !strings.Contains(blocksOnly, "Deploy Config") {
+		t.Fatalf("blocks-only pending input missing block summary: %s", blocksOnly)
+	}
+
+	withBody := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "Please configure:", blocksJSON)
+	if !strings.Contains(withBody, "Please configure:") || !strings.Contains(withBody, "Deploy Config") {
+		t.Fatalf("body+blocks pending input missing body or summary: %s", withBody)
+	}
+
+	plain := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "hello", nil)
+	if !strings.HasSuffix(plain, "\nhello") {
+		t.Fatalf("plain pending input unexpected format: %q", plain)
+	}
+}
+
+func TestBuildMemoryRecallCue(t *testing.T) {
+	// History is newest-first as returned by loadPromptMessages.
+	history := []promptSource{
+		{MessageID: "m4", Sequence: 4, AuthorKind: "user", Body: "按老规矩发一下"},
+		{MessageID: "m3", Sequence: 3, AuthorKind: "agent", Body: "好的，正在确认环境"},
+		{MessageID: "m2", Sequence: 2, AuthorKind: "user", Body: "生产发布窗口改到周四晚上，记得走灰度检查"},
+		{MessageID: "m1", Sequence: 1, AuthorKind: "user", Body: "还有 Redis 慢查询监控也看一下"},
+	}
+
+	// Short pending input in bot_home pulls recent user context and omits bot-name title.
+	cue := buildMemoryRecallCue("bot_home", "OpsBot", []string{"按老规矩发一下"}, history, map[string]bool{"m4": true})
+	for _, want := range []string{"按老规矩发一下", "生产发布窗口改到周四晚上", "Redis 慢查询监控"} {
+		if !strings.Contains(cue, want) {
+			t.Fatalf("short bot_home cue missing %q:\n%s", want, cue)
+		}
+	}
+	if strings.Contains(cue, "OpsBot") {
+		t.Fatalf("bot_home cue with message text should omit bot-name title:\n%s", cue)
+	}
+	if strings.Contains(cue, "正在确认环境") {
+		t.Fatalf("short cue history backfill should skip agent messages:\n%s", cue)
+	}
+
+	// Long input in a standard topic stays focused and includes the topic title.
+	longInput := strings.Repeat("需要排查订单服务数据库主从延迟导致的查询超时问题并核对慢查询索引", 3)
+	stdCue := buildMemoryRecallCue("standard", "订单慢查询排查", []string{longInput}, history, nil)
+	if !strings.Contains(stdCue, "订单慢查询排查") {
+		t.Fatalf("standard topic cue should include topic title:\n%s", stdCue)
+	}
+	if strings.Contains(stdCue, "生产发布窗口") {
+		t.Fatalf("long cue should not pull unrelated older user turns:\n%s", stdCue)
 	}
 }

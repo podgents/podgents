@@ -29,10 +29,10 @@ function makePlane(): Plane {
   };
 }
 
-function renderHome() {
+function renderHome(preferred: "zh-CN" | "en" = "zh-CN") {
   return render(
     <PreferencesProvider>
-      <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+      <I18nProvider available={["zh-CN", "en"]} preferred={preferred}>
         <ToastProvider>
           <SessionProvider baseUrl="">
             <HomePage plane={makePlane()} />
@@ -114,5 +114,18 @@ describe("Official website HomePage", () => {
     expect(partnershipRadio.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "申请商业授权" }));
     expect(commercialRadio.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("defaults desktop download instructions to dl.podgents.com/desktop when disconnected from control plane in zh-CN and en", () => {
+    const first = renderHome("zh-CN");
+    const zhSelfHost = document.getElementById("self-host")!;
+    fireEvent.click(within(zhSelfHost).getByRole("button", { name: "桌面端" }));
+    expect(within(zhSelfHost).getByText(/https:\/\/dl\.podgents\.com\/desktop/)).toBeTruthy();
+    first.unmount();
+
+    renderHome("en");
+    const enSelfHost = document.getElementById("self-host")!;
+    fireEvent.click(within(enSelfHost).getByRole("button", { name: "Desktop App" }));
+    expect(within(enSelfHost).getByText(/https:\/\/dl\.podgents\.com\/desktop/)).toBeTruthy();
   });
 });

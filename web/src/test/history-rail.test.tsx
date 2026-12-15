@@ -60,6 +60,7 @@ const messages = [
   message("m5", 5, "agent", "已经加上"),
 ];
 const stops = historyStops(messages);
+const stopIndexes = new Map(stops.map((stop, index) => [stop.id, index]));
 const marks = historyMarks(stops, 32);
 
 function rail(onJump = vi.fn()) {
@@ -99,13 +100,13 @@ describe("conversation history stops", () => {
   });
 
   it("finds the topmost stop on screen", () => {
-    expect(topVisibleStop(stops, ["m2", "m4"])).toBe(1);
-    expect(topVisibleStop(stops, ["m4"])).toBe(2);
-    expect(topVisibleStop(stops, [])).toBeNull();
+    expect(topVisibleStop(stopIndexes, ["m4", "m2"])).toBe(1);
+    expect(topVisibleStop(stopIndexes, ["m4"])).toBe(2);
+    expect(topVisibleStop(stopIndexes, [])).toBeNull();
   });
 
   it("does not count system notes as visible stops", () => {
-    expect(topVisibleStop(stops, ["m3"])).toBeNull();
+    expect(topVisibleStop(stopIndexes, ["m3"])).toBeNull();
   });
 });
 

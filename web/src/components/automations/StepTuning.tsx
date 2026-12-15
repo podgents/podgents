@@ -14,8 +14,10 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { GateEditor } from "./GateEditor";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { AddStepMenu, STEP_TONES, stepSummaryText } from "@/components/automations/StepFlow";
+import { TriggerEditorBody, triggerIcon } from "@/components/automations/TriggerPopover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -24,7 +26,91 @@ import { Textarea } from "@/components/ui/textarea";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { countSteps, type StepLocation, type WorkflowStep, type WorkflowStepKind } from "@/lib/workflows";
+import { useFormat } from "@/lib/useFormat";
+import {
+  countSteps,
+  type StepLocation,
+  type WorkflowColor,
+  type WorkflowStep,
+  type WorkflowStepKind,
+  type WorkflowTrigger,
+} from "@/lib/workflows";
+
+/**
+ * Inline trigger inspector rendered beside the flowchart when the trigger start node is selected.
+ */
+export function TriggerInspector({
+  trigger,
+  nextRunAt,
+  groupScoped,
+  errorKey,
+  disabled,
+  onChange,
+  onBack,
+}: {
+  trigger: WorkflowTrigger;
+  nextRunAt?: string;
+  workflowColor?: WorkflowColor;
+  groupScoped: boolean;
+  errorKey?: string;
+  disabled?: boolean;
+  onChange: (next: WorkflowTrigger) => void;
+  onBack?: () => void;
+}) {
+  const { t } = useI18n();
+  const format = useFormat();
+  const Icon = triggerIcon(trigger);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-surface">
+      <div className="flex h-11 flex-none items-center gap-2 border-b border-line-soft px-3.5 desk:px-5">
+        {onBack ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            onClick={onBack}
+            aria-label={t("automation.step.backToList")}
+            className="desk:hidden"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        ) : null}
+
+        <span
+          className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
+          aria-hidden="true"
+        >
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
+        </span>
+
+        <span className="min-w-0 flex-1 truncate text-small font-semibold text-ink">
+          {t("automation.trigger")}
+        </span>
+
+        {nextRunAt ? (
+          <span className="flex-none truncate font-mono text-micro text-ink-4">
+            {t("automation.trigger.next", { time: format.dateTime(nextRunAt) })}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 py-4 desk:px-5 desk:py-5">
+        {errorKey ? (
+          <p className="m-0 rounded-[9px] border border-err-line bg-err-bg px-3 py-2 text-small text-err">
+            {t(errorKey)}
+          </p>
+        ) : null}
+
+        <TriggerEditorBody
+          trigger={trigger}
+          onChange={onChange}
+          disabled={disabled}
+          groupScoped={groupScoped}
+        />
+      </div>
+    </div>
+  );
+}
 
 /**
  * Dedicated step inspector rendered beside the outline on desktop and full-width on narrow screens.
@@ -123,15 +209,10 @@ export function StepTuning({
         ) : null}
 
         <span
-          className="grid size-6 flex-none place-items-center rounded-[7px] border"
-          style={{
-            color: tone.color,
-            borderColor: `color-mix(in srgb, ${tone.color} 24%, var(--line))`,
-            background: `color-mix(in srgb, ${tone.color} 10%, var(--surface))`,
-          }}
+          className="grid size-6 flex-none place-items-center rounded-[6px] border border-line bg-surface-2 text-ink-2"
           aria-hidden="true"
         >
-          <Icon className="h-3 w-3" strokeWidth={1.9} />
+          <Icon className="h-3.5 w-3.5" strokeWidth={1.8} />
         </span>
 
         <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-small" aria-label={stepKindLabel}>
@@ -342,6 +423,10 @@ export function StepTuning({
           </>
         ) : null}
 
+        {step.kind === "human_gate" && step.gate ? (
+          <GateEditor gate={step.gate} disabled={disabled} onChange={(gate) => onChange({ gate })} />
+        ) : null}
+
         {step.kind === "handoff" ? (
           <>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -395,9 +480,15 @@ export function StepTuning({
         {step.kind === "condition" ? (
           <>
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={`step-condition-${step.id}`} className="text-tiny font-medium text-ink-3">
-                {t("automation.step.conditionLabel")}
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor={`step-condition-${step.id}`} className="text-tiny font-medium text-ink-3">
+                  {t("automation.step.conditionLabel")}
+                </label>
+                <button type="button" className="text-tiny text-brand-600 hover:underline" disabled={disabled}
+                  onClick={() => onChange({ condition: "gate.approved" })}>
+                  {t("automation.gate.approved")}
+                </button>
+              </div>
               <Textarea
                 ref={primaryFieldRef}
                 id={`step-condition-${step.id}`}
@@ -710,7 +801,7 @@ function BranchSummaryRow({
                 onClick={() => onSelectStep(child.id)}
                 className="inline-flex max-w-[240px] items-center gap-1.5 rounded-[8px] border border-line bg-surface-2 px-2.5 py-1 text-small text-ink-2 transition-colors hover:border-line-2 hover:bg-surface hover:text-ink"
               >
-                <ChildIcon className="h-3 w-3 flex-none" style={{ color: tone.color }} aria-hidden="true" />
+                <ChildIcon className="h-3 w-3 flex-none text-ink-3" aria-hidden="true" />
                 <span className="truncate">{text}</span>
               </button>
             );

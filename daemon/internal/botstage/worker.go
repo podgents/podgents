@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/sync/errgroup"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -47,11 +50,15 @@ type Options struct {
 	BrowserRunDirs []string
 	// AgentBrowserPath overrides agent-browser CLI discovery for screenshot/input fallback.
 	AgentBrowserPath string
+	// AgentDesktopPath overrides agent-desktop CLI discovery for host desktop relay.
+	AgentDesktopPath string
+	// DiscoverHostDesktop overrides host desktop discovery for deterministic tests.
+	DiscoverHostDesktop func() (DiscoveredSession, error)
 	// IsPIDAlive overrides OS PID checks for deterministic unit tests.
 	IsPIDAlive func(int) bool
-	// CaptureFallback overrides invoking agent-browser screenshot when no .stream port exists.
+	// CaptureFallback overrides invoking screenshot CLI commands when no .stream port exists.
 	CaptureFallback func(ctx context.Context, session DiscoveredSession) ([]byte, bool, error)
-	// InputFallback overrides invoking agent-browser input CLI commands when no .stream port exists.
+	// InputFallback overrides invoking input CLI commands when no .stream port exists.
 	InputFallback func(ctx context.Context, session DiscoveredSession, cmd controlplane.BotStageInput) error
 	// Now overrides the clock in tests.
 	Now func() time.Time
@@ -95,24 +102,20 @@ func New(client ControlPlane, opts Options) *Worker {
 	return &Worker{client: client, opts: opts}
 }
 
-// Run blocks until ctx is canceled, maintaining MaxSessions long-poll claim loops.
+// Run stops all claim loops on cancellation or a rejected machine credential.
 func (w *Worker) Run(ctx context.Context) error {
-	var wg sync.WaitGroup
-	for i := 0; i < w.opts.MaxSessions; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w.claimLoop(ctx)
-		}()
+	group, ctx := errgroup.WithContext(ctx)
+	for range w.opts.MaxSessions {
+		group.Go(func() error { return w.claimLoop(ctx) })
 	}
-	wg.Wait()
-	return nil
+	return group.Wait()
 }
 
-func (w *Worker) claimLoop(ctx context.Context) {
+func (w *Worker) claimLoop(ctx context.Context) error {
+	var lastErrLog time.Time
 	for {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if w.opts.Gate != nil && w.opts.Gate.Paused() {
 			w.sleep(ctx, 500*time.Millisecond)
@@ -121,19 +124,26 @@ func (w *Worker) claimLoop(ctx context.Context) {
 		claim, err := w.client.ClaimBotStage(ctx, w.opts.ClaimWait)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
-			if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-				return
+			if controlplane.IsUnauthorized(err) {
+				return err
 			}
-			w.opts.Logger.Debug("bot_stage_claim_failed", "error", err.Error())
+			now := w.opts.Now()
+			if lastErrLog.IsZero() || now.Sub(lastErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_claim_failed", "workspace_id", w.opts.WorkspaceID, "error", err.Error())
+				lastErrLog = now
+			}
 			w.sleep(ctx, 2*time.Second)
 			continue
 		}
+		lastErrLog = time.Time{}
 		if claim == nil || claim.ID == "" {
 			continue
 		}
-		w.serveSession(ctx, *claim)
+		if err := w.serveSession(ctx, *claim); err != nil {
+			return err
+		}
 	}
 }
 
@@ -146,12 +156,16 @@ type sessionRuntime struct {
 	lastSentShot  int64
 	lastDigest    [32]byte
 	hasDigest     bool
+	lastSentURL   string
 	lastSentAt    time.Time
+	lastErrorBeat time.Time
 	activeWS      *websocket.Conn
 	wsWriteMu     sync.Mutex
 	activeDisc    DiscoveredSession
 	hasDisc       bool
 	shotSignal    chan struct{}
+	originLoaded  bool
+	origin        displayOrigin
 }
 
 func newSessionRuntime(claim controlplane.BotStageSession) *sessionRuntime {
@@ -199,12 +213,12 @@ func (sr *sessionRuntime) params() (int, int, int, int64) {
 	return sr.maxFPS, sr.maxWidth, sr.quality, sr.screenshotSeq
 }
 
-func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (fpsChanged bool, newFPS int) {
+func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (paramsChanged bool, newFPS, newWidth, newQuality int) {
 	sr.mu.Lock()
 	defer sr.mu.Unlock()
 	nf, nw, nq := clampStreamParams(fps, width, quality)
-	if nf != sr.maxFPS {
-		fpsChanged = true
+	if nf != sr.maxFPS || nw != sr.maxWidth || nq != sr.quality {
+		paramsChanged = true
 	}
 	sr.maxFPS, sr.maxWidth, sr.quality = nf, nw, nq
 	if shotSeq > sr.screenshotSeq {
@@ -214,7 +228,7 @@ func (sr *sessionRuntime) applyParams(fps, width, quality int, shotSeq int64) (f
 		default:
 		}
 	}
-	return fpsChanged, nf
+	return paramsChanged, nf, nw, nq
 }
 
 func (sr *sessionRuntime) setWS(conn *websocket.Conn) {
@@ -253,13 +267,26 @@ func (sr *sessionRuntime) discovered() (DiscoveredSession, bool) {
 	return sr.activeDisc, sr.hasDisc
 }
 
-func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) {
+func (sr *sessionRuntime) requestFreshFrame() {
+	select {
+	case sr.shotSignal <- struct{}{}:
+	default:
+	}
+}
+
+func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStageSession) error {
 	if !IsValidSessionName(claim.SessionName) {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, "invalid_session_name", "invalid_session_name", "invalid browser session name")
 		cancel()
-		return
+		return nil
 	}
+
+	w.opts.Logger.Info("bot_stage_session_started",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+	)
 
 	sessionCtx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -284,6 +311,7 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	}
 
 	// Poll controller input commands, stream parameter updates, screenshot requests, and stop signals.
+	var commandErr error
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -296,7 +324,8 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				if sessionCtx.Err() != nil {
 					return
 				}
-				if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
+				if controlplane.IsUnauthorized(err) {
+					commandErr = err
 					markRemoteClosed("machine_revoked")
 					return
 				}
@@ -307,8 +336,13 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 				markRemoteClosed("remote_closed")
 				return
 			}
-			if changed, nextFPS := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(cmds.MaxFPS, cmds.MaxWidth, cmds.Quality, cmds.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 			for _, input := range cmds.Inputs {
 				if input.Seq > after {
@@ -321,13 +355,20 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 
 	lastWaitingBeat := time.Time{}
 	for sessionCtx.Err() == nil {
-		disc, found := w.discoverSession(claim.SessionName)
+		disc, found, discErr := w.discoverSession(claim.SessionName)
 		rt.setDiscovered(disc, found)
 		if !found {
 			if lastWaitingBeat.IsZero() || w.opts.Now().Sub(lastWaitingBeat) >= 3*time.Second {
-				ack, err := w.client.PostBotStageFrame(sessionCtx, claim.ID, controlplane.BotStageFrameUpload{
-					Status: "waiting_session",
-				})
+				upload := controlplane.BotStageFrameUpload{Status: "waiting_session"}
+				var relayErr *stageRelayError
+				if errors.As(discErr, &relayErr) {
+					upload = controlplane.BotStageFrameUpload{
+						Status:      "error",
+						ErrorCode:   relayErr.code,
+						ErrorDetail: relayErr.detail,
+					}
+				}
+				ack, err := w.client.PostBotStageFrame(sessionCtx, claim.ID, upload)
 				if err == nil {
 					lastWaitingBeat = w.opts.Now()
 					if ack.State == "closed" {
@@ -364,11 +405,18 @@ func (w *Worker) serveSession(parent context.Context, claim controlplane.BotStag
 	closeReasonMu.Lock()
 	reason := closeReason
 	closeReasonMu.Unlock()
+	w.opts.Logger.Info("bot_stage_session_ended",
+		"workspace_id", w.opts.WorkspaceID,
+		"session_id", claim.ID,
+		"session_name", claim.SessionName,
+		"reason", reason,
+	)
 	if reason != "remote_closed" {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = w.client.PostBotStageClose(closeCtx, claim.ID, reason, "", "")
 		closeCancel()
 	}
+	return commandErr
 }
 
 // relayStreamWS attaches to agent-browser's loopback .stream WebSocket, rate-limits and compresses
@@ -380,8 +428,8 @@ func (w *Worker) relayStreamWS(
 	rt *sessionRuntime,
 	markRemoteClosed func(string),
 ) bool {
-	fps, _, _, _ := rt.params()
-	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d", disc.StreamPort, fps)
+	fps, maxWidth, quality, _ := rt.params()
+	endpoint := fmt.Sprintf("ws://127.0.0.1:%d/?pacing=ack&maxFps=%d&maxWidth=%d&quality=%d", disc.StreamPort, fps, maxWidth, quality)
 	dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
 	var headers http.Header
 	if disc.StreamToken != "" {
@@ -389,6 +437,13 @@ func (w *Worker) relayStreamWS(
 	}
 	conn, _, err := dialer.DialContext(ctx, endpoint, headers)
 	if err != nil {
+		w.opts.Logger.Warn("bot_stage_stream_dial_failed",
+			"workspace_id", w.opts.WorkspaceID,
+			"session_id", claim.ID,
+			"session_name", disc.SessionName,
+			"port", disc.StreamPort,
+			"error", err.Error(),
+		)
 		// If the session refuses .stream connections, try a single screenshot fallback before retrying discovery.
 		if pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed); pushed && claim.ScreenshotOnly && viewerCount == 0 {
 			return true
@@ -414,6 +469,7 @@ func (w *Worker) relayStreamWS(
 	}()
 
 	liveURL := disc.URL
+	var lastDecodeErrLog time.Time
 	for ctx.Err() == nil {
 		msgType, data, err := conn.ReadMessage()
 		if err != nil {
@@ -423,22 +479,44 @@ func (w *Worker) relayStreamWS(
 			continue
 		}
 		var msg struct {
-			Type     string `json:"type"`
-			Seq      *int64 `json:"seq,omitempty"`
-			Data     string `json:"data,omitempty"`
-			URL      string `json:"url,omitempty"`
+			Type string `json:"type"`
+			Seq  *int64 `json:"seq,omitempty"`
+			Data string `json:"data,omitempty"`
+			URL  string `json:"url,omitempty"`
+			Tabs []struct {
+				Active bool   `json:"active"`
+				URL    string `json:"url,omitempty"`
+			} `json:"tabs,omitempty"`
 			Metadata *struct {
-				DeviceWidth  int `json:"deviceWidth"`
-				DeviceHeight int `json:"deviceHeight"`
+				// CDP screencast metadata serializes viewport dimensions as JSON floats (e.g. 1280.0).
+				DeviceWidth  float64 `json:"deviceWidth"`
+				DeviceHeight float64 `json:"deviceHeight"`
 			} `json:"metadata,omitempty"`
 		}
-		if json.Unmarshal(data, &msg) != nil {
+		if err := json.Unmarshal(data, &msg); err != nil {
+			now := w.opts.Now()
+			if lastDecodeErrLog.IsZero() || now.Sub(lastDecodeErrLog) >= 30*time.Second {
+				w.opts.Logger.Warn("bot_stage_stream_decode_failed",
+					"workspace_id", w.opts.WorkspaceID,
+					"session_id", claim.ID,
+					"session_name", disc.SessionName,
+					"error", err.Error(),
+				)
+				lastDecodeErrLog = now
+			}
 			continue
 		}
 		switch msg.Type {
 		case "url":
 			if strings.TrimSpace(msg.URL) != "" {
 				liveURL = strings.TrimSpace(msg.URL)
+			}
+		case "tabs":
+			for _, tab := range msg.Tabs {
+				if tab.Active && strings.TrimSpace(tab.URL) != "" {
+					liveURL = strings.TrimSpace(tab.URL)
+					break
+				}
 			}
 		case "frame":
 			if msg.Data == "" {
@@ -477,14 +555,18 @@ func (w *Worker) relayStreamWS(
 				continue
 			}
 			frameW, frameH := encoded.Width, encoded.Height
-			if msg.Metadata != nil && msg.Metadata.DeviceWidth > 0 && msg.Metadata.DeviceHeight > 0 {
-				// Preserve logical device viewport coordinates for accurate mouse mapping.
-				frameW = msg.Metadata.DeviceWidth
-				frameH = msg.Metadata.DeviceHeight
+			if msg.Metadata != nil {
+				devW := roundedPositiveInt(msg.Metadata.DeviceWidth)
+				devH := roundedPositiveInt(msg.Metadata.DeviceHeight)
+				if devW > 0 && devH > 0 {
+					// Preserve logical device viewport coordinates for accurate mouse mapping.
+					frameW = devW
+					frameH = devH
+				}
 			}
 			digest := sha256.Sum256(encoded.Data)
 			rt.mu.Lock()
-			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+			unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == liveURL && now.Sub(rt.lastSentAt) < 10*time.Second
 			rt.mu.Unlock()
 			if unchanged {
 				if msg.Seq != nil {
@@ -494,8 +576,10 @@ func (w *Worker) relayStreamWS(
 			}
 
 			title := disc.Title
-			if title == "" {
+			if liveURL != "" {
 				title = FormatBrowserTitle(liveURL, disc.SessionName)
+			} else if title == "" {
+				title = disc.SessionName
 			}
 			ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
 				Status:      "live",
@@ -519,6 +603,7 @@ func (w *Worker) relayStreamWS(
 			rt.mu.Lock()
 			rt.lastDigest = digest
 			rt.hasDigest = true
+			rt.lastSentURL = liveURL
 			rt.lastSentAt = now
 			if shotSeq > rt.lastSentShot {
 				rt.lastSentShot = shotSeq
@@ -532,8 +617,13 @@ func (w *Worker) relayStreamWS(
 			if claim.ScreenshotOnly && ack.ViewerCount == 0 {
 				return true
 			}
-			if changed, nextFPS := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
-				_ = rt.sendWSJSON(map[string]any{"type": "config", "maxFps": nextFPS})
+			if changed, nextFPS, nextWidth, nextQuality := rt.applyParams(ack.MaxFPS, ack.MaxWidth, ack.Quality, ack.ScreenshotSeq); changed {
+				_ = rt.sendWSJSON(map[string]any{
+					"type":     "config",
+					"maxFps":   nextFPS,
+					"maxWidth": nextWidth,
+					"quality":  nextQuality,
+				})
 			}
 		}
 	}
@@ -547,21 +637,20 @@ func (w *Worker) relayScreenshotFallback(
 	rt *sessionRuntime,
 	markRemoteClosed func(string),
 ) bool {
-	ticker := time.NewTicker(w.opts.ScreenshotInterval)
-	defer ticker.Stop()
 	for {
 		if ctx.Err() != nil {
 			return true
 		}
-		// Upgrade automatically if a .stream file appears while polling screenshots.
-		if refreshed, ok := DiscoverSession(claim.SessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive); !ok {
+		// Re-discover on each cycle so sessions that gain a .stream port upgrade cleanly.
+		refreshed, ok, _ := w.discoverSession(claim.SessionName)
+		if !ok {
 			return false
-		} else if refreshed.StreamPort > 0 {
-			return false
-		} else {
-			disc = refreshed
-			rt.setDiscovered(disc, true)
 		}
+		if refreshed.StreamPort > 0 {
+			return false
+		}
+		disc = refreshed
+		rt.setDiscovered(disc, true)
 
 		pushed, viewerCount := w.pushSingleFallbackScreenshot(ctx, claim, disc, rt, markRemoteClosed)
 		if ctx.Err() != nil {
@@ -570,13 +659,33 @@ func (w *Worker) relayScreenshotFallback(
 		if pushed && claim.ScreenshotOnly && viewerCount == 0 {
 			return true
 		}
+		fps, _, _, _ := rt.params()
+		wait := w.fallbackPollInterval(claim.SessionName, fps)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return true
 		case <-rt.shotSignal:
-		case <-ticker.C:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
+}
+
+func (w *Worker) fallbackPollInterval(sessionName string, fps int) time.Duration {
+	base := w.opts.ScreenshotInterval
+	if !v1.IsHostDesktopStageSession(sessionName) || base < 1500*time.Millisecond {
+		return base
+	}
+	target := time.Second / time.Duration(max(1, fps))
+	if target < 350*time.Millisecond {
+		return 350 * time.Millisecond
+	}
+	if target > 1000*time.Millisecond {
+		return 1000 * time.Millisecond
+	}
+	return target
 }
 
 func (w *Worker) pushSingleFallbackScreenshot(
@@ -586,33 +695,78 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	rt *sessionRuntime,
 	markRemoteClosed func(string),
 ) (bool, int) {
-	raw, isJPEG, err := w.captureScreenshot(ctx, disc)
-	if err != nil || len(raw) == 0 {
+	captured, err := w.captureScreenshot(ctx, disc)
+	if err != nil {
+		var relayErr *stageRelayError
+		var errCode, errDetail string
+		if errors.As(err, &relayErr) {
+			errCode = relayErr.code
+			errDetail = relayErr.detail
+		} else if v1.IsHostDesktopStageSession(disc.SessionName) {
+			errCode = "desktop_capture_failed"
+			errDetail = err.Error()
+		}
+		if errCode != "" {
+			now := w.opts.Now()
+			rt.mu.Lock()
+			shouldSend := rt.lastErrorBeat.IsZero() || now.Sub(rt.lastErrorBeat) >= 3*time.Second
+			rt.mu.Unlock()
+			if shouldSend {
+				ack, postErr := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
+					Status:      "error",
+					ErrorCode:   errCode,
+					ErrorDetail: errDetail,
+				})
+				if postErr == nil {
+					rt.mu.Lock()
+					rt.lastErrorBeat = now
+					rt.mu.Unlock()
+					if ack.State == "closed" {
+						markRemoteClosed("remote_closed")
+					}
+				}
+			}
+		}
+		return false, 0
+	}
+	if len(captured.Data) == 0 {
 		return false, 0
 	}
 	_, maxWidth, quality, shotSeq := rt.params()
-	encoded, err := CompressFrame(raw, isJPEG, maxWidth, quality, w.opts.MaxFrameBytes)
+	encoded, err := CompressFrame(captured.Data, captured.IsJPEG, maxWidth, quality, w.opts.MaxFrameBytes)
 	if err != nil {
 		return false, 0
+	}
+	frameW, frameH := encoded.Width, encoded.Height
+	if captured.DeviceWidth > 0 && captured.DeviceHeight > 0 {
+		frameW = captured.DeviceWidth
+		frameH = captured.DeviceHeight
 	}
 	now := w.opts.Now()
 	digest := sha256.Sum256(encoded.Data)
 	rt.mu.Lock()
 	forceShot := shotSeq > rt.lastSentShot
-	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && now.Sub(rt.lastSentAt) < 10*time.Second
+	unchanged := !forceShot && rt.hasDigest && rt.lastDigest == digest && rt.lastSentURL == disc.URL && now.Sub(rt.lastSentAt) < 10*time.Second
 	rt.mu.Unlock()
 	if unchanged {
 		return false, 0
 	}
 
+	title := captured.Title
+	if title == "" {
+		title = disc.Title
+	}
+	if title == "" {
+		title = FormatBrowserTitle(disc.URL, disc.SessionName)
+	}
 	ack, err := w.client.PostBotStageFrame(ctx, claim.ID, controlplane.BotStageFrameUpload{
 		Status:      "live",
 		ContentType: "image/jpeg",
 		DataBase64:  base64.StdEncoding.EncodeToString(encoded.Data),
-		Width:       encoded.Width,
-		Height:      encoded.Height,
+		Width:       frameW,
+		Height:      frameH,
 		URL:         disc.URL,
-		Title:       FormatBrowserTitle(disc.URL, disc.SessionName),
+		Title:       title,
 		Source:      "screenshot",
 	})
 	if err != nil {
@@ -621,7 +775,9 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	rt.mu.Lock()
 	rt.lastDigest = digest
 	rt.hasDigest = true
+	rt.lastSentURL = disc.URL
 	rt.lastSentAt = now
+	rt.lastErrorBeat = time.Time{}
 	if shotSeq > rt.lastSentShot {
 		rt.lastSentShot = shotSeq
 	}
@@ -635,27 +791,42 @@ func (w *Worker) pushSingleFallbackScreenshot(
 	return true, ack.ViewerCount
 }
 
-func (w *Worker) discoverSession(sessionName string) (DiscoveredSession, bool) {
+func (w *Worker) discoverSession(sessionName string) (DiscoveredSession, bool, error) {
 	if v1.IsVirtualDesktopStageSession(sessionName) {
-		return DiscoverVirtualDesktopSession(w.opts.DataDir, w.opts.WorkspaceID, sessionName)
+		disc, ok := DiscoverVirtualDesktopSession(w.opts.DataDir, w.opts.WorkspaceID, sessionName)
+		return disc, ok, nil
 	}
-	return DiscoverSession(sessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
+	if v1.IsHostDesktopStageSession(sessionName) {
+		if w.opts.DiscoverHostDesktop != nil {
+			disc, err := w.opts.DiscoverHostDesktop()
+			return disc, err == nil, err
+		}
+		disc, err := DiscoverHostDesktop(w.opts.DataDir, w.opts.AgentDesktopPath)
+		return disc, err == nil, err
+	}
+	disc, ok := DiscoverSession(sessionName, w.opts.BrowserRunDirs, w.opts.IsPIDAlive)
+	return disc, ok, nil
 }
 
-func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) ([]byte, bool, error) {
+func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) (capturedFrame, error) {
 	if w.opts.CaptureFallback != nil {
-		return w.opts.CaptureFallback(ctx, disc)
+		raw, isJPEG, err := w.opts.CaptureFallback(ctx, disc)
+		return capturedFrame{Data: raw, IsJPEG: isJPEG}, err
 	}
 	if v1.IsVirtualDesktopStageSession(disc.SessionName) {
-		return fetchVirtualDesktopScreenshot(ctx, disc)
+		raw, isJPEG, err := fetchVirtualDesktopScreenshot(ctx, disc)
+		return capturedFrame{Data: raw, IsJPEG: isJPEG}, err
+	}
+	if v1.IsHostDesktopStageSession(disc.SessionName) {
+		return captureHostDesktopFrame(ctx, w.opts.DataDir, w.opts.AgentDesktopPath)
 	}
 	binary := w.resolveAgentBrowser()
 	if binary == "" {
-		return nil, false, fmt.Errorf("agent-browser not found")
+		return capturedFrame{}, fmt.Errorf("agent-browser not found")
 	}
 	tmpDir, err := os.MkdirTemp("", "podgents-stage-*")
 	if err != nil {
-		return nil, false, err
+		return capturedFrame{}, err
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 	outPath := filepath.Join(tmpDir, "frame.png")
@@ -665,13 +836,13 @@ func (w *Worker) captureScreenshot(ctx context.Context, disc DiscoveredSession) 
 	cmd := exec.CommandContext(shotCtx, binary, "--session", disc.SessionName, "screenshot", outPath)
 	cmd.Env = sessionCommandEnv(disc)
 	if err := cmd.Run(); err != nil {
-		return nil, false, err
+		return capturedFrame{}, err
 	}
 	data, err := os.ReadFile(outPath)
 	if err != nil {
-		return nil, false, err
+		return capturedFrame{}, err
 	}
-	return data, false, nil
+	return capturedFrame{Data: data, IsJPEG: false}, nil
 }
 
 func (w *Worker) dispatchInput(ctx context.Context, rt *sessionRuntime, input controlplane.BotStageInput) {
@@ -725,9 +896,35 @@ func (w *Worker) dispatchInput(ctx context.Context, rt *sessionRuntime, input co
 	}
 	if w.opts.InputFallback != nil {
 		_ = w.opts.InputFallback(ctx, disc, input)
+		rt.requestFreshFrame()
+		return
+	}
+	if v1.IsVirtualDesktopStageSession(disc.SessionName) {
+		return
+	}
+	if v1.IsHostDesktopStageSession(disc.SessionName) {
+		binary := resolveAgentDesktopBinary(w.opts.DataDir, w.opts.AgentDesktopPath)
+		if binary == "" {
+			return
+		}
+		rt.mu.Lock()
+		loaded := rt.originLoaded
+		origin := rt.origin
+		rt.mu.Unlock()
+		if !loaded {
+			origin = probePrimaryDisplayOrigin(ctx, binary, w.opts.DataDir)
+			rt.mu.Lock()
+			rt.origin = origin
+			rt.originLoaded = true
+			rt.mu.Unlock()
+		}
+		if runHostDesktopInputCLI(ctx, binary, w.opts.DataDir, origin, input) == nil {
+			rt.requestFreshFrame()
+		}
 		return
 	}
 	w.runInputCLI(ctx, disc, input)
+	rt.requestFreshFrame()
 }
 
 func (w *Worker) runInputCLI(ctx context.Context, disc DiscoveredSession, input controlplane.BotStageInput) {
@@ -826,6 +1023,14 @@ func (w *Worker) resolveAgentBrowser() string {
 		return ""
 	}
 	return found
+}
+
+// roundedPositiveInt converts a positive finite float64 pixel dimension to the nearest int.
+func roundedPositiveInt(v float64) int {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v > 1<<20 {
+		return 0
+	}
+	return int(math.Round(v))
 }
 
 func (w *Worker) sleep(ctx context.Context, d time.Duration) {

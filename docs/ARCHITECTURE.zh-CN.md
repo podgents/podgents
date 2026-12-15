@@ -87,9 +87,10 @@ contracts/go -> 标准库
 
 ### SSH 网关与终端
 
-- SSH 网关是可选能力，复用现有 HTTPS 端口上的 WebSocket（`/api/v1/shell/ssh`、`/api/v1/shell/web`），
-  不额外开放端口。反向代理必须转发升级头（见
-  [SELF-HOSTING.zh-CN.md](SELF-HOSTING.zh-CN.md#反向代理与-web-终端)）。
+- SSH 网关是可选能力，复用现有 HTTPS 端口上的 WebSocket（`/api/v1/shell/ssh`、`/api/v1/shell/web`）；
+  远程桌面/浏览器实时画面与接管同样复用该端口的 WebSocket（`/api/v1/bot/stage/web`），不额外开放端口。
+  反向代理必须为这三个入口转发升级头（见
+  [SELF-HOSTING.zh-CN.md](SELF-HOSTING.zh-CN.md#反向代理与-websocket)）。
 - SSH 用户名携带目标（`machine/<id>` 或 `pod/<集群>/<命名空间>/<pod>`），密码是平台令牌，每次建立
   通道都重新判定权限。机器终端需要 `infra.machine.shell`，Pod 终端需要
   `infra.cluster.pod_exec`；两者只按管理员判定，不可提权。

@@ -135,7 +135,7 @@ const (
 	DefaultQuietStart                   = "22:00"
 	DefaultQuietEnd                     = "08:00"
 	DefaultQuietTimezone                = "UTC"
-	DefaultHeartbeatPrompt              = "检查待办事项、长期记忆与近期状态；若无需要处理或汇报的实质进展，仅输出 NO_REPLY。"
+	DefaultHeartbeatPrompt              = "检查待办事项、长期记忆与近期状态；若有值得沉淀的长期偏好/经验或需替代的过时记忆可静默整理；若无需要处理或汇报的实质进展，仅输出 NO_REPLY。"
 	DefaultManualWakePrompt             = "收到手动唤醒指令，请检查当前待办事项、记忆与最新对话并决定下一步行动。"
 	DefaultWatcherPrompt                = "监测目标发生变更，请结合下方摘要判断是否需要处理或汇报；若无需通知，仅输出 NO_REPLY。"
 	DefaultWebhookPrompt                = "收到外部 Webhook 事件，请结合下方负载判断是否需要处理或汇报；若无需通知，仅输出 NO_REPLY。"
@@ -491,6 +491,7 @@ type Config struct {
 	HeartbeatPrompt          string     `json:"heartbeat_prompt"`
 	DesktopPreference        string     `json:"desktop_preference"`
 	DesktopSource            string     `json:"desktop_source"`
+	DesktopMachineID         string     `json:"desktop_machine_id,omitempty"`
 	NextHeartbeatAt          *time.Time `json:"next_heartbeat_at,omitempty"`
 	Version                  int        `json:"version"`
 	CreatedAt                *time.Time `json:"created_at,omitempty"`
@@ -514,6 +515,8 @@ type Status struct {
 	ActiveTakeoverID     string                       `json:"active_takeover_id,omitempty"`
 	ActiveTakeoverStatus string                       `json:"active_takeover_status,omitempty"`
 	ActiveRunID          string                       `json:"active_run_id,omitempty"`
+	ActiveRunTopicID     string                       `json:"active_run_topic_id,omitempty"`
+	ActiveRunTopicTitle  string                       `json:"active_run_topic_title,omitempty"`
 	ActiveRunStartedAt   *time.Time                   `json:"active_run_started_at,omitempty"`
 	ActiveWakeupSource   string                       `json:"active_wakeup_source,omitempty"`
 	LastWakeAt           *time.Time                   `json:"last_wake_at,omitempty"`
@@ -546,6 +549,7 @@ type UpdateInput struct {
 	HeartbeatPrompt          *string     `json:"heartbeat_prompt,omitempty"`
 	DesktopPreference        *string     `json:"desktop_preference,omitempty"`
 	DesktopSource            *string     `json:"desktop_source,omitempty"`
+	DesktopMachineID         *string     `json:"desktop_machine_id,omitempty"`
 	IfMatch                  *int        `json:"-"`
 }
 
@@ -967,11 +971,12 @@ type Takeover struct {
 	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
-// TakeoverCreateInput creates a pending human takeover card in a Bot's home topic.
+// TakeoverCreateInput creates a pending human takeover card in the active or specified topic.
 type TakeoverCreateInput struct {
 	Reason           string `json:"reason"`
 	TargetURL        string `json:"target_url,omitempty"`
 	SessionName      string `json:"session_name,omitempty"`
+	TopicID          string `json:"topic_id,omitempty"`
 	ExpiresInSeconds int    `json:"expires_in_seconds,omitempty"`
 }
 
@@ -980,15 +985,18 @@ type TakeoverResolveInput struct {
 	Note string `json:"note,omitempty"`
 }
 
-// TakeoverFilter scopes takeover listing for a Bot.
+// TakeoverFilter scopes takeover listing for a Bot or topic.
 type TakeoverFilter struct {
-	Status string
-	Limit  int
+	Status  string
+	TopicID string
+	Limit   int
 }
 
-// StageTarget describes an authorized remote browser/desktop relay target for a Bot.
+// StageTarget describes an authorized remote browser/desktop relay target for a Bot or topic agent.
 type StageTarget struct {
 	WorkspaceID string `json:"workspace_id"`
+	TopicID     string `json:"topic_id,omitempty"`
+	TopicTitle  string `json:"topic_title,omitempty"`
 	AgentID     string `json:"agent_id"`
 	AgentName   string `json:"agent_name"`
 	MachineID   string `json:"machine_id"`

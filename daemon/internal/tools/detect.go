@@ -64,6 +64,7 @@ const (
 	Cline       Tool = "cline"
 	Kilo        Tool = "kilo"
 	Goose       Tool = "goose"
+	CommandCode Tool = "command-code"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -136,6 +137,8 @@ type Detection struct {
 	Models []ModelOption `json:"models,omitempty"`
 	// Reason gives an actionable cause when the tool is not installed or probing fails.
 	Reason string `json:"reason,omitempty"`
+	// ProbeDuration is the wall-clock duration of this probe for local diagnostics.
+	ProbeDuration time.Duration `json:"-"`
 }
 
 // Detector probes tools. Dependencies are injectable for unit tests and control-plane contract tests.
@@ -145,7 +148,9 @@ type Detector struct {
 	MinVersions map[string]string
 	// LookPath resolves the executable location; by default it checks process PATH → login shell PATH → common install directories.
 	LookPath func(string) (string, error)
-	Run      func(ctx context.Context, binary string, args ...string) (string, error)
+	// PathResolver supplies the enriched PATH for probe subprocesses; defaults to DefaultPathResolver.
+	PathResolver *PathResolver
+	Run          func(ctx context.Context, binary string, args ...string) (string, error)
 	// RunRPC runs one interactive protocol probe: writes requests line by line to stdin and finishes
 	// once every response id in waitFor has been seen, returning captured output. Data a one-shot
 	// command cannot read (such as per-model thinking levels) must be asked of the tool this way.
@@ -157,10 +162,17 @@ type Detector struct {
 	Only []Tool
 }
 
-// probeEnv builds the environment for one probe: the tool's own directory first in PATH, then the
-// detector's extra variables.
+func (d *Detector) pathResolver() *PathResolver {
+	if d != nil && d.PathResolver != nil {
+		return d.PathResolver
+	}
+	return DefaultPathResolver()
+}
+
+// probeEnv builds the environment for one probe: the tool's own directory first in the
+// enriched PATH, followed by the detector's extra variables.
 func (d *Detector) probeEnv(binary string) []string {
-	return append(EnvWithBinaryPath(binary), d.Env...)
+	return append(EnvWithResolvedPath(d.pathResolver(), binary), d.Env...)
 }
 
 // New constructs a Detector.
@@ -169,33 +181,73 @@ func New(paths map[Tool]string, minVersions map[string]string, timeout time.Dura
 		timeout = 30 * time.Second
 	}
 	detector := &Detector{
-		Paths:       paths,
-		Timeout:     timeout,
-		MinVersions: minVersions,
-		LookPath:    DefaultPathResolver().LookPath,
+		Paths:        paths,
+		Timeout:      timeout,
+		MinVersions:  minVersions,
+		LookPath:     DefaultPathResolver().LookPath,
+		PathResolver: DefaultPathResolver(),
 	}
 	detector.Run = func(ctx context.Context, binary string, args ...string) (string, error) {
 		command := exec.CommandContext(ctx, binary, args...)
-		// Probes also use a PATH with the tool directory first: npm-installed scripts rely on node in the same directory.
+		// Probes also use an enriched PATH with the tool directory first so scripts and plugins
+		// can locate node and other user toolchains.
 		command.Env = detector.probeEnv(binary)
 		if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 			return "", err
 		}
-		output, err := command.CombinedOutput()
-		return string(output), err
+		output := cappedBuffer{limit: maxProbeOutput}
+		command.Stdout, command.Stderr = &output, &output
+		err := runProbeCommand(ctx, command)
+		if output.overflow {
+			return "", fmt.Errorf("probe exceeded %d bytes", maxProbeOutput)
+		}
+		return output.buf.String(), err
 	}
 	detector.RunRPC = func(ctx context.Context, binary string, args, requests, waitFor []string) (string, error) {
-		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.Env)
+		return runRPCProbe(ctx, binary, args, requests, waitFor, detector.probeEnv(binary))
 	}
 	return detector
 }
 
+const maxProbeOutput = 8 << 20
+
+// runProbeCommand bounds the pipe drain even if a launcher exits before it can
+// be assigned to a Windows job and its descendants inherit the output handles.
+func runProbeCommand(ctx context.Context, command *exec.Cmd) error {
+	command.WaitDelay = time.Second
+	if err := command.Start(); err != nil {
+		return err
+	}
+	if release, _ := TrackProcessTree(command); release != nil {
+		stop := context.AfterFunc(ctx, release)
+		defer release()
+		defer stop()
+	}
+	return command.Wait()
+}
+
+// cappedBuffer drains the entire pipe but retains at most limit bytes.
+type cappedBuffer struct {
+	buf      strings.Builder
+	limit    int
+	overflow bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	n := min(len(p), b.limit-b.buf.Len())
+	if n < len(p) {
+		b.overflow = true
+	}
+	_, _ = b.buf.Write(p[:n])
+	return len(p), nil
+}
+
 // runRPCProbe is the default interactive protocol probe: keeps stdin open and asks line by line,
 // then ends the process as soon as waitFor is complete so the probe does not hang until timeout.
-func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []string, extraEnv []string) (string, error) {
+func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []string, env []string) (string, error) {
 	probeCtx, cancel := context.WithCancel(ctx)
 	command := exec.CommandContext(probeCtx, binary, args...)
-	command.Env = append(EnvWithBinaryPath(binary), extraEnv...)
+	command.Env = env
 	if err := PrepareLaunch(command, append([]string{binary}, args...)); err != nil {
 		cancel()
 		return "", err
@@ -214,9 +266,21 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 		cancel()
 		return "", err
 	}
+	// On Windows pi.exe and .cmd are launchers. Killing only the launcher can leave
+	// Electron/Node running with stdout open, blocking Scan even past the deadline.
+	release, _ := TrackProcessTree(command)
+	stop := context.AfterFunc(ctx, func() {
+		if release != nil {
+			release()
+		}
+		_ = stdout.Close()
+	})
 	defer func() {
-		// Cancel before Wait: the tool is terminated by a signal, and reversing the order makes Wait block until it exits on its own.
+		stop()
 		cancel()
+		if release != nil {
+			release()
+		}
 		_ = command.Wait()
 	}()
 	go func() {
@@ -236,15 +300,18 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 	}
 	var captured strings.Builder
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxProbeOutput)
 	for scanner.Scan() {
-		line := scanner.Text()
-		captured.WriteString(line)
+		if captured.Len()+len(scanner.Bytes())+1 > maxProbeOutput {
+			return "", fmt.Errorf("interactive probe exceeded %d bytes", maxProbeOutput)
+		}
+		line := scanner.Bytes()
+		captured.Write(line)
 		captured.WriteByte('\n')
 		var frame struct {
 			ID json.RawMessage `json:"id"`
 		}
-		if err := json.Unmarshal([]byte(line), &frame); err == nil {
+		if err := json.Unmarshal(line, &frame); err == nil {
 			if id := normalizeRPCID(frame.ID); id != "" && pending[id] {
 				delete(pending, id)
 			}
@@ -274,8 +341,29 @@ func normalizeRPCID(raw json.RawMessage) string {
 
 var versionPattern = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.\-]+)?`)
 
+// probeTimeout returns the per-command timeout for probing a tool.
+func (d *Detector) probeTimeout() time.Duration {
+	if d.Timeout > 0 {
+		return d.Timeout
+	}
+	return 30 * time.Second
+}
+
+// toolTimeout returns the isolated end-to-end budget for probing a single tool.
+func (d *Detector) toolTimeout() time.Duration {
+	return 2 * d.probeTimeout()
+}
+
+// runWithTimeout runs one probe command under its own bounded timeout derived from ctx.
+func (d *Detector) runWithTimeout(ctx context.Context, binary string, args ...string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
+	defer cancel()
+	return d.Run(probeCtx, binary, args...)
+}
+
 // DetectAll probes all tools concurrently (bounded) while preserving descriptor order.
-// A slow or failing tool does not block or starve other tools under the shared probe timeout.
+// Each tool acquires its own timeout budget after entering the concurrency semaphore so slow
+// tools cannot starve or cancel probes queued behind them.
 func (d *Detector) DetectAll(ctx context.Context) []Detection {
 	all := All()
 	if len(d.Only) > 0 {
@@ -288,9 +376,21 @@ func (d *Detector) DetectAll(ctx context.Context) []Detection {
 		wg.Add(1)
 		go func(index int, t Tool) {
 			defer wg.Done()
-			sem <- struct{}{}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				out[index] = Detection{
+					Tool:         t,
+					Binary:       DefaultBinary(t),
+					Capabilities: unsupportedCapabilities("工具探测已取消"),
+					Reason:       "probe_canceled",
+				}
+				return
+			}
 			defer func() { <-sem }()
-			out[index] = d.Detect(ctx, t)
+			toolCtx, cancel := context.WithTimeout(ctx, d.toolTimeout())
+			defer cancel()
+			out[index] = d.Detect(toolCtx, t)
 		}(i, tool)
 	}
 	wg.Wait()
@@ -298,19 +398,41 @@ func (d *Detector) DetectAll(ctx context.Context) []Detection {
 }
 
 // Detect probes a single tool.
-func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
-	binary := strings.TrimSpace(d.Paths[tool])
+func (d *Detector) Detect(ctx context.Context, tool Tool) (detection Detection) {
+	started := time.Now()
+	defer func() {
+		detection.ProbeDuration = time.Since(started)
+	}()
+	override := strings.TrimSpace(d.Paths[tool])
+	binary := override
+	candidates := []string{override}
 	if binary == "" {
 		binary = DefaultBinary(tool)
+		candidates = BinaryCandidates(tool)
 	}
-	detection := Detection{
+	detection = Detection{
 		Tool:         tool,
 		Binary:       binary,
 		Capabilities: unsupportedCapabilities("工具未安装"),
 	}
-	path, err := d.LookPath(binary)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+	var (
+		path      string
+		lookupErr error
+	)
+	for _, candidate := range candidates {
+		resolved, err := d.LookPath(candidate)
+		if err == nil {
+			path = resolved
+			lookupErr = nil
+			break
+		}
+		// Keep a permission/lookup failure over a subsequent ErrNotFound so broken installs stay distinguishable.
+		if lookupErr == nil || (errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist)) {
+			lookupErr = err
+		}
+	}
+	if lookupErr != nil {
+		if errors.Is(lookupErr, exec.ErrNotFound) || errors.Is(lookupErr, os.ErrNotExist) {
 			detection.Reason = "not_installed"
 		} else {
 			// Existing but non-executable files (permissions/ownership) are reported separately from "not installed".
@@ -322,9 +444,7 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 	detection.Binary = path
 	detection.Capabilities = unsupportedCapabilities("无法识别工具版本")
 
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	output, err := d.Run(probeCtx, path, "--version")
+	output, err := d.runWithTimeout(ctx, path, "--version")
 	if err != nil && strings.TrimSpace(output) == "" {
 		detection.Reason = "version_probe_failed"
 		return detection
@@ -347,9 +467,7 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 	var agyModelsOutput string
 	var agyModelsProbed bool
 	if tool == Antigravity {
-		modelsCtx, modelsCancel := context.WithTimeout(ctx, d.Timeout)
-		output, runErr := d.Run(modelsCtx, path, "models")
-		modelsCancel()
+		output, runErr := d.runWithTimeout(ctx, path, "models")
 		agyModelsOutput = output
 		agyModelsProbed = true
 		detection.Authenticated, detection.AuthNote = parseAntigravityAuth(output, runErr)
@@ -374,14 +492,10 @@ func (d *Detector) Detect(ctx context.Context, tool Tool) Detection {
 }
 
 func (d *Detector) probeHelp(ctx context.Context, tool Tool, path string) string {
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	output, _ := d.Run(probeCtx, path, "--help")
+	output, _ := d.runWithTimeout(ctx, path, "--help")
 	if tool == Codex {
 		// Codex exec subcommand flags (--json, resume, -m) appear only in `codex exec --help`.
-		execCtx, execCancel := context.WithTimeout(ctx, d.Timeout)
-		defer execCancel()
-		execOutput, _ := d.Run(execCtx, path, "exec", "--help")
+		execOutput, _ := d.runWithTimeout(ctx, path, "exec", "--help")
 		output += "\n" + execOutput
 	}
 	return output
@@ -389,7 +503,7 @@ func (d *Detector) probeHelp(ctx context.Context, tool Tool, path string) string
 
 // probeAuth reads the tool's own login state. A nil result means the tool has no verifiable query or the query failed.
 func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool, string) {
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
+	probeCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
 	defer cancel()
 	switch tool {
 	case ClaudeCode:
@@ -453,8 +567,44 @@ func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool
 	case Antigravity:
 		output, err := d.Run(probeCtx, path, "models")
 		return parseAntigravityAuth(output, err)
+	case CommandCode:
+		output, err := d.Run(probeCtx, path, "status", "--json")
+		return parseCommandCodeAuth(output, err)
 	default:
 		return nil, "auth_status_unsupported"
+	}
+}
+
+// parseCommandCodeAuth reads login readiness from `command-code status --json`, falling back to text matching.
+func parseCommandCodeAuth(output string, err error) (*bool, string) {
+	trimmed := strings.TrimSpace(output)
+	if err != nil && trimmed == "" {
+		return nil, "auth_status_unavailable"
+	}
+	if idx := strings.Index(trimmed, "{"); idx >= 0 {
+		var status struct {
+			Authenticated *bool  `json:"authenticated"`
+			Error         string `json:"error"`
+		}
+		if jsonErr := json.NewDecoder(strings.NewReader(trimmed[idx:])).Decode(&status); jsonErr == nil && status.Authenticated != nil {
+			if !*status.Authenticated && strings.TrimSpace(status.Error) != "" {
+				return nil, "auth_status_unreadable"
+			}
+			return status.Authenticated, ""
+		}
+	}
+	text := strings.ToLower(output + " " + errorText(err))
+	switch {
+	case strings.Contains(text, "not authenticated"),
+		strings.Contains(text, "unauthenticated"),
+		strings.Contains(text, "not logged in"):
+		loggedIn := false
+		return &loggedIn, ""
+	case strings.Contains(text, "authenticated"), strings.Contains(text, "logged in"):
+		loggedIn := true
+		return &loggedIn, ""
+	default:
+		return nil, "auth_status_unreadable"
 	}
 }
 
@@ -507,7 +657,7 @@ func (d *Detector) probePiAuth(ctx context.Context, path string) (*bool, string)
 			break
 		}
 		checked++
-		checkCtx, cancel := context.WithTimeout(ctx, d.Timeout)
+		checkCtx, cancel := context.WithTimeout(ctx, d.probeTimeout())
 		checkOutput, checkErr := d.Run(checkCtx, path, "auth", "check", "--provider", provider, "--json", "--no-refresh")
 		cancel()
 		if checkErr != nil && strings.TrimSpace(checkOutput) == "" {
@@ -560,9 +710,7 @@ func (d *Detector) probeCodexSkills(ctx context.Context, tool Tool, path string)
 		return codexSkillProbe{installed: true, note: "无法创建临时目录，无法确认技能机制"}
 	}
 	defer func() { _ = os.RemoveAll(outDir) }()
-	probeCtx, cancel := context.WithTimeout(ctx, d.Timeout)
-	defer cancel()
-	if _, err := d.Run(probeCtx, path, "app-server", "generate-json-schema", "--out", outDir); err != nil {
+	if _, err := d.runWithTimeout(ctx, path, "app-server", "generate-json-schema", "--out", outDir); err != nil {
 		return codexSkillProbe{installed: true, note: "无法生成 app-server 协议 schema，视为不支持原生技能"}
 	}
 	data, err := os.ReadFile(filepath.Join(outDir, "ClientRequest.json"))
@@ -589,7 +737,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
-		if tool == Antigravity && !strings.Contains(strings.ToLower(help), "acp") {
+		if (tool == Antigravity || tool == CommandCode) && !strings.Contains(strings.ToLower(help), "acp") {
 			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
 		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
@@ -603,7 +751,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -614,6 +762,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model）"}
 		case Antigravity:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
+		case CommandCode:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -624,7 +774,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
-		} else if tool == Antigravity {
+		} else if tool == Antigravity || tool == CommandCode {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
@@ -639,6 +789,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 kilo skills；项目 .kilo/skills、全局 ~/.kilo/skills"}
 		case Goose:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
+		case CommandCode:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
 		}
 		return []Capability{
 			appendCap,

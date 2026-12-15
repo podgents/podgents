@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -663,32 +664,36 @@ func (s *Service) RetryBuild(ctx context.Context, workspaceID, appID, buildID, a
 		return Build{}, err
 	}
 	switch previous.State {
-	case "failed", "unknown", "cancelled":
-	case "queued":
-		// A queued build may never be claimed if its build target was unbound or changed:
-		// retry first cancels the original record, then queues again against the current target to avoid an unrecoverable queued record.
+	case "failed", "unknown", "cancelled", "queued":
+	default:
+		return Build{}, errConflict("build_not_retryable")
+	}
+	// Resolve the target machine before cancelling a queued build so a missing/offline target
+	// does not destroy the original queued record without scheduling a replacement.
+	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
+	if err != nil {
+		return Build{}, err
+	}
+	if previous.State == "queued" {
 		now := s.now()
-		if _, err := s.pool.Exec(ctx, `
+		tag, err := s.pool.Exec(ctx, `
 			UPDATE app_builds
 			SET state = 'cancelled', stage = 'cancelled', lease_expires_at = NULL,
 			    finished_at = $3, updated_at = $3, version = version + 1,
 			    error = jsonb_build_object('code','build_cancelled','message','重试时取消排队中的构建')
 			WHERE workspace_id = $1 AND id = $2 AND state = 'queued'`,
-			workspaceID, previous.ID, now); err != nil {
+			workspaceID, previous.ID, now)
+		if err != nil {
 			return Build{}, errUnavailable("")
+		}
+		if tag.RowsAffected() == 0 {
+			return Build{}, errConflict("build_not_retryable")
 		}
 		if err := s.appendBuildLog(ctx, previous.ID, "warn", "queued", "build_cancelled_by_retry"); err != nil {
 			return Build{}, errUnavailable("")
 		}
 		s.emitBuildFinished(ctx, workspaceID, previous.ID, "cancelled", "queued", "", "build_cancelled", "")
 		previous.State = "cancelled"
-	default:
-		return Build{}, errConflict("build_not_retryable")
-	}
-	// A retry is a new queue entry, so it is scheduled again by the current target and strategy.
-	machineID, _, err := s.resolveBuildMachine(ctx, workspaceID)
-	if err != nil {
-		return Build{}, err
 	}
 	raw, err := json.Marshal(previous.Params)
 	if err != nil {
@@ -1053,7 +1058,11 @@ func (s *Service) appendBuildLog(ctx context.Context, buildID, level, stage, mes
 		level = "info"
 	}
 	if len(message) > 4000 {
-		message = message[:4000]
+		cut := 4000
+		for cut > 0 && !utf8.RuneStart(message[cut]) {
+			cut--
+		}
+		message = message[:cut]
 	}
 	now := s.now()
 	var seq int64
@@ -1110,15 +1119,18 @@ type BuildAuth struct {
 // ClaimBuild claims one queued build for an executor machine; returns nil when there is no task.
 func (s *Service) ClaimBuild(ctx context.Context, workspaceID, machineID string) (*ClaimedBuild, error) {
 	now := s.now()
-	expiredIDs, err := s.expireBuildLeases(ctx, workspaceID, machineID, now)
+	expired, err := s.expireBuildLeases(ctx, workspaceID, machineID, now)
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range expiredIDs {
-		if err := s.appendBuildLog(ctx, id, "warn", "lease", "lease_expired"); err != nil {
+	for _, item := range expired {
+		if err := s.appendBuildLog(ctx, item.ID, "warn", "lease", "lease_expired"); err != nil {
 			return nil, errUnavailable("")
 		}
-		s.emitBuildFinished(ctx, workspaceID, id, "unknown", "", "", "lease_expired", "")
+		s.emitBuildFinished(ctx, item.WorkspaceID, item.ID, "unknown", "", "", "lease_expired", "")
+		if finished, gErr := s.GetBuild(ctx, item.WorkspaceID, item.AppID, item.ID, 0); gErr == nil {
+			s.advanceDeployForBuild(ctx, item.WorkspaceID, finished, nil)
+		}
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1194,6 +1206,9 @@ func (s *Service) ClaimBuild(ctx context.Context, workspaceID, machineID string)
 		}
 		_ = s.appendBuildLog(ctx, buildID, "error", "preparing", "connection_unavailable")
 		s.emitBuildFinished(ctx, workspaceID, buildID, "failed", "preparing", "", "connection_unavailable", authErr.Error())
+		if finished, gErr := s.GetBuild(ctx, workspaceID, appID, buildID, 0); gErr == nil {
+			s.advanceDeployForBuild(ctx, workspaceID, finished, nil)
+		}
 		return nil, nil
 	}
 	claimed.GitAuth = gitAuth
@@ -1207,34 +1222,94 @@ func (s *Service) ClaimBuild(ctx context.Context, workspaceID, machineID string)
 	return claimed, nil
 }
 
+type expiredBuild struct {
+	ID          string
+	WorkspaceID string
+	AppID       string
+}
+
+// ReapExpiredBuilds marks running builds whose leases expired across all workspaces as unknown
+// and advances any tracked app_deploys so offline build machines do not leave builds stuck forever.
+func (s *Service) ReapExpiredBuilds(ctx context.Context) (int, error) {
+	now := s.now()
+	expired, err := s.expireBuildLeases(ctx, "", "", now)
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range expired {
+		_ = s.appendBuildLog(ctx, item.ID, "warn", "lease", "lease_expired")
+		s.emitBuildFinished(ctx, item.WorkspaceID, item.ID, "unknown", "", "", "lease_expired", "")
+		if finished, gErr := s.GetBuild(ctx, item.WorkspaceID, item.AppID, item.ID, 0); gErr == nil {
+			s.advanceDeployForBuild(ctx, item.WorkspaceID, finished, nil)
+		}
+	}
+	return len(expired), nil
+}
+
+// StartBuildLeaseReaper runs a periodic background loop expiring abandoned build leases until ctx is cancelled.
+func (s *Service) StartBuildLeaseReaper(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if count, err := s.ReapExpiredBuilds(ctx); err != nil {
+					s.opts.Logger.Warn("build_lease_reap_failed", "error", err)
+				} else if count > 0 {
+					s.opts.Logger.Info("build_leases_reaped", "count", count)
+				}
+			}
+		}
+	}()
+}
+
 // expireBuildLeases marks builds with expired leases as unknown and commits, preventing lost results.
 // Expired builds produce no version and are not rerun automatically; requeueing requires an explicit retry.
-func (s *Service) expireBuildLeases(ctx context.Context, workspaceID, machineID string, now time.Time) ([]string, error) {
+func (s *Service) expireBuildLeases(ctx context.Context, workspaceID, machineID string, now time.Time) ([]expiredBuild, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, errUnavailable("")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	rows, err := tx.Query(ctx, `
-		UPDATE app_builds
-		SET state = 'unknown', lease_expires_at = NULL, finished_at = $3, updated_at = $3,
-		    version = version + 1,
-		    error = jsonb_build_object('code','lease_expired','message','构建租约到期，结果不明；请重试',
-		                               'stage', stage, 'at', to_jsonb($3::timestamptz))
-		WHERE workspace_id = $1 AND machine_id = $2 AND state = 'running'
-		  AND lease_expires_at IS NOT NULL AND lease_expires_at < $3
-		RETURNING id`, workspaceID, machineID, now)
+	var rows pgx.Rows
+	if workspaceID != "" && machineID != "" {
+		rows, err = tx.Query(ctx, `
+			UPDATE app_builds
+			SET state = 'unknown', lease_expires_at = NULL, finished_at = $3, updated_at = $3,
+			    version = version + 1,
+			    error = jsonb_build_object('code','lease_expired','message','构建租约到期，结果不明；请重试',
+			                               'stage', stage, 'at', to_jsonb($3::timestamptz))
+			WHERE workspace_id = $1 AND machine_id = $2 AND state = 'running'
+			  AND lease_expires_at IS NOT NULL AND lease_expires_at < $3
+			RETURNING id::text, workspace_id::text, app_id::text`, workspaceID, machineID, now)
+	} else {
+		rows, err = tx.Query(ctx, `
+			UPDATE app_builds
+			SET state = 'unknown', lease_expires_at = NULL, finished_at = $1, updated_at = $1,
+			    version = version + 1,
+			    error = jsonb_build_object('code','lease_expired','message','构建租约到期，结果不明；请重试',
+			                               'stage', stage, 'at', to_jsonb($1::timestamptz))
+			WHERE state = 'running'
+			  AND lease_expires_at IS NOT NULL AND lease_expires_at < $1
+			RETURNING id::text, workspace_id::text, app_id::text`, now)
+	}
 	if err != nil {
 		return nil, errUnavailable("")
 	}
-	ids := make([]string, 0)
+	items := make([]expiredBuild, 0)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var item expiredBuild
+		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.AppID); err != nil {
 			rows.Close()
 			return nil, errUnavailable("")
 		}
-		ids = append(ids, id)
+		items = append(items, item)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1243,7 +1318,7 @@ func (s *Service) expireBuildLeases(ctx context.Context, workspaceID, machineID 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, errUnavailable("")
 	}
-	return ids, nil
+	return items, nil
 }
 
 // RegistryPullAuth holds resolved registry credentials in memory for generating cluster imagePullSecrets.
@@ -1350,9 +1425,6 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 
 func (s *Service) resolveBuildCredentials(ctx context.Context, tx pgx.Tx, workspaceID string,
 	params *BuildParams) (*BuildAuth, *BuildAuth, error) {
-	if s.vault == nil {
-		return nil, nil, fmt.Errorf("secret key not configured")
-	}
 	if params.Git != nil {
 		gitAuth, _, err := s.loadConnectionAuth(ctx, tx, workspaceID, params.Git.ConnectionID, "git", "git")
 		if err != nil {
@@ -1435,14 +1507,16 @@ func (s *Service) ReportBuildProgress(ctx context.Context, workspaceID, machineI
 		if !gitCommitSHA.MatchString(commit) {
 			return errInvalid("commit_sha", "invalid")
 		}
-		if commitSHA != "" && commitSHA != commit {
+		if !commitMatchesPinned(commitSHA, commit) {
 			return errConflict("commit_already_pinned")
 		}
-		if commitSHA == "" {
+		if commitSHA == "" || (len(commit) > len(commitSHA) && strings.HasPrefix(commit, commitSHA)) {
 			if _, err := s.pool.Exec(ctx, `
-				UPDATE app_builds SET commit_sha = $3, commit_pinned_at = $4, updated_at = $4, version = version + 1
-				WHERE workspace_id = $1 AND id = $2 AND commit_sha IS NULL`,
-				workspaceID, buildID, commit, now); err != nil {
+				UPDATE app_builds SET commit_sha = $3, commit_pinned_at = coalesce(commit_pinned_at, $4),
+				       updated_at = $4, version = version + 1
+				WHERE workspace_id = $1 AND id = $2
+				  AND (commit_sha IS NULL OR commit_sha = $5)`,
+				workspaceID, buildID, commit, now, commitSHA); err != nil {
 				return errUnavailable("")
 			}
 			commitSHA = commit
@@ -1537,7 +1611,7 @@ func (s *Service) finishBuildSucceeded(ctx context.Context, workspaceID string, 
 		if !gitCommitSHA.MatchString(candidate) {
 			return s.failBuild(ctx, workspaceID, build, "resolving", "commit_invalid", "Commit 格式无效", now)
 		}
-		if commit != "" && commit != candidate {
+		if !commitMatchesPinned(commit, candidate) {
 			return s.failBuild(ctx, workspaceID, build, "resolving", "commit_mismatch", "回报 Commit 与已固定 Commit 不一致", now)
 		}
 		commit = candidate
@@ -1684,6 +1758,14 @@ func validArchitecture(value string) bool {
 		}
 	}
 	return value != ""
+}
+
+// commitMatchesPinned allows an initially pinned 7-39 char short SHA to expand to its full commit SHA.
+func commitMatchesPinned(pinned, candidate string) bool {
+	if pinned == "" || pinned == candidate {
+		return true
+	}
+	return len(pinned) < len(candidate) && strings.HasPrefix(candidate, pinned)
 }
 
 // versionImageRef builds repo@digest server-side from the frozen params, not trusting the full reference reported by the executor.

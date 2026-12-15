@@ -395,4 +395,122 @@ describe("foreground-shield", () => {
     await expect(stopPromise).resolves.toBe(true);
     controller.dispose();
   });
+
+  it("streams real-time desktop command telemetry to both shield bar and backdrop windows", () => {
+    const fakeScreen = createFakeScreen([
+      {
+        id: 1,
+        bounds: { x: 0, y: 0, width: 1440, height: 900 },
+        workArea: { x: 0, y: 28, width: 1440, height: 872 },
+      },
+    ]);
+    let backdropRec: FakeWindowRecord | null = null;
+    let barRec: FakeWindowRecord | null = null;
+
+    const controller = new ForegroundShieldController({
+      platform: "darwin",
+      locale: () => "zh-CN",
+      onStop: vi.fn(async () => true),
+      screenApi: fakeScreen.screenApi,
+      registerIpcHandlers: false,
+      createBackdropWindow: (bounds) => {
+        backdropRec = createFakeWindow("backdrop", bounds);
+        return backdropRec.win;
+      },
+      createBarWindow: (bounds) => {
+        barRec = createFakeWindow("bar", bounds);
+        return barRec.win;
+      },
+    });
+
+    controller.updateForegroundState(
+      activeState({ agentId: "agent-1", agentName: "OpsBot", command: "focus-window", actionAt: 1000 }),
+    );
+    controller.updateDesktopActivity({
+      sessions: [
+        {
+          id: "desktop:s1",
+          kind: "desktop",
+          sessionId: "s1",
+          title: "Notes",
+          appName: "Notes",
+          windowTitle: "Sprint Plan",
+          lastCommand: "click",
+          status: "running",
+          recentActions: [],
+          agentId: "agent-1",
+          updatedAt: 2500,
+          active: true,
+        },
+      ],
+      hasActiveSessions: true,
+      lastActivityAt: 2500,
+    });
+
+    expect(barRec!.sent.at(-1)).toEqual({
+      channel: "podgents:shield:state",
+      payload: expect.objectContaining({
+        appName: "Notes",
+        windowTitle: "Sprint Plan",
+        agentId: "agent-1",
+        agentName: "OpsBot",
+        command: "click",
+        actionAt: 2500,
+      }),
+    });
+    expect(backdropRec!.sent.at(-1)).toEqual({
+      channel: "podgents:shield:state",
+      payload: expect.objectContaining({
+        command: "click",
+        actionAt: 2500,
+      }),
+    });
+
+    // Inactive sessions and older timestamps must not overwrite fresher command telemetry.
+    const sentBeforeStale = barRec!.sent.length;
+    controller.updateDesktopActivity({
+      sessions: [
+        {
+          id: "desktop:old",
+          kind: "desktop",
+          sessionId: "old",
+          title: "Finder",
+          appName: "Finder",
+          windowTitle: "Downloads",
+          lastCommand: "snapshot",
+          status: "idle",
+          recentActions: [],
+          updatedAt: 5000,
+          active: false,
+        },
+      ],
+      hasActiveSessions: false,
+      lastActivityAt: 5000,
+    });
+    expect(barRec!.sent.length).toBe(sentBeforeStale);
+
+    controller.updateDesktopActivity({
+      sessions: [
+        {
+          id: "desktop:s1",
+          kind: "desktop",
+          sessionId: "s1",
+          title: "Notes",
+          appName: "Notes",
+          windowTitle: "Old Draft",
+          lastCommand: "hover",
+          status: "running",
+          recentActions: [],
+          agentId: "agent-1",
+          updatedAt: 2000,
+          active: true,
+        },
+      ],
+      hasActiveSessions: true,
+      lastActivityAt: 2000,
+    });
+    expect(barRec!.sent.length).toBe(sentBeforeStale);
+
+    controller.dispose();
+  });
 });

@@ -23,6 +23,22 @@ QuickJS WASI and Photon are the versions required by the pinned Pi release.
 The Apache License 2.0 text that covers the Apache-2.0 components is included in
 `LICENSE`.
 
+## Windows desktop shell
+
+The x64 installer includes an unmodified subset of [PortableGit 2.56.1.2](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2)
+under `runtime/bash`: Git for Windows launchers (GPL-2.0), GNU Bash and
+command-line utilities (GPL-3.0-or-later and other licenses), and MSYS2 runtime
+libraries. See `LICENSE.txt`, `usr/share/licenses` (including the GNU GPL v3 text
+in `gcc-libs/COPYING3`), and `ucrt64/share/licenses` in that directory.
+
+Source packages: [Bash](https://github.com/git-for-windows/pacman-repo/releases/download/2026-10-27T20-52-36.106406400Z/bash-5.3.020-1.src.tar.gz),
+[MSYS2 runtime](https://github.com/git-for-windows/pacman-repo/releases/download/2026-11-13T16-04-19.968870900Z/msys2-runtime-3.6.12-1.src.tar.gz),
+[Git for Windows package sources](https://github.com/git-for-windows/pacman-repo/releases)
+and [MSYS2 sources](https://repo.msys2.org/msys/sources/). The included
+`etc/package-versions.txt` is the upstream package manifest for the release;
+[Git for Windows' source collector](https://github.com/git-for-windows/build-extra/blob/main/get-sources.sh)
+resolves that manifest to source archives and build instructions.
+
 ## MIT License
 
 Copyright (c) 2026 Earendil Inc. (Pi)

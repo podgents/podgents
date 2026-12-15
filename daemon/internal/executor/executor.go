@@ -120,6 +120,8 @@ type Options struct {
 	RealGit string
 	// RealAgentDesktop is the real agent-desktop executable invoked by the foreground approval shim.
 	RealAgentDesktop string
+	// RealAgentBrowser is the real agent-browser executable invoked by the headed browser approval shim.
+	RealAgentBrowser string
 	// RuntimeHome stores per-Agent tool homes for the bundled-Pi runtimes; empty disables injecting the
 	// workspace model endpoint.
 	RuntimeHome string
@@ -139,11 +141,12 @@ type Options struct {
 // Executor drives execution for all workspaces on this machine
 // (one instance per workspace, each with its own machine credentials).
 type Executor struct {
-	client ControlPlane
-	engine Engine
-	store  *Store
-	layout workspace.Layout
-	opts   Options
+	workspaceID string
+	client      ControlPlane
+	engine      Engine
+	store       *Store
+	layout      workspace.Layout
+	opts        Options
 	// belowMinWarnedAt throttles the below-minimum-version log (unix seconds).
 	belowMinWarnedAt atomic.Int64
 	// desktopCursor guards the agent cursor overlay: it is switched on once the CLI reports a draw.
@@ -324,6 +327,9 @@ func (e *Executor) warnBelowMinVersion() {
 // neither faked as success nor rerun in parallel.
 func (e *Executor) recoverLocalAttempts(ctx context.Context) {
 	for _, record := range e.store.RunningAttempts() {
+		if e.workspaceID != "" && record.WorkspaceID != "" && record.WorkspaceID != e.workspaceID {
+			continue
+		}
 		if record.Finished && record.Result != nil {
 			continue
 		}
@@ -398,6 +404,9 @@ func (e *Executor) queueResult(record AttemptRecord, result v1.RunResultRequest)
 func (e *Executor) submitPending(ctx context.Context) {
 	now := time.Now().UTC()
 	for _, record := range e.store.PendingAttempts() {
+		if e.workspaceID != "" && record.WorkspaceID != "" && record.WorkspaceID != e.workspaceID {
+			continue
+		}
 		if record.Result == nil || record.Submitted {
 			continue
 		}
@@ -412,10 +421,10 @@ func (e *Executor) submitPending(ctx context.Context) {
 		}
 		_, err := e.client.ReportRunResult(ctx, record.RunID, *record.Result)
 		if err == nil {
+			e.store.MarkSessionFromResult(record)
 			if err := e.store.MarkSubmitted(record.AttemptID); err != nil {
 				e.logger().Warn("mark_submitted_failed", "error", err.Error())
 			}
-			e.store.MarkSessionFromResult(record)
 			continue
 		}
 		if controlplane.ErrAttemptSuperseded(err) {
@@ -603,7 +612,9 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	env = append(env, e.foregroundEnv(lease)...)
 	env = append(env, e.virtualDesktopEnvForMode(dir, lease.AgentID, vdMode, vdMeta)...)
 	env = append(env, builtinEnv.Env...)
+	env = append(env, stageAttributionEnv(lease, env)...)
 	defer desktopgate.ReleaseOwnerFromEnv(lease.RunID)
+	defer e.recordStageRunStart(lease, record.WorkspaceID)()
 	model := lease.Model
 	officialEnv, officialModel, err := e.officialRuntimeEnv(lease, record.WorkspaceID)
 	if err != nil {
@@ -755,8 +766,12 @@ func (e *Executor) runLease(ctx context.Context, lease *v1.RunLease) error {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = session.CloseInput()
+			e.stopSession(session, lease.RunID)
 			_ = session.Wait()
+			if events != nil {
+				for range events {
+				}
+			}
 			if stop == stopCancelled {
 				e.finishWithCancel(record, lease)
 				return nil
@@ -1576,8 +1591,23 @@ func (e *Executor) foregroundEnv(lease *v1.RunLease) []string {
 	if lease != nil && strings.TrimSpace(lease.RunID) != "" {
 		env = append(env, desktopgate.EnvOwner+"="+lease.RunID)
 	}
+	if lease != nil && strings.TrimSpace(lease.AgentID) != "" {
+		env = append(env, desktopgate.EnvAgentID+"="+strings.TrimSpace(lease.AgentID))
+	}
+	if lease != nil && strings.TrimSpace(lease.AgentName) != "" {
+		env = append(env, desktopgate.EnvAgentName+"="+strings.TrimSpace(lease.AgentName))
+	}
+	if lease != nil && strings.TrimSpace(lease.TopicID) != "" {
+		env = append(env, desktopgate.EnvTopicID+"="+strings.TrimSpace(lease.TopicID))
+	}
+	if lease != nil && strings.TrimSpace(lease.TopicTitle) != "" {
+		env = append(env, desktopgate.EnvTopicTitle+"="+strings.TrimSpace(lease.TopicTitle))
+	}
 	if strings.TrimSpace(e.opts.RealAgentDesktop) != "" {
 		env = append(env, desktopgate.EnvRealBin+"="+e.opts.RealAgentDesktop)
+	}
+	if strings.TrimSpace(e.opts.RealAgentBrowser) != "" {
+		env = append(env, desktopgate.EnvRealBrowserBin+"="+e.opts.RealAgentBrowser)
 	}
 	return env
 }
@@ -1590,8 +1620,8 @@ const officialProviderID = "podgents"
 // the key never appears on the command line or in the generated file's plain text.
 const officialModelAPIKeyEnv = "PODGENTS_MODEL_API_KEY"
 
-// officialRuntimeEnv writes the workspace model endpoint into a private per-Agent home and returns
-// the environment this run needs plus the model reference to pass to the tool.
+// officialRuntimeEnv writes the workspace model endpoint and default Pi settings into a private
+// per-Agent home, returning the environment this run needs plus the model reference for the tool.
 func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([]string, string, error) {
 	if lease == nil || lease.Execution == nil || lease.Execution.ModelService == nil {
 		return nil, "", nil
@@ -1622,7 +1652,10 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 	if err != nil {
 		return nil, "", err
 	}
-	if err := os.WriteFile(filepath.Join(home, "models.json"), encoded, 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(home, "models.json"), encoded, 0o600); err != nil {
+		return nil, "", err
+	}
+	if err := ensureOfficialPiSettings(home, e.opts.BundledTools[tools.Pi]); err != nil {
 		return nil, "", err
 	}
 	model := strings.TrimSpace(lease.Model)
@@ -1636,6 +1669,90 @@ func (e *Executor) officialRuntimeEnv(lease *v1.RunLease, workspaceID string) ([
 		"PI_CODING_AGENT_DIR=" + home,
 		officialModelAPIKeyEnv + "=" + service.APIKey,
 	}, model, nil
+}
+
+// ensureOfficialPiSettings sets defaults only in the managed per-Agent Pi home.
+func ensureOfficialPiSettings(home, bundledPi string) error {
+	path := filepath.Join(home, "settings.json")
+	settings := map[string]any{}
+	if data, err := os.ReadFile(path); err == nil {
+		if len(strings.TrimSpace(string(data))) > 0 {
+			var existing map[string]any
+			if json.Unmarshal(data, &existing) == nil && existing != nil {
+				settings = existing
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	changed := false
+	if _, ok := settings["defaultTools"].([]any); !ok {
+		settings["defaultTools"] = []string{"+codemode"}
+		changed = true
+	}
+	current, _ := settings["shellPath"].(string)
+	if shell := bundledPiShell(bundledPi, current); shell != "" {
+		settings["shellPath"] = shell
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+
+	encoded, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	return writeFileAtomic(path, encoded, 0o600)
+}
+
+// Use the Git Bash launcher directly: Windows PATH lookup can pick WSL or misread
+// localized installation paths. Only replace the bundled default when the app moves.
+func bundledPiShell(pi, current string) string {
+	if !filepath.IsAbs(pi) || filepath.Base(pi) != "pi.exe" {
+		return ""
+	}
+	shell := filepath.Join(filepath.Dir(pi), "..", "bash", "bin", "bash.exe")
+	if current == shell || (current != "" && !strings.HasSuffix(filepath.ToSlash(current), "/runtime/bash/bin/bash.exe")) {
+		return ""
+	}
+	if info, err := os.Stat(shell); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return shell
+}
+
+// writeFileAtomic writes data to a temporary file in the target directory and renames it into place.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tempPath := temp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tempPath)
+		}
+	}()
+	if err := temp.Chmod(perm); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
 }
 
 // modelCatalog converts the workspace models into the tool's model entry shape. Cost is omitted:
@@ -1815,9 +1932,33 @@ func classifyToolFailure(waitErr error, errorText string, resumed bool) (reason,
 		strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "http 401"):
 		return ReasonAuthExpired, "tool", true, "retry_run"
+	case isInvalidModelMessage(lower):
+		return ReasonToolStartFailed, "spawn", false, ReasonToolStartFailed
+	case isTransientModelInitMessage(lower):
+		return ReasonToolStartFailed, "spawn", true, "retry_run"
 	default:
 		return ReasonToolExited, "tool", true, "retry_run"
 	}
+}
+
+func isInvalidModelMessage(lower string) bool {
+	return strings.Contains(lower, "acp invalid model")
+}
+
+func isTransientModelInitMessage(lower string) bool {
+	patterns := []string{
+		"acp model catalog unavailable",
+		"acp model unavailable",
+		"acp model selection failed",
+		"failed to construct executor: plan model not specified",
+		"tls handshake timeout",
+	}
+	for _, p := range patterns {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func isContextOverflowMessage(lower string) bool {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 
+import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "@/components/site/SiteChrome";
 import { Markdown } from "@/components/topics/Markdown";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
@@ -323,8 +324,11 @@ function buildLocalUpdateCommand(): string {
 }
 
 function buildReleaseInstallCommand(version?: string): string {
-  const suffix = version?.trim() ? ` -s -- --version ${version.trim()}` : "";
-  return `curl -fsSL https://github.com/podgents/podgents/releases/latest/download/install-desktop.sh | bash${suffix}`;
+  const args = ["--feed", DEFAULT_DESKTOP_DOWNLOAD_URL];
+  if (version?.trim()) {
+    args.push("--version", version.trim());
+  }
+  return `curl -fsSL ${DEFAULT_DESKTOP_DOWNLOAD_URL}/install-desktop.sh | bash -s -- ${args.join(" ")}`;
 }
 
 function isRebuildState(state: AppUpdateState): boolean {

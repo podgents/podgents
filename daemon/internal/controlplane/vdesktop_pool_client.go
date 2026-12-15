@@ -79,6 +79,7 @@ func (c *Client) UploadVDesktopPayload(ctx context.Context, commandID string, bo
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return decodeError(resp.StatusCode, raw)
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 

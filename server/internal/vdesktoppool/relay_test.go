@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -61,6 +62,41 @@ func TestRelayHubDispatchClaimPayloadAndComplete(t *testing.T) {
 	}
 }
 
+func TestRelayHubWaitingClaimFollowsRecreatedQueue(t *testing.T) {
+	for _, cleanup := range []string{"remove", "sweep"} {
+		t.Run(cleanup, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := NewRelayHub(time.Now)
+				ctx := t.Context()
+				// Another worker has already claimed the last command.
+				previous := &relayEntry{claimed: true, expiresAt: time.Now().Add(time.Minute)}
+				hub.commands["old"] = previous
+				hub.queueLocked("machine")
+				go func() {
+					cmd, err := hub.Claim(ctx, "ws", "machine", 25*time.Second)
+					if err != nil || cmd == nil {
+						t.Errorf("waiting claim: cmd=%v err=%v", cmd, err)
+						return
+					}
+					if err := hub.Complete("ws", "machine", cmd.ID, v1.VirtualDesktopCommandResult{OK: true}); err != nil {
+						t.Error(err)
+					}
+				}()
+				synctest.Wait()
+				if cleanup == "remove" {
+					hub.removeCommand("old", "machine", previous)
+				} else {
+					hub.SweepExpired()
+				}
+				res, _, err := hub.Dispatch(ctx, "ws", "machine", v1.VirtualDesktopCommand{}, nil, 20*time.Second)
+				if err != nil || !res.OK {
+					t.Fatalf("dispatch after cleanup: result=%+v err=%v", res, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRelayHubClaimTimeoutWhenNoDaemon(t *testing.T) {
 	hub := NewRelayHub(time.Now)
 	_, _, err := hub.Dispatch(context.Background(), "ws-1", "m-offline", v1.VirtualDesktopCommand{
@@ -70,5 +106,16 @@ func TestRelayHubClaimTimeoutWhenNoDaemon(t *testing.T) {
 	}, nil, 40*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected timeout error when no daemon claims command")
+	}
+}
+
+func TestBuildPoolSummaryUsesServerDefaultImage(t *testing.T) {
+	cfgRaw := []byte(`{"enabled":true,"max_instances":2}`)
+	summary := BuildPoolSummary(cfgRaw, nil, 0, 0, "registry.example.com/podgents-vdesktop:0.2.0")
+	if summary == nil {
+		t.Fatal("expected non-nil summary")
+	}
+	if summary.Image != "registry.example.com/podgents-vdesktop:0.2.0" {
+		t.Fatalf("summary.Image = %q, want custom default", summary.Image)
 	}
 }

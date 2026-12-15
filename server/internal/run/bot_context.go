@@ -38,6 +38,12 @@ type BotMemoryRecaller interface {
 	RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]BotRecalledMemory, error)
 }
 
+// BotMemoryDistiller optionally distills durable long-term memories from a retired session archive.
+type BotMemoryDistiller interface {
+	DistillEnabled() bool
+	DistillArchiveTranscript(ctx context.Context, workspaceID, agentID, topicID string, startSeq, endSeq int64, transcript string)
+}
+
 type botPromptTodo struct {
 	ID            string
 	Title         string
@@ -98,11 +104,11 @@ type botPromptContext struct {
 
 func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
 	var enabled bool
-	var desktopPreference, desktopSource string
+	var desktopPreference, desktopSource, desktopMachineID string
 	err := s.pool.QueryRow(ctx, `
-		SELECT enabled, desktop_preference, coalesce(desktop_source, 'auto')
+		SELECT enabled, desktop_preference, coalesce(desktop_source, 'auto'), coalesce(desktop_machine_id::text, '')
 		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, agentID).Scan(&enabled, &desktopPreference, &desktopSource)
+		workspaceID, agentID).Scan(&enabled, &desktopPreference, &desktopSource, &desktopMachineID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, unavailable()
 	}
@@ -147,7 +153,7 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 		return nil, nil
 	}
 
-	poolReady, activeDesktopID, _, _ := s.inspectBotRemotePool(ctx, workspaceID, agentID)
+	poolReady, activeDesktopID, _, _ := s.inspectBotRemotePool(ctx, workspaceID, agentID, desktopMachineID)
 	out := &botPromptContext{
 		Enabled:             enabled,
 		DesktopPreference:   desktopPreference,
@@ -377,6 +383,8 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 			topicRef = "<topic_id>"
 		}
 		b.WriteString(fmt.Sprintf("- 历史回溯：`podgents bot archive list|search|messages %s` / `podgents topic message list %s --after-sequence <n> --to-sequence <m> [--query \"...\"]`\n", agentID, topicRef))
+	} else if ctx.Enabled {
+		b.WriteString(fmt.Sprintf("- 历史回溯：`podgents bot archive list|search|messages %s`（检索主会话阶段归档）\n", agentID))
 	}
 	b.WriteString(fmt.Sprintf("- 待办：`podgents bot todo list|add|done|remove %s`\n", agentID))
 	b.WriteString(fmt.Sprintf("- 延迟跟进：`podgents bot followup list|add|cancel %s`（`--in 20m` / `--at <RFC3339>` / `--todo <id>`）\n", agentID))
@@ -397,21 +405,35 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 	return b.String()
 }
 
-func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID string) (poolReady bool, desktopID, machineID, resolution string) {
+func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID, desktopMachineID string) (poolReady bool, desktopID, machineID, resolution string) {
 	if s.pool == nil || workspaceID == "" || agentID == "" {
 		return false, "", "", ""
 	}
 	cutoff := s.now().UTC().Add(-90 * time.Second)
-	_ = s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM machines
-			WHERE workspace_id = $1
-			  AND revoked_at IS NULL
-			  AND kind <> 'official'
-			  AND last_seen_at >= $2
-			  AND coalesce((virtual_desktop_pool_config->>'enabled')::boolean, false) = true
-			  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
-		)`, workspaceID, cutoff).Scan(&poolReady)
+	if desktopMachineID != "" {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM machines
+				WHERE workspace_id = $1
+				  AND id = $2
+				  AND revoked_at IS NULL
+				  AND kind <> 'official'
+				  AND last_seen_at >= $3
+				  AND coalesce((virtual_desktop_pool_config->>'enabled')::boolean, false) = true
+				  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
+			)`, workspaceID, desktopMachineID, cutoff).Scan(&poolReady)
+	} else {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM machines
+				WHERE workspace_id = $1
+				  AND revoked_at IS NULL
+				  AND kind <> 'official'
+				  AND last_seen_at >= $2
+				  AND coalesce((virtual_desktop_pool_config->>'enabled')::boolean, false) = true
+				  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
+			)`, workspaceID, cutoff).Scan(&poolReady)
+	}
 	_ = s.pool.QueryRow(ctx, `
 		SELECT id::text, machine_id::text, resolution
 		FROM virtual_desktop_instances
@@ -425,18 +447,18 @@ func (s *Service) resolveRunVirtualDesktop(ctx context.Context, workspaceID, age
 		return nil
 	}
 	var botEnabled bool
-	var source string
+	var source, desktopMachineID string
 	if err := s.pool.QueryRow(ctx, `
-		SELECT enabled, coalesce(desktop_source, 'auto')
+		SELECT enabled, coalesce(desktop_source, 'auto'), coalesce(desktop_machine_id::text, '')
 		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, agentID).Scan(&botEnabled, &source); err != nil || !botEnabled {
+		workspaceID, agentID).Scan(&botEnabled, &source, &desktopMachineID); err != nil || !botEnabled {
 		return nil
 	}
 	var machineKind string
 	_ = s.pool.QueryRow(ctx, `
 		SELECT kind FROM machines WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, machineID).Scan(&machineKind)
-	poolReady, desktopID, leaseMachineID, resolution := s.inspectBotRemotePool(ctx, workspaceID, agentID)
+	poolReady, desktopID, leaseMachineID, resolution := s.inspectBotRemotePool(ctx, workspaceID, agentID, desktopMachineID)
 
 	mode := v1.VirtualDesktopModeNone
 	if machineKind == "official" {
@@ -452,7 +474,13 @@ func (s *Service) resolveRunVirtualDesktop(ctx context.Context, workspaceID, age
 				mode = v1.VirtualDesktopModeRemote
 			}
 		default:
-			mode = v1.VirtualDesktopModeAuto
+			if desktopMachineID != "" {
+				if poolReady || desktopID != "" {
+					mode = v1.VirtualDesktopModeRemote
+				}
+			} else {
+				mode = v1.VirtualDesktopModeAuto
+			}
 		}
 	}
 	return &v1.RunVirtualDesktop{

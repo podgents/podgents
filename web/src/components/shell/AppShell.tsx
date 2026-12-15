@@ -22,10 +22,11 @@ import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPa
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import {
   DesktopLiveStageProvider,
-  EmbeddedLiveStageDock,
+  ForegroundRequestToastHost,
   TopbarLiveStagePill,
 } from "@/components/shell/DesktopLiveStageHost"
 import { NotificationBell, NotificationDrawer } from "@/components/shell/NotificationCenter"
+import { TopicDrawer } from "@/components/shell/TopicDrawer"
 import { DEFAULT_NAV, visibleNav } from "@/components/shell/nav"
 import { NewTopicButton } from "@/components/shell/NewTopicButton"
 import { Button } from "@/components/ui/button"
@@ -58,6 +59,7 @@ import { desktopBridge } from "@/lib/desktop"
 import { navigate } from "@/lib/router"
 import { useOptionalSession } from "@/lib/session"
 import { cn } from "@/lib/cn"
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload"
 import { usePreferences } from "@/providers/preferences"
 import { useUnread } from "@/providers/unread"
 
@@ -163,12 +165,13 @@ export function AppFrame({
             </header>
 
             <div className="min-h-0 flex-1 overflow-auto">{children}</div>
-            <EmbeddedLiveStageDock hasDesktopHeader={desktopHeader} />
+            <ForegroundRequestToastHost />
           </SidebarInset>
 
           <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
           <NotificationDrawer />
           <BotDrawer />
+          <TopicDrawer />
         </SidebarProvider>
       </DesktopLiveStageProvider>
     </CrumbContext.Provider>
@@ -444,12 +447,14 @@ function AccountMenu({
   const menuWidth = useSidebarMenuWidth()
   const desktop = desktopBridge()
   const { isMobile, setOpenMobile } = useSidebar()
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({ downloadUrl })
   const closeDrawer = () => {
     if (isMobile) setOpenMobile(false)
   }
 
   return (
-    <Menu
+    <>
+      <Menu
       align="start"
       className="w-full"
       panelClassName={menuWidth}
@@ -520,7 +525,8 @@ function AccountMenu({
               icon={<MonitorDown className="ic" aria-hidden="true" />}
               onSelect={() => {
                 close()
-                window.open(downloadUrl, "_blank", "noopener,noreferrer")
+                closeDrawer()
+                openDownload()
               }}
             >
               {t("desktop.download")}
@@ -556,7 +562,9 @@ function AccountMenu({
           ) : null}
         </>
       )}
-    </Menu>
+      </Menu>
+      {fallbackModal}
+    </>
   )
 }
 

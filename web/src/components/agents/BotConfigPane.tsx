@@ -8,6 +8,7 @@ import { memberName } from "@/components/settings/shared";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { StatusDot } from "@/components/ui/pill";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatePanel } from "@/components/ui/state-panel";
 import { Switch } from "@/components/ui/switch";
@@ -36,7 +37,7 @@ import {
   type BotUpdateInput,
   type BotView,
 } from "@/lib/bot";
-import type { Agent } from "@/lib/catalog";
+import type { Agent, Machine } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import { ApiFailure } from "@/lib/errors";
 import { listTimeZones } from "@/lib/format";
@@ -45,9 +46,11 @@ import type { Member } from "@/lib/identity";
 import { errorReasonKey } from "@/lib/messages";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { releaseBotVirtualDesktop } from "@/lib/vdesktop";
 import { usePreferences } from "@/providers/preferences";
 
 const DEFAULT_SLOT_SENTINEL = "__default__";
+const AUTO_HOST_SENTINEL = "__auto__";
 const HEARTBEAT_PRESETS = [
   { minutes: 15, label: "15m" },
   { minutes: 30, label: "30m" },
@@ -70,6 +73,7 @@ interface BotDraft {
   heartbeatPrompt: string;
   desktopPreference: BotDesktopPreference;
   desktopSource: BotDesktopSource;
+  desktopMachineId: string;
 }
 
 function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): BotDraft {
@@ -89,6 +93,7 @@ function draftFromView(view: BotView, fallbackTimeZone: string, agent: Agent): B
     heartbeatPrompt: view.heartbeat_prompt ?? "",
     desktopPreference: view.desktop_preference ?? DEFAULT_DESKTOP_PREFERENCE,
     desktopSource: view.desktop_source ?? DEFAULT_DESKTOP_SOURCE,
+    desktopMachineId: view.desktop_machine_id ?? "",
   };
 }
 
@@ -112,6 +117,7 @@ function countDraftChanges(base: BotDraft, draft: BotDraft): number {
   if (base.heartbeatPrompt !== draft.heartbeatPrompt) count += 1;
   if (base.desktopPreference !== draft.desktopPreference) count += 1;
   if (base.desktopSource !== draft.desktopSource) count += 1;
+  if (base.desktopMachineId !== draft.desktopMachineId) count += 1;
   return count;
 }
 
@@ -146,6 +152,8 @@ export interface BotConfigPaneProps {
   virtualDesktopEnabled?: boolean;
   /** True when at least one machine in the workspace has the remote virtual desktop pool enabled. */
   workspacePoolEnabled?: boolean;
+  /** Workspace machines used to populate the optional fixed virtual desktop host selector. */
+  machines?: Machine[];
   /** Optional parent-held draft so unsaved edits survive switching sections and closing the drawer. */
   draftSession?: BotConfigDraftSession | null;
   onDraftSessionChange?: (next: BotConfigDraftSession | null) => void;
@@ -169,6 +177,7 @@ export function BotConfigPane({
   botView,
   virtualDesktopEnabled = false,
   workspacePoolEnabled = false,
+  machines = [],
   draftSession,
   onDraftSessionChange,
   onReloadBot,
@@ -212,6 +221,7 @@ export function BotConfigPane({
 
   const [toggling, setToggling] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [releasingLease, setReleasingLease] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
   const reloadServer = useCallback(() => {
@@ -257,6 +267,7 @@ export function BotConfigPane({
   const slots = agent.runtime_pool?.slots ?? [];
   const zones = useMemo(() => listTimeZones(draft?.quietTimezone || profileZone || "UTC"), [draft?.quietTimezone, profileZone]);
   const agentUnavailable = !agent.enabled || Boolean(agent.archived_at);
+  const privateRequired = agent.public && !view?.enabled;
   const readOnly = !canManage || agentUnavailable;
 
   const changes = base && draft ? countDraftChanges(base, draft) : 0;
@@ -284,7 +295,7 @@ export function BotConfigPane({
     return undefined;
   }, [draft, t]);
 
-  // Server enforces `delegated_by` may only keep the current delegator or switch to the caller.
+  // Bots are private-only and always delegate to the agent creator.
   const memberOptions = useMemo(() => {
     const labelFor = (id: string) => {
       const found = members.find((item) => item.user_id === id);
@@ -293,22 +304,12 @@ export function BotConfigPane({
       if (id === currentUserId && session.user?.display_name) return session.user.display_name;
       return id.slice(0, 8);
     };
-    const allowed: string[] = [];
-    const add = (id: string | undefined) => {
-      if (id && !allowed.includes(id)) allowed.push(id);
-    };
-    if (!agent.public) {
-      add(view?.delegated_by || agent.created_by);
-    } else {
-      add(view?.delegated_by || agent.created_by);
-      add(currentUserId);
-      add(draft?.delegatedBy);
-    }
-    return allowed.map((id) => ({ id, label: labelFor(id) }));
-  }, [members, agent.public, agent.created_by, view?.delegated_by, view?.delegated_by_name, currentUserId, session.user?.display_name, draft?.delegatedBy]);
+    const ownerId = view?.delegated_by || agent.created_by;
+    return ownerId ? [{ id: ownerId, label: labelFor(ownerId) }] : [];
+  }, [members, agent.created_by, view?.delegated_by, view?.delegated_by_name, currentUserId, session.user?.display_name]);
 
   const toggleEnabled = async (nextEnabled: boolean) => {
-    if (!view || !workspaceId || toggling || readOnly) return;
+    if (!view || !workspaceId || toggling || readOnly || (nextEnabled && privateRequired)) return;
     setToggling(true);
     setFailure(null);
     try {
@@ -370,9 +371,6 @@ export function BotConfigPane({
     setSaving(true);
     setFailure(null);
     const body: BotUpdateInput = {};
-    if (agent.public && draft.delegatedBy !== base.delegatedBy && draft.delegatedBy) {
-      body.delegated_by = draft.delegatedBy;
-    }
     if (draft.wakeSlotId !== base.wakeSlotId) {
       body.wake_slot_id = draft.wakeSlotId;
     }
@@ -413,6 +411,9 @@ export function BotConfigPane({
     }
     if (draft.desktopSource !== base.desktopSource) {
       body.desktop_source = draft.desktopSource;
+    }
+    if (draft.desktopMachineId !== base.desktopMachineId) {
+      body.desktop_machine_id = draft.desktopSource === "local" ? "" : draft.desktopMachineId;
     }
 
     const ifMatch = targetVersion ?? activeSession.baseVersion;
@@ -477,6 +478,59 @@ export function BotConfigPane({
     setFailure(null);
   };
 
+  const poolMachines = useMemo(() => {
+    const rank = (machine: Machine) => {
+      if (machine.daemon_state === "online" && machine.virtual_desktop_pool?.docker_available) return 0;
+      if (machine.daemon_state === "online") return 1;
+      return 2;
+    };
+    return machines
+      .filter((machine) => Boolean(machine.virtual_desktop_pool?.enabled) && !machine.revocation_reason)
+      .sort((a, b) => rank(a) - rank(b) || (a.name || a.id).localeCompare(b.name || b.id));
+  }, [machines]);
+
+  const showDesktopHostPicker = Boolean(
+    draft &&
+      draft.desktopSource !== "local" &&
+      (workspacePoolEnabled || poolMachines.length > 0 || Boolean(draft.desktopMachineId)),
+  );
+  const leasedInstance = view?.status.virtual_desktop?.instance ?? null;
+  const leaseHostMismatch = Boolean(
+    draft &&
+      leasedInstance &&
+      draft.desktopSource !== "local" &&
+      draft.desktopMachineId &&
+      leasedInstance.machine_id !== draft.desktopMachineId,
+  );
+
+  const releaseLeasedDesktop = async () => {
+    if (!workspaceId || releasingLease || readOnly) return;
+    setReleasingLease(true);
+    setFailure(null);
+    try {
+      const nextSummary = await releaseBotVirtualDesktop(session.config, agent.id, workspaceId);
+      setLocalView((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: {
+                ...prev.status,
+                virtual_desktop: nextSummary,
+              },
+            }
+          : prev,
+      );
+      reloadServer();
+      toast({ message: t("bot.config.releaseLeaseToast") });
+    } catch (error) {
+      const err = error instanceof ApiFailure ? error : null;
+      const reason = err ? errorReasonKey(err.code, err.details?.reason) : null;
+      toast({ message: t(reason ?? err?.messageKey ?? "error.internal_error"), tone: "error" });
+    } finally {
+      setReleasingLease(false);
+    }
+  };
+
   if (fetched.loading && !view) {
     return <StatePanel kind="loading" title={t("common.loading")} />;
   }
@@ -515,9 +569,11 @@ export function BotConfigPane({
             </div>
             {agentUnavailable ? (
               <span className="mt-0.5 block text-tiny text-warn">{t("bot.config.agentUnavailable")}</span>
+            ) : privateRequired ? (
+              <span className="mt-0.5 block text-tiny text-warn">{t("bot.config.privateOnly")}</span>
             ) : null}
           </div>
-          {showOpenWorkbench && view.enabled && !agent.archived_at ? (
+          {showOpenWorkbench && view.enabled && !agent.archived_at && agent.can_use ? (
             <Button
               size="sm"
               variant="default"
@@ -530,7 +586,7 @@ export function BotConfigPane({
           ) : null}
           <Switch
             checked={view.enabled}
-            disabled={readOnly || toggling}
+            disabled={readOnly || toggling || privateRequired || (!view.enabled && !agent.can_use)}
             aria-label={t("bot.config.toggle")}
             onCheckedChange={(checked) => void toggleEnabled(checked)}
           />
@@ -572,16 +628,14 @@ export function BotConfigPane({
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-center gap-1.5 text-small font-medium text-ink">
                   <span>{t("bot.config.delegatedBy")}</span>
-                  {!agent.public ? (
-                    <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
-                      <Lock className="h-2.5 w-2.5" aria-hidden="true" />
-                      {t("bot.config.delegatedByPrivate")}
-                    </span>
-                  ) : null}
+                  <span className="inline-flex items-center gap-1 rounded-pill bg-surface-3 px-1.5 py-0.5 text-[11px] font-normal text-ink-3">
+                    <Lock className="h-2.5 w-2.5" aria-hidden="true" />
+                    {t("bot.config.delegatedByPrivate")}
+                  </span>
                 </label>
                 <Select
                   value={draft.delegatedBy || undefined}
-                  disabled={readOnly || !agent.public || memberOptions.length <= 1}
+                  disabled
                   onValueChange={(value) => update({ delegatedBy: value })}
                 >
                   <SelectTrigger aria-label={t("bot.config.delegatedBy")}>
@@ -643,13 +697,20 @@ export function BotConfigPane({
                 </div>
               ) : null}
               {agent.runtime_kind !== "official" &&
-              (workspacePoolEnabled || draft.desktopSource !== DEFAULT_DESKTOP_SOURCE) ? (
+              (workspacePoolEnabled || poolMachines.length > 0 || draft.desktopSource !== DEFAULT_DESKTOP_SOURCE) ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-small font-medium text-ink">{t("bot.config.desktopSource")}</span>
                   <Select
                     value={draft.desktopSource}
                     disabled={readOnly}
-                    onValueChange={(value) => update({ desktopSource: value as BotDesktopSource })}
+                    onValueChange={(value) => {
+                      const nextSource = value as BotDesktopSource;
+                      update(
+                        nextSource === "local"
+                          ? { desktopSource: nextSource, desktopMachineId: "" }
+                          : { desktopSource: nextSource },
+                      );
+                    }}
                   >
                     <SelectTrigger aria-label={t("bot.config.desktopSource")}>
                       <SelectValue />
@@ -660,6 +721,88 @@ export function BotConfigPane({
                       <SelectItem value="pool">{t("bot.config.desktopSource.pool")}</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+              ) : null}
+              {showDesktopHostPicker ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-small font-medium text-ink">{t("bot.config.desktopMachine")}</span>
+                  <Select
+                    value={draft.desktopMachineId || AUTO_HOST_SENTINEL}
+                    disabled={readOnly}
+                    onValueChange={(value) =>
+                      update({ desktopMachineId: value === AUTO_HOST_SENTINEL ? "" : value })
+                    }
+                  >
+                    <SelectTrigger aria-label={t("bot.config.desktopMachine")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={AUTO_HOST_SENTINEL}>{t("bot.config.desktopMachineAuto")}</SelectItem>
+                      {poolMachines.map((machine) => {
+                        const pool = machine.virtual_desktop_pool;
+                        const used = pool?.active_instances ?? 0;
+                        const max = pool?.max_instances ?? 0;
+                        const online = machine.daemon_state === "online";
+                        const dockerOK = Boolean(pool?.docker_available);
+                        const tone = online && dockerOK ? "ok" : online ? "warn" : "off";
+                        const meta = !online
+                          ? `${t("bot.desktop.offline")} · ${used}/${max}`
+                          : !dockerOK
+                            ? `${t("bot.config.desktopMachineNoDocker")} · ${used}/${max}`
+                            : `${used}/${max}`;
+                        return (
+                          <SelectItem key={machine.id} value={machine.id}>
+                            <span className="inline-flex min-w-0 items-center gap-2">
+                              <StatusDot tone={tone} className="h-1.5 w-1.5 flex-none" />
+                              <span className="truncate">{machine.name || machine.hostname || machine.id.slice(0, 8)}</span>
+                              <span className="flex-none font-mono text-micro text-ink-3 tabular-nums">{meta}</span>
+                            </span>
+                          </SelectItem>
+                        );
+                      })}
+                      {draft.desktopMachineId && !poolMachines.some((machine) => machine.id === draft.desktopMachineId) ? (
+                        <SelectItem value={draft.desktopMachineId}>
+                          <span className="inline-flex min-w-0 items-center gap-2">
+                            <StatusDot tone="off" className="h-1.5 w-1.5 flex-none" />
+                            <span className="truncate">
+                              {machines.find((machine) => machine.id === draft.desktopMachineId)?.name ||
+                                view.status.virtual_desktop?.pinned_machine_name ||
+                                draft.desktopMachineId.slice(0, 8)}
+                            </span>
+                            <span className="flex-none text-micro text-ink-3">
+                              {t("bot.config.desktopMachineUnavailable")}
+                            </span>
+                          </span>
+                        </SelectItem>
+                      ) : null}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ) : null}
+              {leaseHostMismatch && leasedInstance ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-warn-line bg-warn-bg px-3 py-2 text-micro text-warn sm:col-span-2"
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                    <AlertTriangle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
+                    <span className="truncate">
+                      {t("bot.config.desktopMachineLeaseMismatch", {
+                        host: leasedInstance.machine_name || leasedInstance.machine_id.slice(0, 8),
+                      })}
+                    </span>
+                  </span>
+                  {!readOnly ? (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      className="h-7 px-2.5 text-micro"
+                      disabled={releasingLease}
+                      onClick={() => void releaseLeasedDesktop()}
+                    >
+                      {t("bot.config.releaseLease")}
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
             </div>

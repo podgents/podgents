@@ -41,6 +41,23 @@ var initCategraf sync.Once
 // defaultHostInputs are collected automatically on every enrolled machine.
 var defaultHostInputs = []string{"cpu", "mem", "disk", "diskio", "net", "system", "processes"}
 
+// hostInputPlugins lists host-local Categraf plugins that run on every targeted machine.
+var hostInputPlugins = map[string]bool{
+	"cpu":       true,
+	"mem":       true,
+	"disk":      true,
+	"diskio":    true,
+	"net":       true,
+	"system":    true,
+	"processes": true,
+	"procstat":  true,
+	"docker":    true,
+}
+
+func isHostInputPlugin(plugin string) bool {
+	return hostInputPlugins[plugin]
+}
+
 // supportedInputs lists all Categraf plugins compiled into the daemon.
 var supportedInputs = map[string]bool{
 	"cpu":           true,
@@ -184,15 +201,23 @@ func prepareManagedCategraf(c v1.CollectorConfig) ([]collector, []string, error)
 			"podgents_plugin":    p.Plugin,
 			"podgents_config_id": p.ID,
 		}
+		pluginSettings := settings
 		if p.ScopeKind != "" {
 			extraLabels["podgents_scope_kind"] = p.ScopeKind
 			if p.ScopeKind != "workspace" {
 				extraLabels["podgents_target_kind"] = p.ScopeKind
+			} else if !isHostInputPlugin(p.Plugin) {
+				extraLabels["podgents_target_kind"] = "custom"
+				extraLabels["podgents_target_id"] = p.ID
 			}
 		}
 		if p.ScopeID != "" {
 			extraLabels["podgents_scope_id"] = p.ScopeID
 			extraLabels["podgents_target_id"] = p.ScopeID
+		}
+		if !isHostInputPlugin(p.Plugin) && p.ScopeKind != "machine" {
+			// Omit executor hostname on remote probes so failover does not split series.
+			pluginSettings.OmitHostname = true
 		}
 		for k, v := range p.Labels {
 			if k != "" && v != "" {
@@ -200,7 +225,7 @@ func prepareManagedCategraf(c v1.CollectorConfig) ([]collector, []string, error)
 			}
 		}
 		name := filepath.Join("input."+p.Plugin, p.ID+".toml")
-		job, err := buildCategrafJob(p.Plugin, name, []byte(p.TOML), interval, settings, extraLabels)
+		job, err := buildCategrafJob(p.Plugin, name, []byte(p.TOML), interval, pluginSettings, extraLabels)
 		if err != nil {
 			pluginErrors = append(pluginErrors, err.Error())
 			continue

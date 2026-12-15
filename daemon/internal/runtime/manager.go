@@ -49,6 +49,11 @@ type Manager struct {
 	ReloadInterval time.Duration
 	// ToolRefresh is how often tools are re-detected, avoiding login/help queries on every heartbeat.
 	ToolRefresh time.Duration
+	// ToolRetryRefresh is the initial retry interval when a tool probe fails or degrades.
+	ToolRetryRefresh time.Duration
+	// ToolDegradeThreshold is the number of consecutive non-ready probes required before a previously
+	// ready tool transitions to degraded state in reported snapshots.
+	ToolDegradeThreshold int
 	// QuotaRefresh is how often tool quotas are re-probed.
 	QuotaRefresh time.Duration
 	// DiscoverSkills reads local runtime skills; when nil, the user-level skill directory is scanned. Injectable for tests.
@@ -78,15 +83,15 @@ type Manager struct {
 	mu              sync.Mutex
 	refreshMu       sync.Mutex
 	quotaMu         sync.Mutex
-	detections      []tools.Detection
-	bundled         []tools.Detection
-	detectedAt      time.Time
+	toolCache       toolProbeCache
+	bundledCache    toolProbeCache
 	quotas          []v1.ToolQuota
 	quotasAt        time.Time
 	quotaRefreshing bool
 	// toolProbePending records the workspaces that asked for a tool re-detection.
 	// The result is the same for every workspace, but "re-detected" must be reported back to the workspace that asked.
 	toolProbePending map[string]bool
+	nowFunc          func() time.Time
 
 	loopsMu   sync.Mutex
 	loops     map[string]context.CancelFunc
@@ -103,13 +108,18 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.ReloadInterval = 10 * time.Second
 	}
 	if m.ToolRefresh <= 0 {
-		m.ToolRefresh = 5 * time.Minute
+		m.ToolRefresh = defaultToolRefresh
+	}
+	if m.ToolRetryRefresh <= 0 {
+		m.ToolRetryRefresh = defaultToolRetryRefresh
+	}
+	if m.ToolDegradeThreshold <= 0 {
+		m.ToolDegradeThreshold = defaultToolDegradeThreshold
 	}
 	if m.QuotaRefresh <= 0 {
 		m.QuotaRefresh = 2 * time.Minute
 	}
-	m.refreshTools(ctx)
-	m.triggerQuotaRefresh(ctx, m.detectionsSnapshot(), false)
+	m.triggerQuotaRefresh(ctx, m.ProbeTools(ctx), false)
 
 	m.loopsMu.Lock()
 	m.loops = map[string]context.CancelFunc{}
@@ -163,8 +173,8 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.loopsMu.Lock()
 		for workspaceID, cancel := range m.loops {
 			if !seen[workspaceID] {
+				// Only the exiting heartbeat removes its entry, before a replacement starts.
 				cancel()
-				delete(m.loops, workspaceID)
 			}
 		}
 		m.loopsMu.Unlock()
@@ -275,7 +285,7 @@ func (m *Manager) heartbeatLoop(ctx context.Context, workspaceID string) {
 
 // discoverRuntimeSkills reads the user-level skill directories; on failure it is treated as having no runtime skills.
 // The shared Agent Skills library is expanded for every installed tool, so each runtime lists it under its own switch.
-func (m *Manager) discoverRuntimeSkills() []tools.RuntimeSkill {
+func (m *Manager) discoverRuntimeSkills(ctx context.Context) []tools.RuntimeSkill {
 	if m.DiscoverSkills != nil {
 		return m.DiscoverSkills()
 	}
@@ -284,7 +294,7 @@ func (m *Manager) discoverRuntimeSkills() []tools.RuntimeSkill {
 		return nil
 	}
 	installed := make(map[tools.Tool]bool)
-	for _, detection := range m.detectionsSnapshot() {
+	for _, detection := range m.detectionsSnapshot(ctx) {
 		if detection.Installed {
 			installed[detection.Tool] = true
 		}
@@ -301,34 +311,21 @@ const SkillProbeInterval = 5 * time.Second
 // needs them (import dialog, agent skills page); the daemon scans local tool skill directories
 // and reports once, doing no scanning while idle.
 func (m *Manager) probeLoop(ctx context.Context, workspaceID string) {
-	ticker := time.NewTicker(SkillProbeInterval)
+	m.pollRegistration(ctx, workspaceID, SkillProbeInterval, "skill_probe_failed", m.claimAndReportSkills)
+}
+
+// The parent heartbeat owns the workspace lifetime. A missing or revoked registration
+// can be replaced before the parent notices, so both probes re-read it on every tick.
+func (m *Manager) pollRegistration(ctx context.Context, workspaceID string, interval time.Duration, failureEvent string, poll func(context.Context, registration.Registration) error) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
+	for ctx.Err() == nil {
 		item, ok, err := m.registration(workspaceID)
-		if err != nil || !ok {
-			return
-		}
-		// Skip probe polling while the heartbeat is backing off: avoid repeating requests and
-		// flooding logs every 5s while the control plane is unreachable; the heartbeat loop
-		// handles recovery and probing resumes after a successful heartbeat.
-		if item.State == "unreachable" {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+		if err == nil && ok && item.MachineToken != "" && item.State != "unreachable" {
+			if err := poll(ctx, item); err != nil && !errors.Is(err, ErrRevoked) {
+				m.log("debug", failureEvent, "workspace_id", workspaceID,
+					"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
 			}
-			continue
-		}
-		if err := m.claimAndReportSkills(ctx, item); err != nil {
-			if errors.Is(err, ErrRevoked) {
-				return
-			}
-			// Polling is frequent, so failures log at debug level to avoid log floods during outages; heartbeats record real disconnects.
-			m.log("debug", "skill_probe_failed", "workspace_id", item.WorkspaceID,
-				"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
 		}
 		select {
 		case <-ctx.Done():
@@ -393,15 +390,17 @@ func (m *Manager) claimAndReportSkills(ctx context.Context, item registration.Re
 	claim, err := client.ClaimSkillProbe(callCtx)
 	if err != nil {
 		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-			m.removeRevokedRegistration(item, err)
-			return ErrRevoked
+			if m.removeRevokedRegistration(item, err) {
+				return ErrRevoked
+			}
+			return nil
 		}
 		return err
 	}
 	if !claim.Requested {
 		return nil
 	}
-	return client.ReportSkillProbe(callCtx, probeReport(m.discoverRuntimeSkills(), claim.Paths),
+	return client.ReportSkillProbe(callCtx, probeReport(m.discoverRuntimeSkills(ctx), claim.Paths),
 		mcpReport(m.discoverMCPServers()))
 }
 
@@ -410,31 +409,7 @@ const BotWatcherInterval = 10 * time.Second
 
 // watcherLoop claims due command/file Bot watcher probes independently from skill probes and heartbeats.
 func (m *Manager) watcherLoop(ctx context.Context, workspaceID string) {
-	ticker := time.NewTicker(BotWatcherInterval)
-	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		item, ok, err := m.registration(workspaceID)
-		if err != nil || !ok {
-			return
-		}
-		if item.State != "unreachable" {
-			if err := m.claimAndReportBotWatcher(ctx, item); err != nil {
-				if errors.Is(err, ErrRevoked) {
-					return
-				}
-				m.log("debug", "bot_watcher_probe_failed", "workspace_id", item.WorkspaceID,
-					"error", registration.SanitizeError(errorSummary(err), item.MachineToken))
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+	m.pollRegistration(ctx, workspaceID, BotWatcherInterval, "bot_watcher_probe_failed", m.claimAndReportBotWatcher)
 }
 
 func (m *Manager) claimAndReportBotWatcher(ctx context.Context, item registration.Registration) error {
@@ -444,8 +419,10 @@ func (m *Manager) claimAndReportBotWatcher(ctx context.Context, item registratio
 	cancelClaim()
 	if err != nil {
 		if controlplane.IsMachineRevoked(err) || controlplane.IsMachineCredentialExpired(err) {
-			m.removeRevokedRegistration(item, err)
-			return ErrRevoked
+			if m.removeRevokedRegistration(item, err) {
+				return ErrRevoked
+			}
+			return nil
 		}
 		return err
 	}
@@ -492,7 +469,7 @@ const dormantAfterFailures = 12
 
 func (m *Manager) heartbeat(ctx context.Context, item registration.Registration) (heartbeatState, error) {
 	served := m.consumeToolProbe(ctx, item.WorkspaceID)
-	detections := m.detectionsSnapshot()
+	detections := m.detectionsSnapshot(ctx)
 	toolsPayload := convertDetections(detections)
 	quotasPayload := m.quotasSnapshot(detections)
 	client := controlplane.New(item.ControlPlaneURL, item.MachineToken, m.Config.ToolTimeout)
@@ -542,7 +519,7 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 			return heartbeatRevoked, ErrRevoked
 		}
 		message := registration.SanitizeError(errorSummary(err), item.MachineToken)
-		_ = m.Store.Update(item.WorkspaceID, func(current *registration.Registration) {
+		_ = m.Store.UpdateIfCurrent(item, func(current *registration.Registration) {
 			current.State = "unreachable"
 			current.LastError = message
 		})
@@ -582,7 +559,7 @@ func (m *Manager) heartbeat(ctx context.Context, item registration.Registration)
 		})
 	}
 	now := time.Now().UTC()
-	_ = m.Store.Update(item.WorkspaceID, func(current *registration.Registration) {
+	_ = m.Store.UpdateIfCurrent(item, func(current *registration.Registration) {
 		current.State = "active"
 		current.LastError = ""
 		current.LastHeartbeatAt = &now
@@ -620,18 +597,26 @@ func (m *Manager) repositoryCaches(workspaceID string) []controlplane.Repository
 }
 
 // removeRevokedRegistration deletes a server-revoked local registration and leaves an auditable record.
-func (m *Manager) removeRevokedRegistration(item registration.Registration, err error) {
+func (m *Manager) removeRevokedRegistration(item registration.Registration, err error) bool {
 	reason := "machine_revoked"
 	if controlplane.IsMachineCredentialExpired(err) {
 		reason = "machine_credential_expired"
 	}
-	_ = m.Store.Remove(item.WorkspaceID)
+	removed, removeErr := m.Store.RemoveIfCurrent(item)
+	if removeErr != nil {
+		m.log("warn", "registration_remove_failed", "workspace_id", item.WorkspaceID, "error", removeErr.Error())
+		return false
+	}
+	if !removed {
+		return false
+	}
 	_ = m.Ledger.Append(ledger.Entry{
 		Kind: ledger.KindRegistrationRevoked, WorkspaceID: item.WorkspaceID,
 		MachineID: item.MachineID, State: "removed",
 		Detail: map[string]any{"reason": reason, "note": "本机已删除该空间登记；需管理员重新生成接入指令后 enroll"},
 	})
 	m.log("warn", "registration_removed_locally", "workspace_id", item.WorkspaceID, "reason", reason)
+	return true
 }
 
 // consumeToolProbe runs a re-detection requested by the control plane before the beat, and reports whether this beat's catalog came from it.
@@ -647,10 +632,10 @@ func (m *Manager) consumeToolProbe(ctx context.Context, workspaceID string) bool
 	if !pending {
 		return false
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, m.toolProbeTimeout())
+	m.refreshToolsForced(ctx)
+	quotaCtx, cancel := context.WithTimeout(ctx, m.toolProbeTimeout())
 	defer cancel()
-	m.refreshTools(probeCtx)
-	m.refreshQuotas(probeCtx, m.detectionsSnapshot(), true)
+	m.refreshQuotas(quotaCtx, m.cachedDetections(), true)
 	return true
 }
 
@@ -671,48 +656,166 @@ func (m *Manager) toolProbePendingFor(workspaceID string) bool {
 	return m.toolProbePending[workspaceID]
 }
 
-// refreshTools re-detects tool capabilities. Detection failures are logged only and do not affect heartbeats.
-func (m *Manager) refreshTools(ctx context.Context) {
-	if m.Detector == nil {
-		return
+func (m *Manager) ensureToolCachesLocked() {
+	if m.toolCache.catalog == "" {
+		m.toolCache.catalog = "machine"
+	}
+	if m.bundledCache.catalog == "" {
+		m.bundledCache.catalog = "bundled"
+	}
+}
+
+func (m *Manager) fullRefreshDueLocked(now time.Time) bool {
+	fullInterval := m.toolRefreshInterval()
+	return (m.Detector != nil && m.toolCache.fullRefreshDue(now, fullInterval)) ||
+		(m.BundledDetector != nil && m.bundledCache.fullRefreshDue(now, fullInterval))
+}
+
+// ProbeTools shares the startup probe between the CLI summary and the first heartbeat.
+func (m *Manager) ProbeTools(ctx context.Context) []tools.Detection {
+	m.refreshToolsIfDue(ctx)
+	return m.cachedDetections()
+}
+
+// refreshToolsForced re-detects all tools and publishes the fresh results immediately without grace debounce.
+func (m *Manager) refreshToolsForced(ctx context.Context) {
+	m.refreshToolsInternal(ctx, true)
+}
+
+// refreshToolsIfDue runs a full refresh only if the cache is still expired after acquiring refreshMu.
+func (m *Manager) refreshToolsIfDue(ctx context.Context) bool {
+	return m.refreshToolsInternal(ctx, false)
+}
+
+func (m *Manager) refreshToolsInternal(ctx context.Context, force bool) bool {
+	if m.Detector == nil && m.BundledDetector == nil {
+		return false
 	}
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
-	detections := m.Detector.DetectAll(ctx)
-	var bundled []tools.Detection
-	if m.BundledDetector != nil {
-		bundled = m.BundledDetector.DetectAll(ctx)
+	if !force {
+		m.mu.Lock()
+		due := m.fullRefreshDueLocked(m.now())
+		m.mu.Unlock()
+		if !due {
+			return false
+		}
 	}
+	detections, detectDuration := m.detectAllIsolated(ctx, m.Detector)
+	bundled, bundledDuration := m.detectAllIsolated(ctx, m.BundledDetector)
+	if ctx.Err() != nil {
+		return false
+	}
+	now := m.now()
+	policy := m.toolPolicy()
+	var events []toolProbeEvent
 	m.mu.Lock()
-	m.detections = detections
-	m.bundled = bundled
-	m.detectedAt = time.Now()
+	m.ensureToolCachesLocked()
+	if m.Detector != nil {
+		ev, _ := m.toolCache.applyFull(detections, now, detectDuration, force, policy)
+		events = append(events, ev...)
+	}
+	if m.BundledDetector != nil {
+		ev, _ := m.bundledCache.applyFull(bundled, now, bundledDuration, force, policy)
+		events = append(events, ev...)
+	}
 	m.mu.Unlock()
+	m.logToolProbeEvents(events)
+	return true
+}
+
+// retryDegradedTools re-probes only tools whose retry timers are due, leaving healthy tools untouched.
+func (m *Manager) retryDegradedTools(ctx context.Context) bool {
+	if m.Detector == nil && m.BundledDetector == nil {
+		return false
+	}
+	m.refreshMu.Lock()
+	defer m.refreshMu.Unlock()
+
+	now := m.now()
+	m.mu.Lock()
+	m.ensureToolCachesLocked()
+	if m.fullRefreshDueLocked(now) {
+		m.mu.Unlock()
+		return false
+	}
+	var dueTools, dueBundled []tools.Tool
+	if m.Detector != nil {
+		dueTools = m.toolCache.dueRetryTools(now)
+	}
+	if m.BundledDetector != nil {
+		dueBundled = m.bundledCache.dueRetryTools(now)
+	}
+	m.mu.Unlock()
+	if len(dueTools) == 0 && len(dueBundled) == 0 {
+		return false
+	}
+
+	detections, detectDuration := m.detectSubsetIsolated(ctx, m.Detector, dueTools)
+	bundled, bundledDuration := m.detectSubsetIsolated(ctx, m.BundledDetector, dueBundled)
+	if ctx.Err() != nil {
+		return false
+	}
+
+	appliedAt := m.now()
+	policy := m.toolPolicy()
+	var events []toolProbeEvent
+	recovered := false
+	m.mu.Lock()
+	if len(detections) > 0 {
+		ev, rec := m.toolCache.applyPartial(detections, appliedAt, detectDuration, policy)
+		events = append(events, ev...)
+		recovered = recovered || rec
+	}
+	if len(bundled) > 0 {
+		ev, rec := m.bundledCache.applyPartial(bundled, appliedAt, bundledDuration, policy)
+		events = append(events, ev...)
+		recovered = recovered || rec
+	}
+	m.mu.Unlock()
+	m.logToolProbeEvents(events)
+	return recovered
+}
+
+func (m *Manager) cachedDetections() []tools.Detection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.toolCache.snapshot()
 }
 
 // bundledSnapshot returns the host-shipped tools reported with the next heartbeat.
 func (m *Manager) bundledSnapshot() []tools.Detection {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]tools.Detection(nil), m.bundled...)
+	return m.bundledCache.snapshot()
 }
 
-func (m *Manager) detectionsSnapshot() []tools.Detection {
-	m.mu.Lock()
-	needsRefresh := time.Since(m.detectedAt) > m.ToolRefresh || m.detections == nil
-	m.mu.Unlock()
-	if needsRefresh {
-		ctx, cancel := context.WithTimeout(context.Background(), m.toolProbeTimeout())
-		m.refreshTools(ctx)
-		cancel()
-		m.mu.Lock()
-		snap := append([]tools.Detection(nil), m.detections...)
-		m.mu.Unlock()
-		m.triggerQuotaRefresh(context.Background(), snap, false)
+func (m *Manager) detectionsSnapshot(ctx context.Context) []tools.Detection {
+	if m.Detector == nil && m.BundledDetector == nil {
+		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := m.now()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]tools.Detection(nil), m.detections...)
+	needsFull := m.fullRefreshDueLocked(now)
+	hasDueRetry := false
+	if !needsFull {
+		hasDueRetry = (m.Detector != nil && len(m.toolCache.dueRetryTools(now)) > 0) ||
+			(m.BundledDetector != nil && len(m.bundledCache.dueRetryTools(now)) > 0)
+	}
+	m.mu.Unlock()
+	if needsFull {
+		if m.refreshToolsIfDue(ctx) {
+			m.triggerQuotaRefresh(ctx, m.cachedDetections(), false)
+		}
+	} else if hasDueRetry {
+		if m.retryDegradedTools(ctx) {
+			m.triggerQuotaRefresh(ctx, m.cachedDetections(), false)
+		}
+	}
+	return m.cachedDetections()
 }
 
 func (m *Manager) refreshQuotas(ctx context.Context, detections []tools.Detection, force bool) {

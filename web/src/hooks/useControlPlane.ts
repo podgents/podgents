@@ -142,7 +142,7 @@ interface StreamState {
 type Action =
   | { type: "connect" }
   | { type: "status"; status: StreamStatus; failure?: ApiFailure }
-  | { type: "frame"; frame: StreamFrame }
+  | { type: "frame"; frame: StreamFrame; trackHeartbeat?: boolean }
   | { type: "reset"; reason: string; latestSequence: number }
   | { type: "offline"; failure: ApiFailure }
   | { type: "stalled" };
@@ -172,8 +172,16 @@ function reducer(state: StreamState, action: Action): StreamState {
     case "frame": {
       const frame = action.frame;
       if (frame.kind === "heartbeat") {
-        // Heartbeats do not advance the business cursor.
-        return { ...state, heartbeatAt: Date.now(), cursor: Math.max(state.cursor, frame.latestSequence) };
+        // Heartbeats do not advance the business cursor; avoid re-rendering subscribers unless heartbeat timestamps are requested.
+        const nextCursor = Math.max(state.cursor, frame.latestSequence);
+        if (!action.trackHeartbeat && nextCursor === state.cursor) {
+          return state;
+        }
+        return {
+          ...state,
+          ...(action.trackHeartbeat ? { heartbeatAt: Date.now() } : {}),
+          cursor: nextCursor,
+        };
       }
       if (frame.kind === "reset") {
         // Cursor invalid: rebuild the whole page instead of mixing old state with new events.
@@ -233,6 +241,8 @@ interface EventStreamOptions {
    * when the contract does not provide it, pass null (or omit) to disable — do not guess a default heartbeat.
    */
   stallTimeoutMs?: number | null;
+  /** Record `heartbeatAt` in React state (only needed by diagnostics views). */
+  trackHeartbeat?: boolean;
 }
 
 /**
@@ -250,6 +260,9 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
   const lastFrameAtRef = useRef(Date.now());
   const abortRef = useRef<(() => void) | null>(null);
   const stallTimeoutMs = options.stallTimeoutMs ?? null;
+  const trackHeartbeat = options.trackHeartbeat === true;
+  const trackHeartbeatRef = useRef(trackHeartbeat);
+  trackHeartbeatRef.current = trackHeartbeat;
 
   cursorRef.current = state.cursor;
 
@@ -274,7 +287,7 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
         onFrame: (frame) => {
           if (controller.signal.aborted) return;
           lastFrameAtRef.current = Date.now();
-          dispatch({ type: "frame", frame });
+          dispatch({ type: "frame", frame, trackHeartbeat: trackHeartbeatRef.current });
         },
         onFailure: (failure) => {
           if (controller.signal.aborted) return;
@@ -317,7 +330,7 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
   }, [enabled, stallTimeoutMs, state.status]);
 
   const retry = useCallback(() => setRetryToken((value) => value + 1), []);
-  return { ...state, retry };
+  return useMemo(() => ({ ...state, retry }), [state, retry]);
 }
 
 function toFailure(error: unknown): ApiFailure {
@@ -373,7 +386,7 @@ export function useControlPlane(enabled = true): ControlPlane {
     [baseUrl, dev.workspaceId, dev.token],
   );
   const meta = useMeta({ baseUrl });
-  const stream = useEventStream(config, enabled);
+  const stream = useEventStream(config, enabled, { trackHeartbeat: true });
 
   const connect = useCallback(
     async (url: string) => {

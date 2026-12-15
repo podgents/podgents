@@ -222,19 +222,20 @@ func newDetector(cfg config.Config) *tools.Detector {
 	}
 	paths[tools.Pi] = ""
 	detector := tools.New(paths, cfg.MinVersions, cfg.ToolTimeout)
-	detector.LookPath = desktopUserResolver(cfg).LookPath
+	resolver := desktopUserResolver(cfg)
+	detector.LookPath = resolver.LookPath
+	detector.PathResolver = resolver
 	return detector
 }
 
 // desktopUserResolver keeps the app's own launcher directory out of lookups: the app puts it on
 // PATH, and it must not stand in for a copy the user installed.
 func desktopUserResolver(cfg config.Config) *tools.PathResolver {
-	resolver := tools.NewPathResolver()
-	resolver.LookPathDirect = nil
+	var skipDirs []string
 	if bundled := strings.TrimSpace(cfg.Tools.Pi); bundled != "" {
-		resolver.SkipDirs = []string{filepath.Dir(bundled)}
+		skipDirs = []string{filepath.Dir(bundled)}
 	}
-	return resolver
+	return tools.DefaultPathResolver().CloneWithSkipDirs(skipDirs...)
 }
 
 // newRegistry resolves tool executables for runs. Inside the desktop app the app's own launcher
@@ -250,7 +251,9 @@ func newRegistry(cfg config.Config) *toolchain.Registry {
 	}
 	paths[tools.Pi] = ""
 	registry := toolchain.NewRegistry(paths)
-	registry.SetLookPath(desktopUserResolver(cfg).LookPath)
+	resolver := desktopUserResolver(cfg)
+	registry.SetLookPath(resolver.LookPath)
+	registry.SetPathResolver(resolver)
 	return registry
 }
 
@@ -365,6 +368,7 @@ func runTools(args []string) error {
 	if err != nil {
 		return err
 	}
+	tools.DefaultPathResolver().InheritProcessPath()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	detector := newDetector(cfg)
@@ -612,6 +616,10 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		return err
 	}
 	defer closeLog()
+	// Enrich the daemon's own PATH from the user's login shell and platform fallbacks once at
+	// startup so git, Docker, tool probes, and all agent subprocesses inherit user toolchains
+	// even when launched from launchd, systemd, or a GUI app bundle.
+	tools.DefaultPathResolver().InheritProcessPath()
 	// Workspace repo cache: put a git entry point first on the tool process PATH.
 	// Agents still run `git clone` normally; the platform uses it to reuse bare
 	// mirrors and materialize worktrees; without the shim it degrades to a plain clone.
@@ -628,20 +636,34 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			logger.Info("repo_shim_ready", "dir", dir, "git", realGit)
 		}
 	}
-	// Desktop foreground gate: intercept foreground-requiring agent-desktop invocations when the
-	// desktop shell exposes its loopback approval bridge.
+	// Desktop foreground gate: intercept foreground-requiring agent-desktop and headed agent-browser
+	// invocations when the desktop shell exposes its loopback approval bridge.
 	realAgentDesktop := ""
+	realAgentBrowser := ""
 	if strings.TrimSpace(os.Getenv(desktopgate.EnvURL)) != "" && strings.TrimSpace(os.Getenv(desktopgate.EnvToken)) != "" {
 		if resolved, err := desktopgate.ResolveRealBinary("", os.Getenv("PATH")); err == nil {
 			realAgentDesktop = resolved
 		}
+		if resolved, err := desktopgate.ResolveRealBrowserBinary("", os.Getenv("PATH")); err == nil {
+			realAgentBrowser = resolved
+		}
 		if execErr != nil {
 			logger.Warn("desktop_shim_unavailable", "error", execErr.Error())
-		} else if dir, err := desktopgate.EnsureShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
-			logger.Warn("desktop_shim_unavailable", "error", err.Error())
 		} else {
-			shimDir = dir
-			logger.Info("desktop_shim_ready", "dir", dir)
+			if dir, err := desktopgate.EnsureShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
+				logger.Warn("desktop_shim_unavailable", "error", err.Error())
+			} else {
+				shimDir = dir
+				logger.Info("desktop_shim_ready", "dir", dir)
+			}
+			if dir, err := desktopgate.EnsureBrowserShim(filepath.Join(cfg.DataDir, "bin"), executable); err != nil {
+				logger.Warn("browser_shim_unavailable", "error", err.Error())
+			} else {
+				if shimDir == "" {
+					shimDir = dir
+				}
+				logger.Info("browser_shim_ready", "dir", dir)
+			}
 		}
 	}
 	vdesktopBinDir := filepath.Join(cfg.DataDir, "bin")
@@ -716,7 +738,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		if cfg.Official || vdesktopMgr == nil {
 			return nil
 		}
-		pub := vdesktopMgr.PublicStatus(beatCtx)
+		pub := vdesktopMgr.HeartbeatStatus(beatCtx, vdesktopPoolMgr.HeartbeatDockerProbe)
 		return &pub
 	}
 	vdesktopEnabledFn := func() bool {
@@ -747,9 +769,6 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 	} else if removed > 0 {
 		logger.Info("mcp_config_swept", "removed", removed)
 	}
-
-	detector := newDetector(cfg)
-	detections := detector.DetectAll(ctx)
 
 	// Drain gate for upgrades: executors, builds and infra steps share one, so a single pause stops them all.
 	gate := draingate.New()
@@ -817,7 +836,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 		Collector:                collector,
 		Store:                    store,
 		Ledger:                   ledger.New(cfg.DataDir),
-		Detector:                 detector,
+		Detector:                 newDetector(cfg),
 		BundledDetector:          newBundledDetector(cfg),
 		QuotaDetector:            tools.NewQuotaDetector(),
 		Config:                   cfg,
@@ -839,6 +858,8 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 			notifyReady()
 		},
 	}
+
+	detections := manager.ProbeTools(ctx)
 
 	// Execution loops run alongside heartbeats: heartbeats keep the registration alive while
 	// executors claim by lease, append input, report results and backfill.
@@ -877,6 +898,7 @@ func runDaemonInstance(ctx context.Context, cancel context.CancelFunc, cfg confi
 					ShimDir:               shimDir,
 					RealGit:               realGit,
 					RealAgentDesktop:      realAgentDesktop,
+					RealAgentBrowser:      realAgentBrowser,
 					RuntimeHome:           filepath.Join(cfg.DataDir, "runtimes"),
 					BundledTools:          bundledTools(cfg),
 					NoUserSkills:          cfg.Desktop,
@@ -1010,6 +1032,12 @@ func IsDesktopShimInvocation(argv0 string) bool { return desktopgate.IsShimInvoc
 // RunDesktopShim enforces user approval and automatic focus restore for foreground desktop actions.
 func RunDesktopShim(args []string) int { return desktopgate.RunShim(args) }
 
+// IsBrowserShimInvocation reports whether this process was started as `agent-browser`.
+func IsBrowserShimInvocation(argv0 string) bool { return desktopgate.IsBrowserShimInvocation(argv0) }
+
+// RunBrowserShim enforces user approval and automatic focus restore for headed browser actions.
+func RunBrowserShim(args []string) int { return desktopgate.RunBrowserShim(args) }
+
 func firstNonEmpty(values ...string) string {
 	for _, value := range values {
 		if strings.TrimSpace(value) != "" {
@@ -1078,6 +1106,7 @@ func runInfra(args []string) error {
 	if err != nil {
 		return err
 	}
+	tools.DefaultPathResolver().InheritProcessPath()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 

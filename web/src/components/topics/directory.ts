@@ -14,6 +14,8 @@ export interface DirectoryEntry {
   who: GentWho | null;
   /** Topic role: initiator / member; null for agents. */
   role: TopicParticipant["role"] | null;
+  /** True when this agent has Bot mode enabled. */
+  isBot?: boolean;
   agent?: Agent;
 }
 
@@ -49,6 +51,7 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
         avatar: participant.avatar || agent?.avatar || null,
         who: agentWho(participant.id),
         role: participant.role,
+        isBot: Boolean(participant.is_bot || agent?.bot?.enabled),
         agent,
       });
     } else {
@@ -77,6 +80,7 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
         avatar: agent?.avatar || null,
         who: agentWho(id),
         role: null,
+        isBot: Boolean(agent?.bot?.enabled),
         agent,
       };
     }

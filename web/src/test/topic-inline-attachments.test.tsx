@@ -134,6 +134,7 @@ describe("正文里的附件", () => {
     await waitFor(() => expect(view.container.querySelector("img")).not.toBeNull());
     const first = view.container.querySelector("img");
 
+    const previewAfterRefresh = vi.fn();
     // A new snapshot on every event sync: same message, new callback and array identities.
     await act(async () => {
       view.rerender(
@@ -145,7 +146,7 @@ describe("正文里的附件", () => {
             runs={[]}
             config={{ ...CONFIG }}
             onDownload={() => undefined}
-            onPreviewAttachment={() => undefined}
+            onPreviewAttachment={previewAfterRefresh}
           />,
         ),
       );
@@ -153,6 +154,8 @@ describe("正文里的附件", () => {
 
     expect(view.container.querySelector("img")).toBe(first);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(first!);
+    expect(previewAfterRefresh).toHaveBeenCalledOnce();
   });
 
   it("非图片文件在原位是一枚可点的文件条", () => {

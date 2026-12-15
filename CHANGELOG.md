@@ -1,5 +1,360 @@
 # Changelog
 
+## [0.1.0.11] - 2026-12-14 — controlplane
+
+### Added
+
+- Topic decision ledger with message provenance, redaction, and history linking (`0033_topic_decisions`).
+- Post-release health receipts and guarded rollback endpoints with atomic stale-rollback protection.
+- Automation shadow runs for previewing saved and draft workflow paths against recorded run outputs without dispatching work.
+- ACME TLS certificate issuance, automated renewal leases, and atomic ingress gateway synchronization (`0032_certificate_acme`).
+
+### Fixed
+
+- Fenced workflow step dispatch across lease takeovers and rejected expired lease writes before takeover.
+- Tracked runs consuming step work items via `run_inputs` and scoped absorbed run handoffs by input watermark.
+- Closed the topic SSE subscription gap and preserved pending topic syncs during reconnects.
+- Woke idle desktop and shell claims on demand and serialized registration updates.
+- Prevented HTTP panic `200` responses, nil lease dereferences, and idempotency lockouts on run start and completion failures.
+
+## [0.1.0.11] - 2026-12-14 — web
+
+### Added
+
+- Topic decision ledger UI (`TopicDecisions`) with message provenance, history navigation, and scoped editing.
+- Incremental change review panel, tool latency waterfall (`RunToolWaterfall`), and draft message citations in topics.
+- Post-release health receipts and guarded rollback controls in topics and release details.
+- Automation shadow-run preview for comparing draft workflow paths against historical runs.
+- ACME TLS certificate issuance, renewal status, and gateway sync controls in infrastructure certificates.
+
+### Changed
+
+- Compact topbar live-stage indicator, drawer routing, and active run lifecycle handling for browser and desktop stages.
+- Exposed Tailwind RGB alpha channels, polished dark-mode contrast, and aligned switch, markdown checkbox, and accent surfaces to solid tokens.
+- Refined automation step flowchart visual hierarchy, density, lane stems, and dark-mode loop error states.
+- Loaded the prebuilt Mermaid bundle on demand to reduce build memory usage.
+
+### Fixed
+
+- Polished touch interactions, mobile overflow, tablet sidebar rail triggers, header clipping, and stage drag clamping.
+- Closed the topic SSE subscription gap and preserved pending topic syncs.
+
+## [0.1.0.10] - 2026-12-14 — daemon
+
+### Added
+
+- CLI support for ACME TLS certificate management and gateway synchronization.
+
+### Changed
+
+- Inherited user login shell `PATH` for desktop daemon and executors while preserving `PATH` ordering and shell probe guards.
+
+### Fixed
+
+- Preserved long-running active stage metadata for the current daemon PID and hardened stage session attribution.
+- Decoded float screencast metadata and tab URLs from `agent-browser`, and included URL in frame deduplication checks.
+- Reloaded daemon worker bindings, resumed probes after re-enrollment, and woke idle desktop and shell claims.
+- Failed ACP runs cleanly on model initialization or selection errors and hardened fallback checks.
+
+## [0.1.0-10] - 2026-12-14 — desktop
+
+### Changed
+
+- Compact topbar live-stage indicator, drawer routing, and active run lifecycle integration in `stage-watcher` and `stage-window`.
+- Inherited user login shell `PATH` for the local desktop runtime and executors.
+
+### Fixed
+
+- Woke idle desktop claims and resumed probes reliably after daemon re-enrollment.
+
+## [0.1.0.10] - 2026-12-13 — controlplane
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.10.0` and refreshed runtime baseline documentation.
+
+## [0.1.0.10] - 2026-12-13 — web
+
+### Changed
+
+- Eliminated per-message geometry reads on topic scroll and reused parsed message bodies across `MessageStream`, `HistoryRail`, `Markdown`, and `MessageItem`.
+
+## [0.1.0.9] - 2026-12-13 — daemon
+
+### Changed
+
+- Reduced Windows background probes across tool detection, runtime management, and virtual desktop pools.
+
+### Fixed
+
+- Configured the managed Pi shell to use bundled Git Bash on Windows.
+- Bounded launcher probes with Windows job-object cleanup and refreshed Docker discovery on each heartbeat cycle.
+
+## [0.1.0-9] - 2026-12-13 — desktop
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.10.0`.
+- Reduced live stage file-watching churn in `stage-watcher`.
+
+### Fixed
+
+- Bundled PortableGit (`2.56.1.2`) Bash for the Windows local runtime.
+
+## [0.1.0.9] - 2026-12-11 — controlplane
+
+### Changed
+
+- Improved Bot memory recall, mental-model prompting, and distillation quality, preserving tail-ranked pinned memories, isolated distillation windows, and async episodic cooldowns.
+
+### Fixed
+
+- Hardened Feishu WebSocket lifecycle, token refresh, card rendering, and message parsing.
+- Removed the reply card action button and cleared pending `THINKING` reactions on Feishu messages (`0031_feishu_pending_reactions`).
+- Stabilized Feishu QR provisioning polling and deduplicated app creation.
+
+## [0.1.0.9] - 2026-12-11 — web
+
+### Added
+
+- Pagination for workspace audit logs in `AuditLogsPane`.
+
+### Changed
+
+- Refined participant chip styling in the topic detail panel (`TopicDetail`).
+
+### Fixed
+
+- Displayed a restricted-access state instead of an error for inaccessible Bots in `BotWorkbench`, and delegated settings drawer reload handling to `BotConfigPane`.
+- Restored scroll overflow on the workspace settings page (`SettingsPage`).
+- Stabilized Feishu QR provisioning polling, deduplicated app creation, and improved Feishu integration test feedback in `AgentIntegrationsPane`, `FeishuIntegrationModal`, and `FeishuPushCard`.
+
+## [0.1.0.8] - 2026-12-11 — controlplane
+
+### Added
+
+- Rich message blocks (`0025_message_rich_blocks`) supporting structured console cards, interactive forms, confirmations, quick actions, metrics, charts, timelines, diffs, and block summaries in pending inputs.
+- Unified Bot identity, core hub, and topic capabilities (`0026_bot_private_only`).
+- Host desktop relay support for streaming and interacting with local desktop stages directly inside the sidebar.
+- Desktop release resolver endpoint and `artifacts.base_url` configuration with default desktop download mirror switched to `dl.podgents.com`.
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.1` and refreshed runtime baseline documentation.
+
+### Fixed
+
+- Hardened global authorization, project governance, and audit log queries (`0030_ops_observe_and_audit_index`).
+- Hardened infrastructure authorization, cluster and environment lifecycles, ingress gateway targets, and Kube Workbench (`0027_infra_lifecycle_and_gateway_targets`).
+- Hardened monitoring, logs, alerting, auto-ops, shell, email partial delivery, and OpenAPI schemas (`0028_observability_alert_email_and_ops_kinds`).
+- Hardened app secret scoping, build/release pipelines, and deploy platform tracking (`0029_app_secrets_scope_and_deploy_platform`).
+- Cleaned up pending topic stage takeover state and detached singleflight fetch context in desktop release resolution.
+
+### Security
+
+- Upgraded Go toolchain to `1.26.12` and `golang.org/x/net` to `v0.64.0`.
+
+## [0.1.0.8] - 2026-12-11 — web
+
+### Added
+
+- Rich message blocks rendering in topic streams, including console cards, interactive forms, confirmations, quick actions, KPI metrics, charts, timelines, and code diffs.
+- OS-aware direct desktop download dialog and release resolver using `dl.podgents.com` as the default mirror.
+- Unified local desktop stage in the embedded sidebar with host desktop relay and text input handling.
+- Unified Bot identity, core hub, and topic capabilities in the web console.
+
+### Changed
+
+- Redesigned automation configuration and visual flowchart presentation, with simplified step node card surfaces and padding.
+
+### Fixed
+
+- Hardened project governance, audit log views, infrastructure cluster/environment/ingress modals, and Kube Workbench permission handling.
+- Hardened monitoring, logs, alerting, auto-ops, and shell views, including restart hydration resets and ops alert scope enforcement.
+- Hardened app delivery, secret scoping, build/release, and logs UI, including hook ordering in `ConfigModule` and `livePods` initialization.
+- Cleaned up pending topic stage takeover state and redirect mounts, and hardened rich block rendering.
+
+## [0.1.0.8] - 2026-12-11 — daemon
+
+### Added
+
+- Host desktop relay for streaming local desktop stages to the embedded sidebar, including `keyDown` text input handling and pool-only desktop ownership checks.
+- CLI support for rich message blocks (`--blocks-file`, `--form-file`, `--card`), unified Bot capabilities, and updated infrastructure, observability, and app delivery workflows.
+
+### Changed
+
+- Refined agent cursor artwork, sizing, and motion telemetry during desktop automation.
+
+### Fixed
+
+- Hardened infrastructure, observability, shell, and app build/release execution paths in the daemon and CLI.
+
+### Security
+
+- Upgraded Go toolchain to `1.26.12` and `golang.org/x/net` to `v0.64.0`.
+
+## [0.1.0-8] - 2026-12-11 — desktop
+
+### Changed
+
+- Unified local desktop stage into the embedded sidebar with host desktop relay.
+- Shrunk desktop installer bundle size through compression, locale pruning, and runtime trimming.
+- Refined agent cursor artwork, sizing, and motion in the desktop overlay.
+- Updated bundled Pi runtime version to `1.9.1`.
+
+## [0.1.0.7] - 2026-12-10 — controlplane
+
+### Added
+
+- Extensible Agent Integrations Hub (`0024_feishu_and_agent_integrations`) with vault-encrypted credentials, provider catalog, CRUD/test/reconnect/send/thread management endpoints, `Agent.Integrations` hydration, and `agent.integration.updated` events.
+- Bidirectional Feishu (Lark) integration supporting WebSocket long connections, HTTP Event/Card Callbacks, QR device provisioning, DM and group `@mention` topic routing, slash commands (`/help`, `/new`, `/status`, `/bind`), external identity binding, interactive approval cards, and proactive outbound messaging.
+- Feishu alerting channel provider (Custom Bot Webhook and App Bot push) and personal Feishu notification push channels for workspace members.
+- Virtual desktop image version catalog in `/api/v1/meta` (`repository`, `recommended_tag`, `recommended_image`, `available_tags`) and in-place pooled instance upgrade endpoint (`POST /api/v1/workspaces/{workspace_id}/virtual-desktops/{desktop_id}/upgrade`).
+
+## [0.1.0.7] - 2026-12-10 — web
+
+### Added
+
+- Agent Integrations Hub UI (`AgentIntegrationsPane`, `FeishuIntegrationModal`, `QrCodeSvg`, `IntegrationBindPage`) supporting Feishu QR provisioning, App Bot (WebSocket/Webhook), Group Webhook setup, thread management, external identity binding, and connected provider badges on console Agent widgets.
+- Workspace alerting Feishu channel configuration (`AlertChannelDialog`, `AlertsView`) and personal Feishu notification push settings (`FeishuPushCard` in `NotificationsPane`).
+- Virtual desktop image update prompts, official version picker, custom image/tag input, same-tag force pull, and per-instance or batch pool upgrade controls across `VirtualDesktopCard`, `VirtualDesktopPoolCard`, and `MachineDetail`.
+- Inline `ForegroundRequestCard` in `MessageStream` for desktop and browser foreground approvals and active takeover notices across Topics, Console cards, Bot workbench, and Bot drawer, with non-duplicate fallback toasts.
+
+### Fixed
+
+- Kept embedded Live Stage views docked in their inline sidebars instead of popping open collapsed panels or floating windows on foreground activity.
+
+## [0.1.0.7] - 2026-12-10 — daemon
+
+### Added
+
+- `podgents integration` CLI commands (`catalog`, `list`, `get`, `create`, `update`, `delete`, `test`, `reconnect`, `send`, `threads`, `unbind-thread`) and `podgents alert channel` management (`create`, `delete`, `test`, `--secrets-file`, `--clear-secrets`).
+- Virtual desktop `running_image` / `image_digest` tracking and `ForcePull` / `--pull` support across local and pooled Docker backends (`vdesktop prepare/start/restart`), pulling target images before recreating containers while preserving `/home/podgents` volumes.
+- Headed `agent-browser` (`--headed`, `AGENT_BROWSER_HEADED`) foreground gate interception and `agent_id` / `topic_id` / `topic_title` attribution propagation.
+
+### Fixed
+
+- Hardened `agent-desktop` foreground gate inspection (nested `batch` args, `open-system-surface`, `key-down`/`key-up`, `restore`/`maximize`, untargeted `press`, `launch --no-attach|--arg`, `permissions --guide`, `AGENT_DESKTOP_HEADED`, `@<snapshot>:eN` ref resolution, and stricter window/app matching).
+- Stopped freezing the default virtual desktop image tag into `daemon.yaml` when patching unrelated settings, and rejected failed streaming image pulls with config rollback.
+
+## [0.1.0-7] - 2026-12-10 — desktop
+
+### Changed
+
+- Redesigned the foreground takeover shield (`shield.html`, `shield-bar.html`) with a click-through prismatic aurora frame, optical HUD corners, live action pulse sweeps, animated PodGents mascot capsule, aurora agent cursor, and real-time localized action telemetry.
+
+### Fixed
+
+- Prevented `StageWindowController` from auto-opening floating or docked mini-windows when Live Stage presentation is set to `embedded`, and added OS notification fallback when the main window is hidden during foreground requests.
+- Aligned foreground state contracts and guarded against stale shield telemetry.
+
+## [0.1.0.6] - 2026-12-10 — controlplane
+
+### Added
+
+- Support for pinning a Bot's remote virtual desktop to a fixed host machine (`0023_bot_desktop_machine`), including contract updates, pool leasing, and unified remote mode resolution across Bot configuration, execution context, and takeover.
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.0`.
+
+## [0.1.0.6] - 2026-12-10 — web
+
+### Added
+
+- Support for pinning a Bot's remote virtual desktop to a fixed host in `BotConfigPane` and `BotDesktopTab`, with corresponding status and error messaging.
+- Thinking level selection on backup runtime slots in `RuntimePoolEditor`.
+
+### Changed
+
+- Refined runtime form layout across `RuntimePoolEditor`, `AgentBasicFields`, and `ModelPicker`.
+
+### Fixed
+
+- Preserved explicit default thinking level selection when switching machines in `RuntimePoolEditor`.
+
+## [0.1.0.6] - 2026-12-10 — daemon
+
+### Added
+
+- Enabled codemode by default for bundled Pi runtimes in the executor.
+- CLI support for pinning a Bot's remote virtual desktop to a fixed host (`podgents bot`).
+
+### Fixed
+
+- Debounced tool probe failures, isolated probe timeouts, and logged capability state transitions in the daemon runtime tool cache.
+- Disabled Docker swap and reserved host CPU headroom for Docker-backed virtual desktop containers.
+
+## [0.1.0-6] - 2026-12-10 — desktop
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.9.0`.
+
+## [0.1.0.5] - 2026-12-10 — controlplane
+
+### Added
+
+- `command-code` runtime support (`0022_add_command_code_tool`) across agent pools, machine capabilities, usage analytics, and OpenAPI/Go contracts.
+- Topic-level Live Stage endpoints (`server/internal/httpapi/topic_stage.go`) and run attribution metadata on leases and execution context for embedded and window topic stages.
+- Topic summary and subtopic metadata support for tiled topic decks.
+
+### Fixed
+
+- Cached GitHub release artifacts in the install source with separate metadata and download timeouts, and mapped canceled caller waits to upstream API errors.
+- Repaired remote virtual desktop stage connection, origin validation, and takeover routing, and guarded stage takeover against soft-deleted topics.
+
+## [0.1.0.5] - 2026-12-10 — web
+
+### Added
+
+- Composer slash menu (`SlashMenu`) for quickly inserting skills, MCP servers, and workspace files across topic and Bot composers.
+- Embedded (`TopicStagePanel`) and floating window (`TopicStageWindow`) Live Stage modes with run attribution for topics.
+- Refactored tiled topic view (`TopicCardsView`, `TopicCard`) with a discrete snap grid, drag-to-pin, and expandable subtopic decks.
+- `command-code` runtime icon, catalog entries, usage stats filter, and updated runtime showcase and documentation baselines (including Antigravity ACP classification).
+
+### Changed
+
+- Reduced renderer and GPU resource usage across remote stage viewports, floating stage windows, Bot polling, run logs, and message rendering, and eliminated drag, resize, and hover jank on the tiled topic card grid.
+
+### Fixed
+
+- Repaired remote virtual desktop stage panel routing and dialog/workbench integration, and synced remote stage metadata cache on errors.
+- Guarded against native desktop stage overlap and compact drawer restore issues on topic views.
+- Preserved live drag transforms, header drag space, resize preview parity, and unfold timers in the tiled topic grid.
+- Kept attached image preview URLs alive and prevented duplicate slash insertion when clicking the composer toolbar trigger.
+
+## [0.1.0.5] - 2026-12-10 — daemon
+
+### Added
+
+- Command Code CLI (`command-code`) runtime integration via ACP v1 with capability detection, auth probing, and MCP support.
+- Topic and run stage attribution metadata propagation across `executor`, `desktopgate`, and `vdesktop`.
+
+### Changed
+
+- Reduced daemon and virtual desktop (`x11stage`, image `0.1.0.1`) CPU and memory usage via raw-pixel frame deduplication, `maphash` change detection, static-screen capture backoff, reusable JPEG encoder buffers, and lighter metrics, quota, and control-plane polling.
+
+### Fixed
+
+- Repaired `botstage` remote virtual desktop worker connection and routing.
+- Hardened self-update artifact downloading with separate request and download timeouts.
+- Decoded leading JSON and guarded unauthenticated fallback in the `command-code` auth probe.
+
+## [0.1.0-5] - 2026-12-10 — desktop
+
+### Added
+
+- Topic Live Stage attribution and embedded/window stage controller integration across `stage-watcher`, `stage-window`, `foreground-gate`, and `stage.html`.
+
+### Changed
+
+- Reduced Electron main-process and stage renderer resource usage across window capture, permissions checks, and foreground gate handling.
+
+### Fixed
+
+- Guarded the embedded stage capture loop against redundant work and stale state on errors.
+
 ## [0.1.0.4] - 2026-12-09 — controlplane
 
 ### Added

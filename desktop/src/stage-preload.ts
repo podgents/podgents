@@ -35,4 +35,6 @@ contextBridge.exposeInMainWorld("podgentsStage", {
   reclaimForeground: () => ipcRenderer.invoke("podgents:stage:reclaim-foreground") as Promise<boolean>,
   openExternal: (url: string) =>
     ipcRenderer.invoke("podgents:stage:open-external", url) as Promise<boolean>,
+  openTopic: (topicId: string) =>
+    ipcRenderer.invoke("podgents:stage:open-topic", topicId) as Promise<boolean>,
 });

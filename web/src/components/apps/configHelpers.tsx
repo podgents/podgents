@@ -27,12 +27,97 @@ export interface HealthDraft {
   command: string;
 }
 
-/** Splits whitespace-delimited command or argument strings into non-empty tokens. */
+/** Splits a shell-like command or argument string into tokens, respecting single/double quotes and backslash escapes. */
 export function splitWords(raw: string): string[] {
-  return raw
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let hasToken = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        const next = raw[i + 1];
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < raw.length) {
+      current += raw[i + 1];
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+/** Joins command or argument tokens into an editable string, quoting tokens that contain whitespace or quotes. */
+export function joinWords(tokens?: string[]): string {
+  if (!tokens || tokens.length === 0) return "";
+  return tokens
+    .map((token) => {
+      if (token === "") return '""';
+      if (!/[\s"'\\]/.test(token)) return token;
+      return `"${token.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+    })
+    .join(" ");
+}
+
+/** Returns deduplicated trimmed variable keys that appear more than once across rows. */
+export function findDuplicateVarKeys(rows: VarRow[]): string[] {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  const added = new Set<string>();
+  for (const row of rows) {
+    const key = row.key.trim();
+    if (!key) continue;
+    if (seen.has(key)) {
+      if (!added.has(key)) {
+        added.add(key);
+        duplicates.push(key);
+      }
+    } else {
+      seen.add(key);
+    }
+  }
+  return duplicates;
 }
 
 /** Builds editable variable rows from persisted plain env vars, secret refs, and pending secret ops. */
@@ -64,8 +149,8 @@ export function buildVarRows(
         key: secret.key,
         value: pending.value ?? "",
         sensitive: true,
-        existingSecret: false,
-        rotating: false,
+        existingSecret: true,
+        rotating: true,
       });
       continue;
     }
@@ -101,7 +186,7 @@ export function healthDraftFromConfig(hc?: AppHealthCheck): HealthDraft {
     type,
     path: hc?.path ?? "",
     port: hc?.port ? String(hc.port) : "",
-    command: (hc?.command ?? []).join(" "),
+    command: joinWords(hc?.command),
   };
 }
 

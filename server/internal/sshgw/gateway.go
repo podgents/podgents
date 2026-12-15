@@ -40,11 +40,22 @@ type Broker interface {
 	Close(ctx context.Context, sessionID, reason string) error
 }
 
+// OutputWaiter is optionally implemented by Broker to block for output frames via signals
+// instead of polling at a fixed interval.
+type OutputWaiter interface {
+	WaitOutput(ctx context.Context, sessionID string, after int64, wait time.Duration) (shell.OutputBatch, error)
+}
+
 // Access authenticates a platform token and authorizes one resolved target. The control-plane
 // HTTP layer implements it so SSH sessions follow the same permission points as HTTP requests.
 type Access interface {
 	AuthenticateSSH(ctx context.Context, token string) (auth.Principal, error)
 	AuthorizeSSH(ctx context.Context, principal auth.Principal, target shell.Target) error
+}
+
+// AgentSessionRecorder is optionally implemented by Access to audit agent-initiated SSH and pod-exec sessions.
+type AgentSessionRecorder interface {
+	RecordAgentSSH(ctx context.Context, principal auth.Principal, target shell.Target, sessionID, command, remote, outcome string, statusCode int, err error)
 }
 
 // Options are gateway runtime limits.
@@ -371,6 +382,7 @@ func (s *Server) openSession(ctx context.Context, channel ssh.Channel, username,
 		return nil
 	}
 	if err := s.access.AuthorizeSSH(ctx, principal, target); err != nil {
+		s.recordAgentSSH(ctx, principal, target, "", request.command, remote, "denied", http.StatusForbidden, err)
 		_, _ = fmt.Fprintf(channel.Stderr(), "podgents: permission denied: %s\r\n", describe(err))
 		sendExit(channel, 1)
 		return nil
@@ -386,10 +398,12 @@ func (s *Server) openSession(ctx context.Context, channel ssh.Channel, username,
 		ClientAddr: remote,
 	})
 	if err != nil {
+		s.recordAgentSSH(ctx, principal, target, "", request.command, remote, "failed", http.StatusInternalServerError, err)
 		_, _ = fmt.Fprintf(channel.Stderr(), "podgents: %s\r\n", describe(err))
 		sendExit(channel, 1)
 		return nil
 	}
+	s.recordAgentSSH(ctx, principal, target, session.ID, request.command, remote, "succeeded", http.StatusOK, nil)
 	s.logger.Info("ssh_session_opened", "session_id", session.ID, "workspace_id", session.WorkspaceID,
 		"actor_kind", actorKind, "target_kind", session.Target.Kind, "remote", remote)
 
@@ -500,12 +514,21 @@ func (s *Server) streamOutput(ctx context.Context, channel ssh.Channel, sessionI
 	var after int64
 	var exitCode *int
 	lastTouch := time.Time{}
+	waiter, hasWaiter := s.broker.(OutputWaiter)
 	for {
 		if time.Since(lastTouch) >= 10*time.Second {
 			_ = s.broker.TouchReader(ctx, sessionID)
 			lastTouch = time.Now()
 		}
-		batch, err := s.broker.ReadOutput(ctx, sessionID, after)
+		var (
+			batch shell.OutputBatch
+			err   error
+		)
+		if hasWaiter {
+			batch, err = waiter.WaitOutput(ctx, sessionID, after, 10*time.Second)
+		} else {
+			batch, err = s.broker.ReadOutput(ctx, sessionID, after)
+		}
 		if err != nil {
 			return 1, false
 		}
@@ -519,7 +542,7 @@ func (s *Server) streamOutput(ctx context.Context, channel ssh.Channel, sessionI
 			}
 			after = frame.Seq
 		}
-		if after > 0 {
+		if len(batch.Frames) > 0 {
 			_ = s.broker.AckOutput(ctx, sessionID, after)
 		}
 		switch batch.State {
@@ -546,6 +569,12 @@ func (s *Server) streamOutput(ctx context.Context, channel ssh.Channel, sessionI
 				return 1, true
 			}
 		default:
+			if hasWaiter {
+				if ctx.Err() != nil {
+					return 1, false
+				}
+				continue
+			}
 			pause := s.opts.OutputPollInterval
 			if len(batch.Frames) > 0 {
 				pause = time.Millisecond
@@ -557,6 +586,17 @@ func (s *Server) streamOutput(ctx context.Context, channel ssh.Channel, sessionI
 			}
 		}
 	}
+}
+
+func (s *Server) recordAgentSSH(ctx context.Context, principal auth.Principal, target shell.Target, sessionID, command, remote, outcome string, statusCode int, err error) {
+	if principal.Run == nil {
+		return
+	}
+	recorder, ok := s.access.(AgentSessionRecorder)
+	if !ok {
+		return
+	}
+	recorder.RecordAgentSSH(ctx, principal, target, sessionID, command, remote, outcome, statusCode, err)
 }
 
 // appendInput writes one frame, waiting for backlog instead of dropping terminal input.

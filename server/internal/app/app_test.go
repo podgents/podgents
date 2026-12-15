@@ -326,3 +326,81 @@ func TestAllSecretRefsScopesComponentKeys(t *testing.T) {
 		t.Fatal("rotating a component secret must change snapshot digest")
 	}
 }
+
+func TestValidImageRepositoryRejectsTagAfterPort(t *testing.T) {
+	cases := map[string]bool{
+		"registry.example.dev/pay/app":      true,
+		"registry.example.dev:5000/pay/app": true,
+		"nginx":                             true,
+		"registry.example.dev:5000/app:v1":  false,
+		"registry.example.dev/pay/app:v1":   false,
+		"nginx:latest":                      false,
+		"registry.example.dev:abc/pay/app":  false,
+		"registry.example.dev:5000:6000/a":  false,
+	}
+	for repo, want := range cases {
+		if got := validImageRepository(repo); got != want {
+			t.Errorf("validImageRepository(%q) = %v, want %v", repo, got, want)
+		}
+	}
+}
+
+func TestCommitMatchesPinnedExpandsShortSHA(t *testing.T) {
+	full := "8f3a2c1d4e5f60718f3a2c1d4e5f60718f3a2c1d"
+	if !commitMatchesPinned("8f3a2c1", full) {
+		t.Fatal("7-char short SHA must match its full expansion")
+	}
+	if !commitMatchesPinned(full, full) {
+		t.Fatal("identical full SHA must match")
+	}
+	if commitMatchesPinned(full, "8f3a2c1") {
+		t.Fatal("pinned full SHA must not shrink to a prefix")
+	}
+	if commitMatchesPinned("deadbee", full) {
+		t.Fatal("mismatched short SHA must be rejected")
+	}
+}
+
+func TestIsPendingHistoricalVersionAndScopeShrink(t *testing.T) {
+	effective := []EffectiveConfig{
+		{ClusterID: "c1", ConfigVersion: 4},
+		{ClusterID: "c2", ConfigVersion: 4},
+	}
+	if !isPending(3, []string{"c1", "c2"}, effective) {
+		t.Fatal("historical config version must report pending when effective version is newer")
+	}
+	if !isPending(4, []string{"c1"}, effective) {
+		t.Fatal("scope shrink with un-exited effective target must remain pending")
+	}
+	if isPending(4, []string{"c1", "c2"}, effective) {
+		t.Fatal("exact scope and version match must not be pending")
+	}
+}
+
+func TestClusterRuntimeConstraintsHPAAndPDB(t *testing.T) {
+	cpu := int64(100)
+	hpa := ClusterTopology{Autoscaling: &AutoscalingConfig{Enabled: true, MinReplicas: 2, MaxReplicas: 5, TargetCPUUtilization: 80}}
+	if err := validateClusterRuntimeConstraints("cluster", hpa, Resources{}, 2); err == nil {
+		t.Fatal("HPA without CPU request must be rejected")
+	}
+	if err := validateClusterRuntimeConstraints("cluster", hpa, Resources{CPURequestMillicores: &cpu}, 2); err != nil {
+		t.Fatalf("HPA with CPU request should pass: %v", err)
+	}
+	if _, err := validateClusterTopology("cluster", WorkloadKindDeployment, ClusterTopology{MinAvailable: "100%"}); err == nil {
+		t.Fatal("100% min_available must be rejected")
+	}
+	if err := validateClusterRuntimeConstraints("cluster", ClusterTopology{MinAvailable: "2"}, Resources{}, 2); err == nil {
+		t.Fatal("min_available >= replicas must be rejected")
+	}
+}
+
+func TestParseGitRepoURLPreservesScheme(t *testing.T) {
+	scheme, host, path, ok := parseGitRepoURL("http://gitlab.internal:8080/team/service.git")
+	if !ok || scheme != "http" || host != "gitlab.internal:8080" || path != "team/service" {
+		t.Fatalf("got (%q, %q, %q, %v)", scheme, host, path, ok)
+	}
+	scheme, host, path, ok = parseGitRepoURL("https://gitlab.example.com/team/service.git")
+	if !ok || scheme != "https" || host != "gitlab.example.com" || path != "team/service" {
+		t.Fatalf("got (%q, %q, %q, %v)", scheme, host, path, ok)
+	}
+}

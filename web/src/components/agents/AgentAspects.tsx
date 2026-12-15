@@ -1,12 +1,13 @@
 import type { ReactNode } from "react";
-import { Brain, ChevronRight, ShieldCheck, Sparkles, Wrench } from "lucide-react";
+import { Brain, ChevronRight, Plug, ShieldCheck, Sparkles, Wrench } from "lucide-react";
 
+import { StatusDot } from "@/components/ui/pill";
 import { useI18n } from "@/lib/i18n";
 import { PERMISSION_CATEGORIES, PERMISSION_ITEMS } from "@/lib/permissions";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 
-type Aspect = "prompt" | "skills" | "extensions" | "permissions";
+type Aspect = "prompt" | "skills" | "extensions" | "permissions" | "integrations";
 
 function Chip({ children, muted }: { children: ReactNode; muted?: boolean }) {
   return (
@@ -73,6 +74,7 @@ export function AgentAspects({
   const prompt = agent.role_prompt?.trim() ?? "";
   const skills = agent.skills ?? [];
   const connections = agent.mcp_servers ?? [];
+  const integrations = agent.integrations ?? [];
   const permissionCategories = PERMISSION_CATEGORIES.filter((category) =>
     agent.my_permission_points.some((point) => PERMISSION_ITEMS.find((item) => item.point === point)?.category === category.key),
   );
@@ -155,6 +157,21 @@ export function AgentAspects({
             onOpen={() => editable && onEdit("permissions")}
             chips={permissionCategories.map((category) => (
               <Chip key={category.key}>{t(category.labelKey)}</Chip>
+            ))}
+          />
+
+          <AspectRow
+            label={t("integrations.title")}
+            icon={<Plug className="ic h-3.5 w-3.5" />}
+            empty={t("integrations.aspect.empty")}
+            onOpen={() => editable && onEdit("integrations")}
+            chips={integrations.slice(0, 5).map((item) => (
+              <Chip key={item.id} muted={!item.enabled}>
+                <StatusDot
+                  tone={!item.enabled ? "off" : item.status === "connected" ? "ok" : item.status === "error" ? "err" : "warn"}
+                />
+                {item.name}
+              </Chip>
             ))}
           />
         </div>

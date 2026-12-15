@@ -21,6 +21,13 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EntityLink } from "@/components/ui/entity-link";
 import {
   DropdownMenu,
@@ -164,6 +171,7 @@ function CompactIngressCard({
   const session = useSession();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [busy, setBusy] = useState<"verify" | "apply" | "delete" | null>(null);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
 
@@ -197,6 +205,7 @@ function CompactIngressCard({
         toast({ message: t("infra.ingress.applyDone") });
       } else {
         await deleteIngress(session.config, ws, route.id);
+        setConfirmDeleteOpen(false);
         toast({ message: t("infra.ingress.deleteDone") });
       }
       onChanged();
@@ -278,7 +287,7 @@ function CompactIngressCard({
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
                   <DropdownMenuGroup>
-                    <DropdownMenuItem className="text-err" onSelect={() => void runAction("delete")}>
+                    <DropdownMenuItem className="text-err" onSelect={() => setConfirmDeleteOpen(true)}>
                       <Trash2 className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
                       {t("infra.ingress.delete")}
                     </DropdownMenuItem>
@@ -288,6 +297,12 @@ function CompactIngressCard({
             ) : null}
           </div>
         </CardContent>
+
+        {failure ? (
+          <div className="border-t border-line-soft px-[18px] py-2.5">
+            <ErrorNotice failure={failure} />
+          </div>
+        ) : null}
 
         <CollapsibleContent className="border-t border-line-soft bg-surface-2/30 px-[18px] py-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -341,9 +356,33 @@ function CompactIngressCard({
               ))}
             </div>
           ) : null}
-          {failure ? <div className="mt-2.5"><ErrorNotice failure={failure} /></div> : null}
         </CollapsibleContent>
       </Card>
+
+      <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+        <DialogContent className="max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>{t("infra.ingress.deleteTitle")}</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-2 py-1">
+            <span className="truncate font-mono text-mini font-medium text-ink">
+              {route.tls ? "https://" : "http://"}
+              {route.host}
+              {route.path === "/" ? "" : route.path}
+            </span>
+            {failure ? <ErrorNotice failure={failure} /> : null}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" disabled={busy === "delete"} onClick={() => setConfirmDeleteOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button variant="danger" disabled={busy !== null} onClick={() => void runAction("delete")}>
+              {busy === "delete" ? <MosaicSpinner size={14} /> : null}
+              {t("infra.ingress.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Collapsible>
   );
 }

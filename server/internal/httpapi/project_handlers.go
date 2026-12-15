@@ -7,10 +7,14 @@ import (
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
-// handleListProjects returns workspace projects with their linked app IDs.
+// handleListProjects returns workspace projects with their linked app IDs and visible topics.
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	principal, _ := principalFrom(r.Context())
@@ -35,6 +39,10 @@ func (s *Server) handleListWorkspaceLinks(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
+	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	principal, _ := principalFrom(r.Context())
 	items, err := s.Topics.Projects().ListLinks(r.Context(), pathParam(r, "workspace_id"), principal.UserID)
 	if err != nil {
@@ -49,6 +57,10 @@ func (s *Server) handleListWorkspaceLinks(w http.ResponseWriter, r *http.Request
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	var body topic.ProjectWrite
@@ -72,6 +84,10 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
+	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	principal, _ := principalFrom(r.Context())
 	item, err := s.Topics.Projects().Get(r.Context(), pathParam(r, "workspace_id"),
 		pathParam(r, "project_id"), principal.UserID)
@@ -83,10 +99,14 @@ func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
-// handleUpdateProject updates the project description; linked apps and topics are untouched.
+// handleUpdateProject updates project properties and optionally replaces linked apps atomically.
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	ifMatch, err := ifMatchVersion(r)
@@ -114,6 +134,10 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleArchiveProject(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	var body struct {
@@ -144,6 +168,10 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, s.serviceUnavailable())
 		return
 	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
 	principal, _ := principalFrom(r.Context())
 	if err := s.Topics.Projects().Delete(r.Context(), pathParam(r, "workspace_id"),
 		pathParam(r, "project_id"), principal.UserID, requestMeta(r)); err != nil {
@@ -158,6 +186,10 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLinkProjectApp(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	principal, _ := principalFrom(r.Context())
@@ -175,6 +207,10 @@ func (s *Server) handleLinkProjectApp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUnlinkProjectApp(w http.ResponseWriter, r *http.Request) {
 	if s.Topics == nil {
 		s.failErr(w, r, s.serviceUnavailable())
+		return
+	}
+	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	principal, _ := principalFrom(r.Context())

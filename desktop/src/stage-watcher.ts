@@ -28,7 +28,14 @@ export interface StageVirtualCursor {
   ts: number;
 }
 
-export interface BrowserStageSession {
+export interface StageSessionProvenance {
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
+}
+
+export interface BrowserStageSession extends StageSessionProvenance {
   id: string;
   kind: "browser";
   sessionName: string;
@@ -41,7 +48,7 @@ export interface BrowserStageSession {
   active: boolean;
 }
 
-export interface DesktopStageSession {
+export interface DesktopStageSession extends StageSessionProvenance {
   id: string;
   kind: "desktop";
   sessionId: string;
@@ -57,7 +64,7 @@ export interface DesktopStageSession {
   active: boolean;
 }
 
-export interface VirtualDesktopStageSession {
+export interface VirtualDesktopStageSession extends StageSessionProvenance {
   id: string;
   kind: "virtual";
   title: string;
@@ -95,10 +102,14 @@ export interface StageWatcherOptions {
   agentDesktopSessionId?: string | null;
   /** Path to `<runtimeDataDir>/vdesktop/state.json` for optional isolated Linux desktop discovery. */
   virtualDesktopStatePath?: string | null;
+  /** Directory containing `<runtimeDataDir>/stage-runs/*.json` run provenance metadata. */
+  stageRunsDir?: string | null;
   /** Polling interval used alongside fs.watch to catch newly created directories. */
   pollIntervalMs?: number;
   /** Duration a desktop session remains visible after its last observed automation command. */
   desktopActiveTtlMs?: number;
+  /** Maximum age for an active stage-run record lacking a live daemon PID before it is treated as stale. */
+  staleRunTtlMs?: number;
   /** Injectable process liveness probe for unit tests. */
   isPidAlive?: (pid: number) => boolean;
   /** Optional hook to enrich redacted trace events with current target window metadata. */
@@ -110,13 +121,19 @@ export interface StageWatcherOptions {
 }
 
 const DEFAULT_POLL_MS = 1_000;
+const WATCH_DEBOUNCE_MS = 80;
 const DEFAULT_DESKTOP_TTL_MS = 45_000;
+const DEFAULT_STALE_RUN_TTL_MS = 2 * 60 * 60 * 1_000;
 const MAX_TRACE_LINE_BYTES = 256 * 1024;
 const MAX_REFMAP_BYTES = 4 * 1024 * 1024;
+const MAX_REFMAP_CACHE_ENTRIES = 16;
 const MAX_RECENT_ACTIONS = 8;
+const MAX_RUN_CACHE_ENTRIES = 512;
 const META_PROBE_MIN_INTERVAL_MS = 2_000;
 const SNAPSHOT_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
 const NON_WINDOW_SURFACES = new Set(["dock", "menubar", "menu-bar-extras"]);
+
+const refmapMetaCache = new Map<string, { mtimeMs: number; size: number; meta: DesktopMetadataHint | null }>();
 
 /** Commands that represent passive shell/health probes rather than active agent automation. */
 const PASSIVE_DESKTOP_COMMANDS = new Set([
@@ -184,9 +201,17 @@ export function readSnapshotRefmapMeta(
   }
   if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_REFMAP_BYTES) return null;
 
+  const cached = refmapMetaCache.get(refmapPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.meta;
+  }
+
   const parsed = readJson(refmapPath);
   const inner = parsed?.inner;
-  if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null;
+  if (!inner || typeof inner !== "object" || Array.isArray(inner)) {
+    cacheRefmapMeta(refmapPath, stat.mtimeMs, stat.size, null);
+    return null;
+  }
 
   let appName: string | undefined;
   let windowTitle: string | undefined;
@@ -215,20 +240,39 @@ export function readSnapshotRefmapMeta(
 
   const finalApp = appName ?? fallbackApp;
   const finalPid = pid ?? (appName ? undefined : fallbackPid);
-  if (!finalApp && !windowTitle && !finalPid) return null;
-  return {
-    ...(finalApp ? { appName: finalApp } : {}),
-    ...(windowTitle ? { windowTitle } : {}),
-    ...(finalPid ? { pid: finalPid } : {}),
-  };
+  const result: DesktopMetadataHint | null =
+    !finalApp && !windowTitle && !finalPid
+      ? null
+      : {
+          ...(finalApp ? { appName: finalApp } : {}),
+          ...(windowTitle ? { windowTitle } : {}),
+          ...(finalPid ? { pid: finalPid } : {}),
+        };
+  cacheRefmapMeta(refmapPath, stat.mtimeMs, stat.size, result);
+  return result;
+}
+
+function cacheRefmapMeta(
+  refmapPath: string,
+  mtimeMs: number,
+  size: number,
+  meta: DesktopMetadataHint | null,
+): void {
+  if (refmapMetaCache.size >= MAX_REFMAP_CACHE_ENTRIES && !refmapMetaCache.has(refmapPath)) {
+    const oldest = refmapMetaCache.keys().next().value;
+    if (oldest) refmapMetaCache.delete(oldest);
+  }
+  refmapMetaCache.set(refmapPath, { mtimeMs, size, meta });
 }
 
 export class StageWatcher {
   private readonly browserRunDir: string;
   private readonly agentDesktopHome: string | null;
   private readonly virtualDesktopStatePath: string | null;
+  private readonly stageRunsDir: string | null;
   private readonly pollIntervalMs: number;
   private readonly desktopActiveTtlMs: number;
+  private readonly staleRunTtlMs: number;
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly resolveDesktopMeta?: (sessionId: string, hint?: DesktopMetadataHint) => Promise<DesktopMetadataHint | null>;
   private readonly now: () => number;
@@ -236,6 +280,7 @@ export class StageWatcher {
 
   private desktopSessionId: string | null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private browserWatcher: fs.FSWatcher | null = null;
   private desktopWatcher: fs.FSWatcher | null = null;
   private watchedTraceDir: string | null = null;
@@ -243,6 +288,7 @@ export class StageWatcher {
   private disposed = false;
 
   private readonly traceOffsets = new Map<string, number>();
+  private readonly runCache = new Map<string, { stamp: string; record: StageRunRecord }>();
   private desktopState: {
     sessionId: string;
     snapshotId?: string;
@@ -271,9 +317,11 @@ export class StageWatcher {
     this.browserRunDir = options.browserRunDir ?? resolveAgentBrowserRunDir(namespace);
     this.agentDesktopHome = options.agentDesktopHome ?? null;
     this.virtualDesktopStatePath = options.virtualDesktopStatePath ?? null;
+    this.stageRunsDir = options.stageRunsDir ?? null;
     this.desktopSessionId = options.agentDesktopSessionId ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
     this.desktopActiveTtlMs = options.desktopActiveTtlMs ?? DEFAULT_DESKTOP_TTL_MS;
+    this.staleRunTtlMs = options.staleRunTtlMs ?? DEFAULT_STALE_RUN_TTL_MS;
     this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
     this.resolveDesktopMeta = options.resolveDesktopMeta;
     this.now = options.now ?? Date.now;
@@ -316,8 +364,22 @@ export class StageWatcher {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    if (this.watchDebounceTimer) {
+      clearTimeout(this.watchDebounceTimer);
+      this.watchDebounceTimer = null;
+    }
     this.closeBrowserWatcher();
     this.closeDesktopWatcher();
+    this.runCache.clear();
+  }
+
+  private scheduleRefreshFromWatch(): void {
+    if (!this.running || this.watchDebounceTimer) return;
+    this.watchDebounceTimer = setTimeout(() => {
+      this.watchDebounceTimer = null;
+      if (this.running) this.refresh();
+    }, WATCH_DEBOUNCE_MS);
+    this.watchDebounceTimer.unref?.();
   }
 
   /** Performs one synchronous scan of browser sessions and desktop trace segments. */
@@ -325,17 +387,21 @@ export class StageWatcher {
     this.ensureBrowserWatcher();
     this.ensureDesktopWatcher();
 
-    const browserSessions = this.scanBrowserSessions();
+    // Most polls have no stage. Only open run files when a live session needs attribution.
+    let records: StageRunRecord[] | undefined;
+    const runMetas = () => (records ??= this.scanStageRuns());
+    const browserSessions = this.scanBrowserSessions(runMetas);
     this.scanDesktopTrace();
-    const desktopSession = this.buildDesktopSession();
-    const virtualSession = this.scanVirtualDesktopSession();
+    const desktopSession = this.buildDesktopSession(runMetas);
+    const virtualSession = this.scanVirtualDesktopSession(runMetas);
+    if (!records) this.runCache.clear();
 
     const sessions: StageSession[] = [...browserSessions];
     if (desktopSession) sessions.push(desktopSession);
     if (virtualSession) sessions.push(virtualSession);
-    sessions.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    sessions.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
 
-    const lastActivityAt = sessions.reduce((max, item) => Math.max(max, item.updatedAt), 0);
+    const lastActivityAt = sessions.reduce((max, item) => (item.active ? Math.max(max, item.updatedAt) : max), 0);
     const snapshot: StageSnapshot = {
       sessions,
       hasActiveSessions: sessions.some((item) => item.active),
@@ -351,7 +417,75 @@ export class StageWatcher {
     return snapshot;
   }
 
-  private scanVirtualDesktopSession(): VirtualDesktopStageSession | null {
+  private scanStageRuns(): StageRunRecord[] {
+    if (!this.stageRunsDir) return [];
+    let entries: Set<string>;
+    try {
+      entries = new Set(fs.readdirSync(this.stageRunsDir));
+    } catch {
+      this.runCache.clear();
+      return [];
+    }
+    for (const file of this.runCache.keys()) {
+      if (!entries.has(file)) this.runCache.delete(file);
+    }
+    const records: StageRunRecord[] = [];
+    for (const file of entries) {
+      if (!file.endsWith(".json")) continue;
+      const fullPath = path.join(this.stageRunsDir, file);
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      // The daemon replaces files atomically; include identity as well as modification time.
+      const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+      const cached = this.runCache.get(file);
+      if (cached?.stamp === stamp) {
+        records.push(cached.record);
+        continue;
+      }
+      const parsed = readJson(fullPath);
+      if (!parsed) continue;
+      const topicId = nonEmptyString(parsed.topic_id);
+      const agentId = nonEmptyString(parsed.agent_id);
+      if (!topicId && !agentId) continue;
+      const updatedRaw = nonEmptyString(parsed.updated_at) ?? nonEmptyString(parsed.started_at);
+      const updatedMs = updatedRaw ? Date.parse(updatedRaw) : NaN;
+      const rawPid = parsed.daemon_pid;
+      const daemonPid =
+        typeof rawPid === "number" && Number.isInteger(rawPid) && rawPid > 0 ? rawPid : undefined;
+      const record: StageRunRecord = {
+        topicId,
+        topicTitle: nonEmptyString(parsed.topic_title),
+        agentId,
+        agentName: nonEmptyString(parsed.agent_name),
+        browserSession: nonEmptyString(parsed.browser_session),
+        desktopSession: nonEmptyString(parsed.desktop_session),
+        ...(daemonPid !== undefined ? { daemonPid } : {}),
+        active: parsed.active === true,
+        updatedAt: Number.isFinite(updatedMs) ? updatedMs : Math.round(stat.mtimeMs),
+      };
+      records.push(record);
+      if (cached || this.runCache.size < MAX_RUN_CACHE_ENTRIES) this.runCache.set(file, { stamp, record });
+    }
+    const evaluated = records.map((item) =>
+      item.active && !this.isRunRecordAlive(item) ? { ...item, active: false } : item,
+    );
+    evaluated.sort((a, b) => Number(b.active) - Number(a.active) || b.updatedAt - a.updatedAt);
+    return evaluated;
+  }
+
+  private isRunRecordAlive(record: StageRunRecord): boolean {
+    if (!record.active) return false;
+    if (record.daemonPid !== undefined) {
+      return this.isPidAlive(record.daemonPid);
+    }
+    return this.now() - record.updatedAt <= this.staleRunTtlMs;
+  }
+
+  private scanVirtualDesktopSession(runMetas: () => StageRunRecord[]): VirtualDesktopStageSession | null {
     if (!this.virtualDesktopStatePath) return null;
     try {
       const raw = fs.readFileSync(this.virtualDesktopStatePath, "utf8");
@@ -363,6 +497,10 @@ export class StageWatcher {
         stream_port?: unknown;
         pid?: unknown;
         last_activity_at?: unknown;
+        last_topic_id?: unknown;
+        last_topic_title?: unknown;
+        last_agent_id?: unknown;
+        last_agent_name?: unknown;
         updated_at?: unknown;
       };
       if (parsed.enabled !== true || parsed.state !== "running") return null;
@@ -378,7 +516,17 @@ export class StageWatcher {
             ? parsed.updated_at
             : "";
       const parsedTs = tsSource ? Date.parse(tsSource) : NaN;
-      const updatedAt = Number.isFinite(parsedTs) ? parsedTs : this.now();
+      const updatedAt = Number.isFinite(parsedTs) ? parsedTs : statMtime(this.virtualDesktopStatePath);
+      const stateProvenance: StageSessionProvenance = {
+        ...(nonEmptyString(parsed.last_topic_id) ? { topicId: nonEmptyString(parsed.last_topic_id) } : {}),
+        ...(nonEmptyString(parsed.last_topic_title) ? { topicTitle: nonEmptyString(parsed.last_topic_title) } : {}),
+        ...(nonEmptyString(parsed.last_agent_id) ? { agentId: nonEmptyString(parsed.last_agent_id) } : {}),
+        ...(nonEmptyString(parsed.last_agent_name) ? { agentName: nonEmptyString(parsed.last_agent_name) } : {}),
+      };
+      const records = this.stageRunsDir ? runMetas() : [];
+      const fallback = stateProvenance.topicId || stateProvenance.agentId ? null : singleActiveProvenance(records);
+      const provenance = fallback ?? stateProvenance;
+      const active = this.isVirtualDesktopActive(provenance, updatedAt, records);
       return {
         id: "virtual:vdesktop",
         kind: "virtual",
@@ -386,8 +534,9 @@ export class StageWatcher {
         backend: typeof parsed.backend === "string" ? parsed.backend : "",
         resolution: typeof parsed.resolution === "string" ? parsed.resolution : "",
         streamPort: port,
+        ...provenance,
         updatedAt,
-        active: true,
+        active,
       };
     } catch {
       return null;
@@ -399,7 +548,7 @@ export class StageWatcher {
     if (!fs.existsSync(this.browserRunDir)) return;
     try {
       this.browserWatcher = fs.watch(this.browserRunDir, () => {
-        if (this.running) this.refresh();
+        this.scheduleRefreshFromWatch();
       });
       this.browserWatcher.unref?.();
       this.browserWatcher.on("error", () => this.closeBrowserWatcher());
@@ -427,7 +576,7 @@ export class StageWatcher {
     try {
       this.watchedTraceDir = traceDir;
       this.desktopWatcher = fs.watch(traceDir, () => {
-        if (this.running) this.refresh();
+        this.scheduleRefreshFromWatch();
       });
       this.desktopWatcher.unref?.();
       this.desktopWatcher.on("error", () => this.closeDesktopWatcher());
@@ -447,7 +596,7 @@ export class StageWatcher {
     this.desktopWatcher = null;
   }
 
-  private scanBrowserSessions(): BrowserStageSession[] {
+  private scanBrowserSessions(runMetas: () => StageRunRecord[]): BrowserStageSession[] {
     if (!fs.existsSync(this.browserRunDir)) return [];
     let entries: string[];
     try {
@@ -489,6 +638,10 @@ export class StageWatcher {
       const enginePath = path.join(this.browserRunDir, `${sessionName}.engine`);
       const engine = fs.existsSync(enginePath) ? readTrimmed(enginePath) || undefined : undefined;
 
+      const matched = matchBrowserRunRecord(sessionName, runMetas());
+      const provenance = toProvenance(matched);
+      const active = this.isBrowserSessionActive(matched, updatedAt);
+
       sessions.push({
         id: `browser:${sessionName}`,
         kind: "browser",
@@ -498,8 +651,9 @@ export class StageWatcher {
         streamPort,
         ...(engine ? { engine } : {}),
         ...(pid !== undefined ? { pid } : {}),
-        updatedAt: updatedAt || this.now(),
-        active: true,
+        ...provenance,
+        updatedAt,
+        active,
       });
     }
     return sessions;
@@ -518,10 +672,12 @@ export class StageWatcher {
       return;
     }
 
+    const activePaths = new Set<string>();
     let observedAutomation = false;
     let forceMetaProbe = false;
     for (const file of files) {
       const fullPath = path.join(traceDir, file);
+      activePaths.add(fullPath);
       let stat: fs.Stats;
       try {
         stat = fs.statSync(fullPath);
@@ -542,6 +698,12 @@ export class StageWatcher {
         const result = this.ingestTraceLine(line, this.desktopSessionId);
         if (result.observed) observedAutomation = true;
         if (result.targetChanged) forceMetaProbe = true;
+      }
+    }
+
+    for (const tracked of this.traceOffsets.keys()) {
+      if (!activePaths.has(tracked)) {
+        this.traceOffsets.delete(tracked);
       }
     }
 
@@ -775,12 +937,31 @@ export class StageWatcher {
       });
   }
 
-  private buildDesktopSession(): DesktopStageSession | null {
+  private isBrowserSessionActive(matched: StageRunRecord | undefined, updatedAt: number): boolean {
+    if (!this.stageRunsDir) return true;
+    if (matched) return matched.active;
+    return this.now() - updatedAt <= this.desktopActiveTtlMs;
+  }
+
+  private isVirtualDesktopActive(
+    provenance: StageSessionProvenance,
+    updatedAt: number,
+    records: StageRunRecord[],
+  ): boolean {
+    if (!this.stageRunsDir) return true;
+    const matched = matchVirtualDesktopRunRecord(provenance, records);
+    if (matched?.active) return true;
+    if (matched && !matched.active && matched.updatedAt >= updatedAt) return false;
+    return this.now() - updatedAt <= this.desktopActiveTtlMs;
+  }
+
+  private buildDesktopSession(runMetas: () => StageRunRecord[]): DesktopStageSession | null {
     const state = this.desktopState;
     if (!state) return null;
     const age = this.now() - state.updatedAt;
     if (age > this.desktopActiveTtlMs && state.status !== "running") return null;
     const title = state.windowTitle || state.appName || "Desktop";
+    const provenance = matchDesktopProvenance(state.sessionId, runMetas());
     return {
       id: `desktop:${state.sessionId}`,
       kind: "desktop",
@@ -793,6 +974,7 @@ export class StageWatcher {
       status: state.status,
       ...(state.cursor ? { cursor: state.cursor } : {}),
       recentActions: [...state.recentActions],
+      ...provenance,
       updatedAt: state.updatedAt,
       active: state.status === "running" || age <= this.desktopActiveTtlMs,
     };
@@ -945,4 +1127,95 @@ function updateOrPushAction(list: StageActionEntry[], entry: StageActionEntry): 
     return next;
   }
   return [...next, entry].slice(-MAX_RECENT_ACTIONS);
+}
+
+interface StageRunRecord {
+  topicId?: string;
+  topicTitle?: string;
+  agentId?: string;
+  agentName?: string;
+  browserSession?: string;
+  desktopSession?: string;
+  daemonPid?: number;
+  active: boolean;
+  updatedAt: number;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+function toProvenance(record: StageRunRecord | undefined): StageSessionProvenance {
+  if (!record) return {};
+  return {
+    ...(record.topicId ? { topicId: record.topicId } : {}),
+    ...(record.topicTitle ? { topicTitle: record.topicTitle } : {}),
+    ...(record.agentId ? { agentId: record.agentId } : {}),
+    ...(record.agentName ? { agentName: record.agentName } : {}),
+  };
+}
+
+function compactIdPrefix(raw: string | undefined, length: number): string {
+  if (!raw) return "";
+  return raw.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, length);
+}
+
+function singleActiveProvenance(records: StageRunRecord[]): StageSessionProvenance | null {
+  const active = records.filter((item) => item.active);
+  if (active.length === 1) return toProvenance(active[0]);
+  return null;
+}
+
+function matchBrowserRunRecord(sessionName: string, records: StageRunRecord[]): StageRunRecord | undefined {
+  if (records.length === 0) return undefined;
+  const exact = records.find((item) => item.browserSession === sessionName);
+  if (exact) return exact;
+
+  const topicMatch = /^topic-([a-z0-9]+)-([a-z0-9]+)$/i.exec(sessionName);
+  if (topicMatch) {
+    const [, topicPrefix, agentPrefix] = topicMatch;
+    return records.find(
+      (item) =>
+        compactIdPrefix(item.topicId, topicPrefix!.length) === topicPrefix!.toLowerCase() &&
+        compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
+    );
+  }
+
+  const botMatch = /^bot-([a-z0-9]+)$/i.exec(sessionName);
+  if (botMatch) {
+    const [, agentPrefix] = botMatch;
+    return records.find(
+      (item) => compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
+    );
+  }
+
+  const active = records.filter((item) => item.active);
+  return active.length === 1 ? active[0] : undefined;
+}
+
+function matchVirtualDesktopRunRecord(
+  provenance: StageSessionProvenance,
+  records: StageRunRecord[],
+): StageRunRecord | undefined {
+  if (records.length === 0) return undefined;
+  if (provenance.topicId || provenance.agentId) {
+    return records.find(
+      (item) =>
+        (!provenance.topicId || item.topicId === provenance.topicId) &&
+        (!provenance.agentId || item.agentId === provenance.agentId),
+    );
+  }
+  const active = records.filter((item) => item.active);
+  return active.length === 1 ? active[0] : undefined;
+}
+
+function matchDesktopProvenance(sessionId: string, records: StageRunRecord[]): StageSessionProvenance {
+  if (records.length === 0) return {};
+  const activeMatch = records.find((item) => item.active && (!item.desktopSession || item.desktopSession === sessionId));
+  if (activeMatch) return toProvenance(activeMatch);
+  const recentMatch = records.find((item) => item.desktopSession === sessionId);
+  if (recentMatch) return toProvenance(recentMatch);
+  return toProvenance(records[0]);
 }

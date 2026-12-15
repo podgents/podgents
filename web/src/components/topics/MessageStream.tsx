@@ -1,12 +1,15 @@
 import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
-import { ChevronDown, MessageSquare } from "lucide-react"
+import { BookmarkPlus, ChevronDown, MessageSquare } from "lucide-react"
 
+import { TopicHealthReceipt } from "@/components/apps/ReleaseHealthCard"
 import { EmptyState } from "@/components/EmptyState"
+import { useDesktopLiveStage } from "@/components/shell/DesktopLiveStageHost"
 import { cn } from "@/lib/cn"
 import { AutoLoadMore } from "@/components/ui/auto-load-more"
 import { EmptyHint } from "@/components/ui/empty"
 import { EntityLink } from "@/components/ui/entity-link"
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+import { MessageGroup } from "@/components/ui/message"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -20,10 +23,12 @@ import type { ClientConfig } from "@/lib/api"
 import { useI18n } from "@/lib/i18n"
 import { failureReasonKey } from "@/lib/messages"
 import { useFormat } from "@/lib/useFormat"
+import { useReducedMotion } from "@/providers/preferences"
 import { isActiveRun, type Message, type MessageAttachment, type Operation, type Run, type Topic } from "@/lib/conversation"
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
 import { ElevationCard } from "./ElevationCard"
+import { ForegroundRequestCard } from "./ForegroundRequestCard"
 import { HistoryRail } from "./HistoryRail"
 import { MessageItem, type MessageFailure } from "./MessageItem"
 import type { MessageDelivery } from "./messageDelivery"
@@ -76,6 +81,19 @@ export interface MessageStreamProps {
   withdrawingMessageId?: string | null
   onInterruptForMessage?: (runIds: string[]) => void
   interruptingRuns?: boolean
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
+  onQuickReply?: (text: string, replyToMessage: Message) => Promise<void> | void
+  /** Quick-excerpt a message or subtopic conclusion into the decision ledger. */
+  onRecordDecision?: (message: Message) => void
+  /** Count of decisions anchored to each message ID. */
+  decisionCountsByMessage?: Map<string, number>
+  /** Open the decision ledger dialog. */
+  onOpenDecisions?: () => void
+  /** Request to scroll to a specific message ID (e.g. from decision provenance). */
+  jumpTarget?: { messageId: string; nonce: number } | null
+  /** Message ID currently highlighted after jumping to provenance. */
+  highlightedMessageId?: string | null
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -118,6 +136,14 @@ export function MessageStream({
   withdrawingMessageId,
   onInterruptForMessage,
   interruptingRuns = false,
+  onSubmitInteraction,
+  onQuickReply,
+  onRecordDecision,
+  decisionCountsByMessage,
+  onOpenDecisions,
+  jumpTarget,
+  highlightedMessageId,
+  onQuoteToDraft,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -169,6 +195,38 @@ export function MessageStream({
     [pending, messages, hasEarlier, searching],
   )
 
+  const liveStage = useDesktopLiveStage()
+  const topicForeground = useMemo(() => {
+    const fg = liveStage?.status?.foreground
+    if (!fg) return null
+    if (fg.topicId) {
+      return fg.topicId === topic.id ? fg : null
+    }
+    if (fg.agentId) {
+      const inTopic =
+        topic.participants.some((p) => p.kind === "agent" && p.id === fg.agentId) ||
+        runs.some((r) => r.agent_id === fg.agentId)
+      return inTopic ? fg : null
+    }
+    if (fg.agentName) {
+      const matched = topic.participants.some(
+        (p) => p.kind === "agent" && directory.get("agent", p.id).name === fg.agentName,
+      )
+      return matched ? fg : null
+    }
+    return null
+  }, [liveStage?.status?.foreground, topic.id, topic.participants, runs, directory])
+
+  const registerInlinePrompt = liveStage?.registerInlineForegroundPrompt
+  const inlinePendingForegroundId = topicForeground?.kind === "pending" ? topicForeground.id : null
+  useEffect(() => {
+    if (!registerInlinePrompt || !inlinePendingForegroundId) return
+    return registerInlinePrompt(inlinePendingForegroundId)
+  }, [registerInlinePrompt, inlinePendingForegroundId])
+
+  const foregroundAgentAvatar =
+    topicForeground?.agentId ? directory.get("agent", topicForeground.agentId).avatar : undefined
+
   const pendingOperations = useMemo(() => {
     const now = Date.now()
     return operations.filter((operation) => {
@@ -217,6 +275,7 @@ export function MessageStream({
   }
 
   const streamLabel = t("chat.streamLabel", { title: topic.title })
+  const viewport = useRef<HTMLDivElement>(null)
   const resolvedViewportId = viewportId ?? (compact ? `topic-stream-${topic.id}` : "topic-stream")
   const startedAt = topic.parent_topic_id ? topic.started_at : undefined
   const startIndex = startedAt && !searching
@@ -227,7 +286,9 @@ export function MessageStream({
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1" aria-label={streamLabel}>
         <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
+        <JumpToMessage target={jumpTarget} viewport={viewport} />
         <MessageScrollerViewport
+          ref={viewport}
           id={resolvedViewportId}
           aria-label={streamLabel}
           className={cn("chat-stream bg-surface px-0", compact ? "pb-3 tc-stream" : "pb-6")}
@@ -268,60 +329,78 @@ export function MessageStream({
               </MessageScrollerItem>
             ))}
 
-            {messages.map((message, index) => {
-              const anchored = pendingAfter.get(message.id) ?? []
-              return (
-                <Fragment key={message.id}>
-                  {index === startIndex ? (
-                    <MessageScrollerItem messageId="discussion-start">
-                      <StartMarker />
-                    </MessageScrollerItem>
-                  ) : null}
-                  <MessageScrollerItem messageId={message.id}>
-                    {message.author_kind === "system" ? (
-                      renderSystemNote?.(message) ?? (
-                        <SystemNote
+            {/* The scroller measures every direct child on each scroll. Group the history
+                into one measured box; individual items remain registered jump targets. */}
+            <MessageGroup className="shrink-0 gap-0.5">
+              {messages.map((message, index) => {
+                const anchored = pendingAfter.get(message.id) ?? []
+                return (
+                  <Fragment key={message.id}>
+                    {index === startIndex ? (
+                      <MessageScrollerItem messageId="discussion-start">
+                        <StartMarker />
+                      </MessageScrollerItem>
+                    ) : null}
+                    <MessageScrollerItem
+                      messageId={message.id}
+                      className={!searching && index === messages.length - 1 ? "animate-rise" : undefined}
+                    >
+                      {message.author_kind === "system" ? (
+                        renderSystemNote?.(message) ?? (
+                          <SystemNote
+                            message={message}
+                            directory={directory}
+                            topic={topic}
+                            onOpenSubtopic={onOpenSubtopic}
+                            onRecordDecision={onRecordDecision}
+                            highlighted={highlightedMessageId === message.id}
+                          />
+                        )
+                      ) : (
+                        <MessageItem
                           message={message}
                           directory={directory}
-                          topic={topic}
-                          onOpenSubtopic={onOpenSubtopic}
+                          currentUserId={currentUserId}
+                          runs={runsByMessage.get(message.id) ?? []}
+                          onDownload={onDownload}
+                          onPreviewAttachment={onPreviewAttachment}
+                          onOpenRun={onOpenRun}
+                          config={config}
+                          failure={failureOf(message)}
+                          onRetryRun={onRetryRun}
+                          retryingRunId={retryingRunId}
+                          delivery={deliveries?.get(message.id)}
+                          onWithdraw={onWithdrawMessage}
+                          withdrawing={withdrawingMessageId === message.id}
+                          onInterruptForMessage={onInterruptForMessage}
+                          interrupting={interruptingRuns}
+                          isTopicOwner={topic.owner.kind === "user" && topic.owner.id === currentUserId}
+                          compactLayout={compact}
+                          onSubmitInteraction={onSubmitInteraction}
+                          onQuickReply={onQuickReply}
+                          onRecordDecision={onRecordDecision}
+                          decisionCount={decisionCountsByMessage?.get(message.id) ?? 0}
+                          onOpenDecisions={onOpenDecisions}
+                          highlighted={highlightedMessageId === message.id}
+                          onQuoteToDraft={onQuoteToDraft}
                         />
-                      )
-                    ) : (
-                      <MessageItem
-                        message={message}
-                        directory={directory}
-                        currentUserId={currentUserId}
-                        runs={runsByMessage.get(message.id) ?? []}
-                        onDownload={onDownload}
-                        onPreviewAttachment={onPreviewAttachment}
-                        onOpenRun={onOpenRun}
-                        config={config}
-                        failure={failureOf(message)}
-                        onRetryRun={onRetryRun}
-                        retryingRunId={retryingRunId}
-                        delivery={deliveries?.get(message.id)}
-                        onWithdraw={onWithdrawMessage}
-                        withdrawing={withdrawingMessageId === message.id}
-                        onInterruptForMessage={onInterruptForMessage}
-                        interrupting={interruptingRuns}
-                      />
-                    )}
-                  </MessageScrollerItem>
-                  {anchored.map((entry) => (
-                    <MessageScrollerItem key={entry.key} messageId={`pending:${entry.key}`}>
-                      <PendingReplyItem
-                        pending={entry}
-                        directory={directory}
-                        config={config}
-                        onStopRun={onStopRun}
-                        onOpenRun={onOpenRun}
-                      />
+                      )}
                     </MessageScrollerItem>
-                  ))}
-                </Fragment>
-              )
-            })}
+                    {anchored.map((entry) => (
+                      <MessageScrollerItem key={entry.key} messageId={`pending:${entry.key}`}>
+                        <PendingReplyItem
+                          pending={entry}
+                          directory={directory}
+                          config={config}
+                          onStopRun={onStopRun}
+                          onOpenRun={onOpenRun}
+                        />
+                      </MessageScrollerItem>
+                    ))}
+                  </Fragment>
+                )
+              })}
+            </MessageGroup>
 
             {startedAt && !searching && startIndex === -1 ? (
               <MessageScrollerItem messageId="discussion-start">
@@ -344,6 +423,21 @@ export function MessageStream({
             {afterMessages ? (
               <MessageScrollerItem messageId="after-messages">
                 {afterMessages}
+              </MessageScrollerItem>
+            ) : null}
+
+            {topicForeground && liveStage ? (
+              <MessageScrollerItem messageId="foreground-request">
+                <div className={cn("mt-2", compact ? "mx-3" : "mx-4 desk:mx-6")} aria-live="polite">
+                  <ForegroundRequestCard
+                    state={topicForeground}
+                    agentAvatar={foregroundAgentAvatar}
+                    compact={compact}
+                    onApprove={liveStage.approveForeground}
+                    onDeny={liveStage.denyForeground}
+                    onReclaim={liveStage.reclaimForeground}
+                  />
+                </div>
               </MessageScrollerItem>
             ) : null}
 
@@ -370,7 +464,7 @@ export function MessageStream({
 
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        {compact ? null : <HistoryRail messages={messages} directory={directory} />}
+        {compact ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
         <MessageScrollerButton
           className={cn(
             "border border-line-2 bg-surface p-0 text-ink-2 hover:bg-surface-2 hover:text-ink",
@@ -413,6 +507,38 @@ function FollowOwnMessage({ messages, currentUserId }: { messages: Message[]; cu
   return null
 }
 
+/** Scrolls the viewport to a requested provenance message once it is rendered in the DOM. */
+function JumpToMessage({
+  target,
+  viewport,
+}: {
+  target?: { messageId: string; nonce: number } | null
+  viewport: React.RefObject<HTMLDivElement | null>
+}) {
+  const { scrollToMessage } = useMessageScroller()
+  const reducedMotion = useReducedMotion()
+
+  useEffect(() => {
+    if (!target?.messageId) return
+    const behavior = reducedMotion ? "auto" : "smooth"
+    const frame = window.requestAnimationFrame(() => {
+      scrollToMessage(target.messageId, { align: "center", behavior })
+      const root = viewport.current
+      if (!root) return
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(target.messageId)
+        : target.messageId.replace(/"/g, '\\"')
+      const node = root.querySelector<HTMLElement>(`[data-message="${escaped}"]`)
+      if (node && typeof node.scrollIntoView === "function") {
+        node.scrollIntoView({ block: "center", behavior })
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [target?.messageId, target?.nonce, scrollToMessage, reducedMotion, viewport])
+
+  return null
+}
+
 /** Thin divider placed where a subtopic discussion was explicitly started. */
 function StartMarker() {
   const { t } = useI18n()
@@ -431,16 +557,23 @@ function SystemNote({
   directory,
   topic,
   onOpenSubtopic,
+  onRecordDecision,
+  highlighted = false,
 }: {
   message: Message
   directory: Directory
   topic: Topic
   onOpenSubtopic: (id: string) => void
+  onRecordDecision?: (message: Message) => void
+  highlighted?: boolean
 }) {
   const { t } = useI18n()
   const format = useFormat()
   const meta = (message.meta ?? {}) as Record<string, unknown>
   const type = typeof meta["type"] === "string" ? meta["type"] : ""
+  if (type === "release_health" && typeof meta.app_id === "string" && typeof meta.release_id === "string" && typeof meta.receipt_id === "string") {
+    return <TopicHealthReceipt appId={meta.app_id} releaseId={meta.release_id} receiptId={meta.receipt_id} fallback={message.body ?? t("apps.health.title")} />
+  }
   const childId = typeof meta["child_topic_id"] === "string" ? meta["child_topic_id"] : ""
   const child = topic.subtopics.find((item) => item.id === childId)
   const fromName = typeof meta["from_agent_id"] === "string" ? directory.get("agent", meta["from_agent_id"]).name : ""
@@ -476,8 +609,13 @@ function SystemNote({
   return (
     <div className="mx-4 my-2 desk:mx-6">
     <Marker
-      className="items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2 animate-rise"
+      className={cn(
+        "items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2",
+        highlighted && "decision-source-highlight",
+      )}
       data-message={message.id}
+      data-sequence={message.sequence}
+      data-highlighted={highlighted ? "true" : undefined}
     >
       <MarkerIcon className={cn("mt-0.5", reason === "failed" ? "text-err" : reason === "done" ? "text-ok" : "text-brand-500")}>
         <MessageSquare aria-hidden="true" />
@@ -519,9 +657,23 @@ function SystemNote({
           </button>
         ) : null}
       </MarkerContent>
-      <time className="ms-auto flex-none font-mono text-micro text-ink-4" dateTime={message.created_at}>
-        {format.time(message.created_at)}
-      </time>
+      <div className="ms-auto flex flex-none items-center gap-1.5 pe-0.5">
+        {type === "conclusion" && onRecordDecision ? (
+          <button
+            type="button"
+            data-slot="conclusion-record-decision"
+            onClick={() => onRecordDecision(message)}
+            aria-label={t("decision.record")}
+            title={t("decision.record")}
+            className="inline-grid size-6 place-items-center rounded-md border-0 bg-transparent text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink"
+          >
+            <BookmarkPlus className="size-3.5" aria-hidden="true" />
+          </button>
+        ) : null}
+        <time className="flex-none font-mono text-micro text-ink-4" dateTime={message.created_at}>
+          {format.time(message.created_at)}
+        </time>
+      </div>
     </Marker>
     </div>
   )

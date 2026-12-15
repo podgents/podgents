@@ -290,4 +290,55 @@ describe("ForegroundGate", () => {
     expect(relRes.status).toBe(200);
     expect(await relRes.json()).toMatchObject({ ok: true, status: "released", restored: true });
   });
+
+  it("rejects lease reuse across mismatched windows/apps and updates live command telemetry", async () => {
+    const { gate, states } = createGate({ initialRequireApproval: true });
+
+    const acquirePromise = gate.acquire({
+      app: "Notes",
+      windowId: "w-100",
+      ownerId: "run-42",
+      agentId: "agent-42",
+      agentName: "OpsBot",
+      topicId: "topic-42",
+      command: "focus-window",
+    });
+
+    expect(gate.stageState()).toMatchObject({
+      kind: "pending",
+      appName: "Notes",
+      agentId: "agent-42",
+      topicId: "topic-42",
+    });
+    await gate.approve();
+    const acq = await acquirePromise;
+    expect(acq.ok).toBe(true);
+
+    // Different window ID must not silently reuse the active lease.
+    const diffWindow = gate.check({ ownerId: "run-42", app: "Notes", windowId: "w-200", heartbeat: true });
+    expect(diffWindow.active).toBe(false);
+
+    // Different app must not silently reuse the active lease.
+    const diffApp = gate.check({ ownerId: "run-42", app: "Slack", heartbeat: true });
+    expect(diffApp.active).toBe(false);
+
+    // Matching target reuses the lease and updates live command telemetry.
+    const sameTarget = gate.check({
+      ownerId: "run-42",
+      app: "Notes",
+      windowId: "w-100",
+      command: "type",
+      reason: "Enter summary",
+      heartbeat: true,
+    });
+    expect(sameTarget.active).toBe(true);
+    expect(gate.stageState()).toMatchObject({
+      kind: "active",
+      appName: "Notes",
+      agentId: "agent-42",
+      command: "type",
+      reason: "Enter summary",
+    });
+    expect(states.at(-1)).toMatchObject({ kind: "active", command: "type" });
+  });
 });

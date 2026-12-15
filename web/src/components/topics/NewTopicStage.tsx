@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, Folder, Globe, Lock, Paperclip, Search, UserCheck, Users, X } from "lucide-react";
+import { ArrowUp, Bot, Check, Folder, Globe, Lock, Paperclip, Search, SquareSlash, UserCheck, Users, X } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { useSlashMenuData } from "@/hooks/useSlashMenuData";
 import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import { agentUsable, type Agent, type Project, type WorkGroup } from "@/lib/catalog";
@@ -18,7 +19,9 @@ import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
+import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
 export interface NewTopicStageProps {
   config: ClientConfig;
@@ -31,7 +34,7 @@ export interface NewTopicStageProps {
   onCreated: (topic: Topic) => void;
 }
 
-type Participant = { kind: "user" | "agent"; id: string; name: string; avatar?: string };
+type Participant = { kind: "user" | "agent"; id: string; name: string; avatar?: string; isBot?: boolean };
 
 const personKey = (person: { kind: "user" | "agent"; id: string }) => `${person.kind}:${person.id}`;
 
@@ -63,12 +66,41 @@ export function NewTopicStage({
   const [peopleQuery, setPeopleQuery] = useState("");
   const [projectOpen, setProjectOpen] = useState(false);
   const [ownerOpen, setOwnerOpen] = useState(false);
+  const [slashOpen, setSlashOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState("");
+  const [slashTab, setSlashTab] = useState<SlashTab>("all");
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const attachmentDraft = useAttachmentDraft(config);
   const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT));
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const blurTimerRef = useRef<number | null>(null);
+
+  const popoverInteractingRef = useRef(false);
+
+  const clearBlurTimer = () => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  };
+
+  const beginPopoverInteraction = () => {
+    popoverInteractingRef.current = true;
+    clearBlurTimer();
+  };
+
+  const endPopoverInteraction = () => {
+    popoverInteractingRef.current = false;
+  };
+
+  useEffect(() => {
+    if (!slashOpen) popoverInteractingRef.current = false;
+  }, [slashOpen]);
+
+  useEffect(() => clearBlurTimer, []);
 
   // Restore saved new-topic defaults and draft attachments on workspace change or mount.
   useEffect(() => {
@@ -89,7 +121,7 @@ export function NewTopicStage({
   const people = useMemo(() => {
     const list: Participant[] = agents
       .filter(agentUsable)
-      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar }));
+      .map((agent) => ({ kind: "agent", id: agent.id, name: agent.name, avatar: agent.avatar, isBot: Boolean(agent.bot?.enabled) }));
     for (const member of members) {
       list.push({
         kind: "user",
@@ -112,6 +144,90 @@ export function NewTopicStage({
   );
   const group = usableGroups.find((item) => item.id === groupId);
   const project = projects.find((item) => item.id === projectId);
+
+  const selectedAgents = useMemo(() => {
+    const byId = new Map(agents.map((item) => [item.id, item]));
+    if (group) {
+      return group.members
+        .map((member) => byId.get(member.id))
+        .filter((item): item is Agent => Boolean(item));
+    }
+    return selectedPeople
+      .filter((person) => person.kind === "agent")
+      .map((person) => byId.get(person.id))
+      .filter((item): item is Agent => Boolean(item));
+  }, [agents, group, selectedPeople]);
+
+  const slashData = useSlashMenuData({
+    config,
+    enabled: slashOpen,
+    agents: selectedAgents,
+    canUpload: true,
+    canOpenSubtopic: false,
+  });
+
+  const slashLayout = useMemo(
+    () => buildVisibleSlashLayout(slashData.items, slashQuery, slashTab),
+    [slashData.items, slashQuery, slashTab],
+  );
+
+  useEffect(() => {
+    setSlashActiveIndex(0);
+  }, [slashQuery, slashTab, slashOpen]);
+
+  useEffect(() => {
+    if (!slashOpen) setSlashTab("all");
+  }, [slashOpen]);
+
+  const selectSlashItem = (item: SlashItem) => {
+    const editor = editorRef.current;
+    const before = editor?.textBeforeCaret() ?? "";
+    const tail = (editor?.getMarkdown() ?? "").slice(before.length);
+
+    setSlashOpen(false);
+    setSlashQuery("");
+    setSlashTab("all");
+
+    if (item.action?.kind === "upload") {
+      const next = replaceSlashToken(before, tail, "");
+      editor?.setMarkdown(next.value, next.caret);
+      fileRef.current?.click();
+      return;
+    }
+
+    if (item.action?.kind === "attach") {
+      const replacement = item.insertText ?? attachmentMarkdownRef(item.action.attachment);
+      const next = replaceSlashToken(before, tail, replacement);
+      editor?.setMarkdown(next.value, next.caret);
+      attachmentDraft.attach({ ...item.action.attachment, status: "ready" });
+      editor?.focus();
+      return;
+    }
+
+    if (item.insertText !== undefined) {
+      const next = replaceSlashToken(before, tail, item.insertText);
+      editor?.setMarkdown(next.value, next.caret);
+      editor?.focus();
+    }
+  };
+
+  const openSlashFromToolbar = () => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    clearBlurTimer();
+    const before = editor.textBeforeCaret();
+    const active = extractSlashQuery(before);
+    if (active === null) {
+      const needsSpace = before.length > 0 && /[A-Za-z0-9_./:\\~-]/.test(before[before.length - 1]!);
+      editor.insertText(needsSpace ? " /" : "/");
+      setSlashQuery("");
+    } else {
+      editor.focus();
+      setSlashQuery(active);
+    }
+    setSlashTab("all");
+    setSlashOpen(true);
+  };
 
   const filteredPeople = useMemo(() => {
     const term = peopleQuery.trim().toLowerCase();
@@ -227,13 +343,20 @@ export function NewTopicStage({
         </h1>
 
         <div className="w-full">
-          <div
-            className={cn(
-              "group/new-composer flex w-full flex-col rounded-[22px] border border-line-2 bg-bg/75",
-              "transition-[border-color,background-color] duration-200 ease-ease",
-              "hover:border-ink-4/55 focus-within:border-ink-4/80 focus-within:bg-surface",
-            )}
+          <Popover
+            open={slashOpen}
+            onOpenChange={(open) => {
+              if (!open) setSlashOpen(false);
+            }}
           >
+            <PopoverAnchor asChild>
+              <div
+                className={cn(
+                  "group/new-composer flex w-full flex-col rounded-[22px] border border-line-2 bg-bg/75",
+                  "transition-[border-color,background-color] duration-200 ease-ease",
+                  "hover:border-ink-4/55 focus-within:border-ink-4/80 focus-within:bg-surface",
+                )}
+              >
             {hasChips ? (
               <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3">
                 {group ? (
@@ -262,6 +385,7 @@ export function NewTopicStage({
                         <UserAvatar name={person.name} avatar={person.avatar} size={20} />
                       )}
                       <span className="max-w-[150px] truncate">{person.name}</span>
+                      {person.isBot ? <Bot className="h-3 w-3 flex-none text-brand-500" aria-hidden="true" /> : null}
                       <button
                         type="button"
                         aria-label={`${t("common.remove")} ${person.name}`}
@@ -280,6 +404,11 @@ export function NewTopicStage({
               ref={editorRef}
               onChange={change}
               onMention={() => undefined}
+              onSlash={(query) => {
+                if (query !== null) clearBlurTimer();
+                setSlashQuery(query ?? "");
+                setSlashOpen(query !== null);
+              }}
               onSubmit={() => void submit()}
               onPasteFiles={(files) => void attachmentDraft.upload(files)}
               attachments={attachmentDraft.items}
@@ -291,6 +420,26 @@ export function NewTopicStage({
               autoFocus
               maxHeight="36dvh"
               className="min-h-[88px] px-4 pb-2 pt-3.5 text-[16px] leading-relaxed desk:text-[15px]"
+              onKeyDownCapture={(event) => {
+                handleSlashKeyDown(event, {
+                  open: slashOpen,
+                  items: slashLayout.flatItems,
+                  activeIndex: slashActiveIndex,
+                  setActiveIndex: setSlashActiveIndex,
+                  onSelect: selectSlashItem,
+                  onClose: () => setSlashOpen(false),
+                });
+              }}
+              onBlur={() => {
+                if (popoverInteractingRef.current) return;
+                clearBlurTimer();
+                blurTimerRef.current = window.setTimeout(() => {
+                  blurTimerRef.current = null;
+                  if (popoverInteractingRef.current) return;
+                  if (document.activeElement?.closest("[data-radix-popper-content-wrapper], [role='listbox']")) return;
+                  setSlashOpen(false);
+                }, 120);
+              }}
             />
 
             <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">
@@ -315,6 +464,17 @@ export function NewTopicStage({
                 className="size-8 flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
               >
                 <Paperclip className="ic" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                title={t("chat.slash")}
+                aria-label={t("chat.slash")}
+                onClick={openSlashFromToolbar}
+                className="size-8 flex-none rounded-full text-ink-3 hover:bg-surface-3 hover:text-ink"
+              >
+                <SquareSlash className="ic" aria-hidden="true" />
               </Button>
 
               <Popover
@@ -406,6 +566,12 @@ export function NewTopicStage({
                             <UserAvatar name={person.name} avatar={person.avatar} size={22} />
                           )}
                           <span className="min-w-0 flex-1 truncate">{person.name}</span>
+                          {person.isBot ? (
+                            <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
+                              <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                              {t("bot.badge")}
+                            </span>
+                          ) : null}
                           {active ? <Check className="size-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
                         </button>
                       );
@@ -578,7 +744,24 @@ export function NewTopicStage({
                 </button>
               </div>
             </div>
-          </div>
+              </div>
+            </PopoverAnchor>
+            {slashOpen ? (
+              <SlashMenuContent
+                side="bottom"
+                layout={slashLayout}
+                tab={slashTab}
+                onTabChange={setSlashTab}
+                activeIndex={slashActiveIndex}
+                onActiveIndexChange={setSlashActiveIndex}
+                onSelect={selectSlashItem}
+                loading={slashData.loading}
+                onInteractStart={beginPopoverInteraction}
+                onInteractEnd={endPopoverInteraction}
+                onKeepOpen={clearBlurTimer}
+              />
+            ) : null}
+          </Popover>
 
           {failure ? (
             <p role="alert" className="mt-2.5 text-center text-tiny text-err animate-rise">

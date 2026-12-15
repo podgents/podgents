@@ -21,6 +21,7 @@ const (
 	archiveTitleMaxRunes        = 80
 	archiveLLMInputMaxRunes     = 14_000
 	archiveLLMSummaryTimeout    = 12 * time.Second
+	archiveDistillTimeout       = 15 * time.Second
 	archiveMaxLoadedMessages    = 500
 	maxPromptRecentArchives     = 3
 	maxPromptCueMatchedArchives = 2
@@ -45,6 +46,7 @@ type TextGenerator interface {
 type pendingArchiveJob struct {
 	ArchiveID     string
 	WorkspaceID   string
+	AgentID       string
 	TopicID       string
 	StartSequence int64
 	EndSequence   int64
@@ -182,6 +184,7 @@ func (s *Service) archiveBotSessionTx(ctx context.Context, tx pgx.Tx, workspaceI
 	return &pendingArchiveJob{
 		ArchiveID:     archiveID,
 		WorkspaceID:   workspaceID,
+		AgentID:       agentID,
 		TopicID:       topicID,
 		StartSequence: actualStart,
 		EndSequence:   actualEnd,
@@ -379,15 +382,19 @@ func buildExtractiveArchiveSummary(messages []archiveMessageRow, startSeq, endSe
 }
 
 func (s *Service) scheduleArchiveSummaries(jobs []pendingArchiveJob) {
-	if len(jobs) == 0 || s == nil || s.llm == nil || !s.llm.Enabled() {
+	if len(jobs) == 0 || s == nil {
+		return
+	}
+	summaryEnabled := s.llm != nil && s.llm.Enabled()
+	distiller, ok := s.botMemory.(BotMemoryDistiller)
+	distillEnabled := ok && distiller != nil && distiller.DistillEnabled()
+	if !summaryEnabled && !distillEnabled {
 		return
 	}
 	for _, job := range jobs {
 		j := job
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), archiveLLMSummaryTimeout)
-			defer cancel()
-			s.upgradeArchiveSummaryWithLLM(ctx, j)
+			s.processArchiveJobAsync(j, summaryEnabled, distillEnabled, distiller)
 		}()
 	}
 }
@@ -397,8 +404,10 @@ Return ONLY valid JSON: {"title":"<=50 chars concise Chinese title","summary":"c
 Cover: 目标/背景、已定结论、已完成事项、未决事项、关键线索（文件路径、分支、PR、ID、URL、关键序号 #N）.
 Do not fabricate details not present in the transcript. Keep summary under 1200 Chinese characters.`
 
-func (s *Service) upgradeArchiveSummaryWithLLM(ctx context.Context, job pendingArchiveJob) {
-	msgs, _, err := loadArchiveMessages(ctx, s.pool, job.WorkspaceID, job.TopicID, job.StartSequence, job.EndSequence)
+func (s *Service) processArchiveJobAsync(job pendingArchiveJob, summaryEnabled, distillEnabled bool, distiller BotMemoryDistiller) {
+	loadCtx, loadCancel := context.WithTimeout(context.Background(), archiveLLMSummaryTimeout)
+	msgs, _, err := loadArchiveMessages(loadCtx, s.pool, job.WorkspaceID, job.TopicID, job.StartSequence, job.EndSequence)
+	loadCancel()
 	if err != nil {
 		return
 	}
@@ -410,6 +419,21 @@ func (s *Service) upgradeArchiveSummaryWithLLM(ctx context.Context, job pendingA
 	if strings.TrimSpace(transcript) == "" {
 		return
 	}
+
+	if summaryEnabled {
+		sumCtx, sumCancel := context.WithTimeout(context.Background(), archiveLLMSummaryTimeout)
+		s.upgradeArchiveSummaryTranscript(sumCtx, job, transcript)
+		sumCancel()
+	}
+
+	if distillEnabled && job.AgentID != "" {
+		distillCtx, distillCancel := context.WithTimeout(context.Background(), archiveDistillTimeout)
+		distiller.DistillArchiveTranscript(distillCtx, job.WorkspaceID, job.AgentID, job.TopicID, job.StartSequence, job.EndSequence, transcript)
+		distillCancel()
+	}
+}
+
+func (s *Service) upgradeArchiveSummaryTranscript(ctx context.Context, job pendingArchiveJob, transcript string) {
 	raw, err := s.llm.GenerateText(ctx, archiveSummarySystemPrompt, transcript)
 	if err != nil {
 		s.logger().Warn("bot_archive_llm_summary_failed", "workspace_id", job.WorkspaceID, "archive_id", job.ArchiveID, "error", err)

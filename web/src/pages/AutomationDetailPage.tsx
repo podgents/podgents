@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Archive, ArchiveRestore, Boxes, CalendarClock, Copy, History, Pencil, Play } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, Boxes, Copy, History, Pencil, Play } from "lucide-react";
 
 import { WorkflowMark } from "@/components/automations/AutomationMark";
 import { AutomationEditorSheet } from "@/components/automations/AutomationEditorSheet";
 import { RunPanel } from "@/components/automations/RunPanel";
 import { collectExpandableStepIds, StepFlow } from "@/components/automations/StepFlow";
-import { TriggerReadout } from "@/components/automations/TriggerPopover";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
@@ -15,6 +14,7 @@ import { Pill, StatusDot } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useAgents, useWorkGroups } from "@/hooks/useCatalog";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import { ApiFailure } from "@/lib/errors";
 import { useFormat } from "@/lib/useFormat";
 import { useI18n } from "@/lib/i18n";
@@ -34,6 +34,7 @@ const STATUS_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "neutral" | 
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "neutral",
 };
@@ -42,6 +43,7 @@ const STATUS_DOT: Record<WorkflowRunStatus, "ok" | "err" | "run" | "idle" | "war
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 };
@@ -65,7 +67,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [revision, setRevision] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
@@ -83,6 +85,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
 
   useEffect(() => {
     setExpandedStepIds(new Set());
+    setEditingWorkflow(null);
   }, [workflowId]);
 
   useEffect(() => {
@@ -106,6 +109,13 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   }, [session.config, workspaceId, workflowId, revision]);
 
   const reload = () => setRevision((value) => value + 1);
+  useVisiblePolling(
+    reload,
+    current?.last_run_status === "queued" ||
+      current?.last_run_status === "running" ||
+      current?.last_run_status === "waiting",
+    3000,
+  );
   const back = () => navigate("automations");
   const canManage = Boolean(
     current && (current.created_by === session.user?.id || session.can("collab.automation.manage")),
@@ -161,6 +171,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
     try {
       await runWorkflow(session.config, workspaceId, current.id);
       toast({ message: t("automation.runQueued") });
+      reload();
       setHistoryOpen(true);
     } catch (error) {
       const api = error instanceof ApiFailure ? error : null;
@@ -266,7 +277,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                           {t("common.duplicate")}
                         </Button>
                       ) : null}
-                      <Button onClick={() => setEditing(true)}>
+                      <Button onClick={() => setEditingWorkflow(current)}>
                         <Pencil className="ic" aria-hidden="true" />
                         {t("common.edit")}
                       </Button>
@@ -295,6 +306,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
         }
       >
         <DetailSplit
+          columns="desk:grid-cols-[minmax(0,1fr)_288px]"
           mainClassName="order-2 desk:order-1"
           railClassName="order-1 desk:order-2"
           main={
@@ -320,13 +332,17 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     </Button>
                   ) : undefined
                 }
-                bodyClassName="px-2 py-2 desk:px-3 desk:py-2.5"
+                bodyClassName="p-0"
               >
                 <StepFlow
                   steps={current.steps}
                   agents={agentsState.data ?? []}
                   groupName={groupName}
                   groupScoped={Boolean(current.work_group_id)}
+                  trigger={current.trigger}
+                  nextRunAt={current.archived_at ? undefined : current.next_run_at}
+                  workflowColor={current.color}
+                  enabled={current.enabled && !current.archived_at}
                   expandedIds={expandedStepIds}
                   onToggleExpand={(id) =>
                     setExpandedStepIds((prev) => {
@@ -343,18 +359,6 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
           }
           rail={
             <div className="flex min-w-0 flex-col gap-4">
-              <SectionCard
-                title={t("automation.trigger")}
-                icon={
-                  <span className="grid size-7 flex-none place-items-center rounded-[8px] bg-sage-100 text-brand-500">
-                    <CalendarClock className="ic" aria-hidden="true" />
-                  </span>
-                }
-                bodyClassName="p-3.5"
-              >
-                <TriggerReadout trigger={current.trigger} nextRunAt={current.next_run_at} />
-              </SectionCard>
-
               <SectionCard
                 title={t("automation.section.runs")}
                 icon={
@@ -379,7 +383,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                     ) : (
                       <span className="text-small text-ink-4">{t("automation.neverRun")}</span>
                     )}
-                    {current.last_run_at ? (
+                    {current.last_run_status && current.last_run_at ? (
                       <span className="ml-auto flex-none text-micro text-ink-4">
                         {format.relative(current.last_run_at)}
                       </span>
@@ -397,16 +401,16 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
       </PageScaffold>
 
       <AutomationEditorSheet
-        open={editing}
-        workflow={current}
-        groupId={current.work_group_id}
-        onClose={() => setEditing(false)}
+        open={Boolean(editingWorkflow)}
+        workflow={editingWorkflow}
+        groupId={editingWorkflow?.work_group_id ?? current.work_group_id}
+        onClose={() => setEditingWorkflow(null)}
         onSaved={(saved) => {
-          setEditing(false);
+          setEditingWorkflow(null);
           setWorkflow(saved);
         }}
         onDeleted={() => {
-          setEditing(false);
+          setEditingWorkflow(null);
           navigate("automations");
         }}
       />
@@ -419,6 +423,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
         }}
         config={session.config}
         workflowId={current.id}
+        canManage={canManage}
         workflowName={current.name || t("automation.title")}
       />
     </>

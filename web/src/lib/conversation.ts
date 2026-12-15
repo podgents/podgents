@@ -2,6 +2,7 @@ import { baseUrl, idempotencyKey, request, type ClientConfig } from "./api";
 import type { RoutingRule } from "./catalog";
 import { parseApiFailure } from "./errors";
 import { loadFileBlob } from "./fileCache";
+import type { MessageBlock, MessageInteraction } from "./richBlocks";
 import { SseDecoder } from "./sse";
 
 /**
@@ -32,6 +33,7 @@ export interface TopicParticipant {
   name?: string;
   avatar?: string;
   role: "owner" | "member";
+  is_bot?: boolean;
 }
 
 export interface SubtopicSummary {
@@ -173,6 +175,8 @@ export interface Message {
   body?: string;
   mentions?: string[];
   meta?: Record<string, unknown>;
+  blocks?: MessageBlock[];
+  interactions?: MessageInteraction[];
   attachments?: MessageAttachment[];
   withdrawn_at?: string;
   withdrawn_by?: string;
@@ -267,14 +271,14 @@ export interface RunAttempt {
   duration_ms?: number;
 }
 
-type RunFileChangeReason =
+export type RunFileChangeReason =
   | "not_git_worktree"
   | "no_base"
   | "git_unavailable"
   | "too_many_files"
   | "size_exceeded";
 
-interface RunFileChange {
+export interface RunFileChange {
   path: string;
   from_path?: string;
   added: number;
@@ -467,10 +471,17 @@ export type MessageDeliveryMode = "queue" | "interrupt";
 interface MessageWrite {
   body_format: "markdown" | "code" | "attachment_only";
   body?: string;
+  blocks?: MessageBlock[];
   mentions?: string[];
   attachment_ids?: string[];
   client_message_id?: string;
   delivery_mode?: MessageDeliveryMode;
+}
+
+export interface SubmitMessageInteractionResult {
+  interaction: MessageInteraction;
+  message: Message;
+  reply_message?: Message;
 }
 
 interface UploadedFile {
@@ -548,17 +559,53 @@ export function updateTopic(config: ClientConfig, topicId: string, body: TopicUp
 export function listMessages(
   config: ClientConfig,
   topicId: string,
-  options: { afterSequence?: number; limit?: number } = {},
+  options: { afterSequence?: number; toSequence?: number; limit?: number } = {},
   signal?: AbortSignal,
 ) {
   const params = new URLSearchParams();
   if (options.afterSequence !== undefined) params.set("after_sequence", String(options.afterSequence));
+  if (options.toSequence !== undefined) params.set("to_sequence", String(options.toSequence));
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   const suffix = params.toString() ? `?${params.toString()}` : "";
   return request<MessageList>(
     config,
     workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/messages${suffix}`),
     { signal },
+  );
+}
+
+/** Fetch a single message by ID including its latest interactive block states. */
+export function getMessage(config: ClientConfig, topicId: string, messageId: string, signal?: AbortSignal) {
+  return request<Message>(
+    config,
+    workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}`),
+    { signal },
+  );
+}
+
+/** Submit a user's response to an interactive block (form, confirm, or checklist) on a message. */
+export function submitMessageInteraction(
+  config: ClientConfig,
+  topicId: string,
+  messageId: string,
+  blockId: string,
+  payload: Record<string, unknown>,
+  options?: { clientMessageId?: string; idempotencyKey?: string },
+) {
+  return request<SubmitMessageInteractionResult>(
+    config,
+    workspacePath(
+      requireWorkspace(config),
+      `/topics/${encodeURIComponent(topicId)}/messages/${encodeURIComponent(messageId)}/interactions/${encodeURIComponent(blockId)}/submit`,
+    ),
+    {
+      method: "POST",
+      body: {
+        payload,
+        ...(options?.clientMessageId ? { client_message_id: options.clientMessageId } : {}),
+      },
+      idempotencyKey: options?.idempotencyKey ?? idempotencyKey(),
+    },
   );
 }
 
@@ -655,6 +702,125 @@ export function listTopicResources(config: ClientConfig, topicId: string, signal
     config,
     workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/resources`),
     { signal },
+  );
+}
+
+/** Recorded decisions in a topic's decision ledger, optionally linked to source messages and external PRs/resources. */
+export type TopicDecisionStatus = "active" | "superseded" | "reverted";
+export type TopicDecisionReferenceKind = "pull_request" | "issue" | "commit" | "link";
+export type TopicDecisionSourceKind = "message" | "conclusion";
+
+export interface TopicDecisionActor {
+  kind: ParticipantKind;
+  id: string;
+  name?: string;
+  avatar?: string;
+}
+
+export interface TopicDecisionReference {
+  url: string;
+  title?: string;
+  kind?: TopicDecisionReferenceKind;
+}
+
+export interface TopicDecision {
+  id: string;
+  workspace_id: string;
+  topic_id: string;
+  title: string;
+  rationale?: string;
+  status: TopicDecisionStatus;
+  decided_by: TopicDecisionActor;
+  decided_at: string;
+  source_topic_id?: string;
+  source_topic_title?: string;
+  source_message_id?: string;
+  source_sequence?: number;
+  source_kind?: TopicDecisionSourceKind;
+  source_excerpt?: string;
+  source_restricted?: boolean;
+  references: TopicDecisionReference[];
+  created_by: TopicDecisionActor;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateTopicDecisionInput {
+  title: string;
+  rationale?: string;
+  status?: TopicDecisionStatus;
+  decided_by?: { kind: ParticipantKind; id: string };
+  decided_at?: string;
+  source_message_id?: string;
+  source_excerpt?: string;
+  references?: TopicDecisionReference[];
+}
+
+export interface UpdateTopicDecisionInput {
+  title?: string;
+  rationale?: string;
+  status?: TopicDecisionStatus;
+  decided_by?: { kind: ParticipantKind; id: string };
+  decided_at?: string;
+  source_message_id?: string;
+  source_excerpt?: string;
+  references?: TopicDecisionReference[];
+}
+
+export function listTopicDecisions(
+  config: ClientConfig,
+  topicId: string,
+  options: { status?: TopicDecisionStatus } = {},
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams();
+  if (options.status) params.set("status", options.status);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<TopicDecision[]>(
+    config,
+    workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/decisions${suffix}`),
+    { signal },
+  );
+}
+
+export function createTopicDecision(
+  config: ClientConfig,
+  topicId: string,
+  body: CreateTopicDecisionInput,
+  key?: string,
+) {
+  return request<TopicDecision>(
+    config,
+    workspacePath(requireWorkspace(config), `/topics/${encodeURIComponent(topicId)}/decisions`),
+    { method: "POST", body, idempotencyKey: key },
+  );
+}
+
+export function updateTopicDecision(
+  config: ClientConfig,
+  topicId: string,
+  decisionId: string,
+  body: UpdateTopicDecisionInput,
+  key?: string,
+) {
+  return request<TopicDecision>(
+    config,
+    workspacePath(
+      requireWorkspace(config),
+      `/topics/${encodeURIComponent(topicId)}/decisions/${encodeURIComponent(decisionId)}`,
+    ),
+    { method: "PATCH", body, idempotencyKey: key },
+  );
+}
+
+export function deleteTopicDecision(config: ClientConfig, topicId: string, decisionId: string, key?: string) {
+  return request<void>(
+    config,
+    workspacePath(
+      requireWorkspace(config),
+      `/topics/${encodeURIComponent(topicId)}/decisions/${encodeURIComponent(decisionId)}`,
+    ),
+    { method: "DELETE", idempotencyKey: key },
   );
 }
 

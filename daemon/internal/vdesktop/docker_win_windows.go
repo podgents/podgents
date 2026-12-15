@@ -19,6 +19,7 @@ import (
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const winErrorCancelled = 1223
@@ -85,6 +86,17 @@ func runPowerShell(ctx context.Context, script string) ([]byte, error) {
 	cmd.Stderr = &out
 	err := cmd.Run()
 	return out.Bytes(), err
+}
+
+// Read custom Docker Desktop install paths without starting PowerShell for each CLI invocation.
+func windowsDockerAppPath() string {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Docker Inc.\Docker\1.0`, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	value, _, _ := key.GetStringValue("AppPath")
+	return value
 }
 
 func inspectWindowsHost(ctx context.Context) windowsHostInfo {

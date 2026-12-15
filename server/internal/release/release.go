@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/app"
@@ -28,6 +29,7 @@ type CreateInput struct {
 	// Intent is deploy (default) or rollback; rollback requires RollbackOfReleaseID.
 	Intent              string `json:"intent"`
 	RollbackOfReleaseID string `json:"rollback_of_release_id"`
+	HealthReceiptID     string `json:"health_receipt_id,omitempty"`
 	// AcknowledgeScopeChange confirms exiting targets after a scope reduction.
 	AcknowledgeScopeChange bool `json:"acknowledge_scope_change"`
 	// ReplicaChoice is required when the pending edit differs from the confirmed replica baseline: config or baseline.
@@ -67,7 +69,7 @@ func (s *Service) Create(ctx context.Context, workspaceID, appID string, in Crea
 	if !isUUID(in.EnvironmentID) {
 		return Release{}, errInvalid("environment_id", "")
 	}
-	actor, err := s.normaliseActor(ctx, workspaceID, appID, actor)
+	actor, err := s.ResolveActor(ctx, workspaceID, actor)
 	if err != nil {
 		return Release{}, err
 	}
@@ -151,14 +153,18 @@ func (s *Service) createDeploy(ctx context.Context, workspaceID string, appItem 
 }
 
 // DeployFromAppDeploy bridges a finished build from app_deploys into the multi-cluster release engine.
+// It honors saved replica changes in pending config while preserving runtime baseline when config replicas
+// did not change, and adopts previously saved scope changes without stalling after an async build.
 func (s *Service) DeployFromAppDeploy(ctx context.Context, req app.DeployReleaseRequest) (app.DeployReleaseOutcome, error) {
+	replicaChoice := s.deployReplicaChoice(ctx, req.WorkspaceID, req.AppID, req.EnvironmentID)
 	rel, err := s.Create(ctx, req.WorkspaceID, req.AppID, CreateInput{
-		EnvironmentID:      req.EnvironmentID,
-		AppVersionID:       req.AppVersionID,
-		Intent:             "deploy",
-		ReplicaChoice:      "baseline",
-		OverrideAppVersion: true,
-		deployID:           req.DeployID,
+		EnvironmentID:          req.EnvironmentID,
+		AppVersionID:           req.AppVersionID,
+		Intent:                 "deploy",
+		ReplicaChoice:          replicaChoice,
+		AcknowledgeScopeChange: true,
+		OverrideAppVersion:     true,
+		deployID:               req.DeployID,
 	}, Actor{
 		Kind:  req.ActorKind,
 		ID:    req.ActorID,
@@ -189,6 +195,47 @@ func (s *Service) DeployFromAppDeploy(ctx context.Context, req app.DeployRelease
 		}
 	}
 	return outcome, nil
+}
+
+// deployReplicaChoice selects "config" when the latest saved config explicitly changed replicas
+// compared to the currently effective config version, otherwise keeps the confirmed runtime "baseline".
+func (s *Service) deployReplicaChoice(ctx context.Context, workspaceID, appID, environmentID string) string {
+	cfg, err := s.apps.GetConfig(ctx, workspaceID, appID, environmentID)
+	if err != nil || len(cfg.Effective) == 0 {
+		return "config"
+	}
+	for _, eff := range cfg.Effective {
+		if eff.ConfigVersion <= 0 {
+			return "config"
+		}
+		if eff.ConfigVersion < cfg.ConfigVersion {
+			prev, prevErr := s.apps.GetConfigVersion(ctx, workspaceID, appID, environmentID, eff.ConfigVersion)
+			if prevErr == nil && prev.Replicas != cfg.Replicas {
+				return "config"
+			}
+		}
+	}
+	return "baseline"
+}
+
+// WouldShrinkEffectiveScope reports whether applying clusterIDs would remove any currently active deployment target.
+func (s *Service) WouldShrinkEffectiveScope(ctx context.Context, workspaceID, appID, environmentID string, clusterIDs []string) (bool, []string, error) {
+	current, err := s.effectiveTargets(ctx, workspaceID, appID, environmentID)
+	if err != nil {
+		return false, nil, err
+	}
+	desired := make(map[string]bool, len(clusterIDs))
+	for _, id := range clusterIDs {
+		desired[id] = true
+	}
+	exiting := make([]string, 0)
+	for clusterID := range current {
+		if !desired[clusterID] {
+			exiting = append(exiting, clusterID)
+		}
+	}
+	sort.Strings(exiting)
+	return len(exiting) > 0, exiting, nil
 }
 
 // ActiveAppVersionID returns the app_version_id currently running in an environment, if any.
@@ -229,6 +276,18 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 	if !isUUID(releaseID) {
 		return Release{}, errInvalid("rollback_of_release_id", "required")
 	}
+	if in.HealthReceiptID != "" {
+		if !isUUID(in.HealthReceiptID) {
+			return Release{}, errInvalid("health_receipt_id", "invalid_uuid")
+		}
+		candidate, err := s.rollbackCandidate(ctx, workspaceID, appID, in.EnvironmentID, in.HealthReceiptID)
+		if err != nil {
+			return Release{}, err
+		}
+		if candidate != releaseID {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	source, err := s.loadRelease(ctx, workspaceID, appID, releaseID)
 	if err != nil {
 		return Release{}, err
@@ -257,7 +316,7 @@ func (s *Service) createRollback(ctx context.Context, workspaceID, appID string,
 		return Release{}, blockingError("rollback", release, result)
 	}
 	return s.launchWithSource(ctx, workspaceID, appID, "rollback", result.snapshot, actor, meta,
-		in.AcknowledgeScopeChange, source.ID, "", "")
+		in.AcknowledgeScopeChange, source.ID, "", "", in.HealthReceiptID)
 }
 
 // precheckDeploy collects all gaps for a release: image, config, secrets, targets, scope changes and replica differences.
@@ -454,13 +513,16 @@ func (s *Service) precheckDeploy(ctx context.Context, workspaceID string, appIte
 	}
 
 	// Historical secret refs must be exactly available: if not, block explicitly rather than falling back to current values.
-	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, config.Secrets, config.Components); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, appID, in.EnvironmentID, config.Secrets, config.Components); len(missing) > 0 {
 		for _, key := range missing {
 			result.reasons = append(result.reasons, Reason{
 				Code: "secret_ref_unavailable", Target: key,
 				Detail: "历史敏感引用已不可用；请重新保存该秘密并生成新配置版本",
 			})
 		}
+	}
+	if regErr := s.precheckRegistryAuths(ctx, workspaceID, snapshot.Config); regErr != nil {
+		result.reasons = append(result.reasons, *regErr)
 	}
 
 	snapshot.Targets = specs
@@ -523,13 +585,16 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 			Code: "no_deploy_target", Detail: "历史发布没有目标集群，无法回滚",
 		})
 	}
-	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, snapshot.SecretBindings, snapshot.Config.Components); len(missing) > 0 {
+	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, appID, environmentID, snapshot.SecretBindings, snapshot.Config.Components); len(missing) > 0 {
 		for _, key := range missing {
 			result.reasons = append(result.reasons, Reason{
 				Code: "secret_ref_unavailable", Target: key,
 				Detail: "历史敏感引用已撤销或不可读；不会套用当前秘密，请显式更换秘密后重新发布",
 			})
 		}
+	}
+	if regErr := s.precheckRegistryAuths(ctx, workspaceID, snapshot.Config); regErr != nil {
+		result.reasons = append(result.reasons, *regErr)
 	}
 	add := []string{}
 	exit := []string{}
@@ -569,12 +634,12 @@ func (s *Service) precheckRollback(ctx context.Context, workspaceID, appID, envi
 // launch creates a new release (normal deploy).
 func (s *Service) launch(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
 	actor Actor, meta RequestMeta, acknowledge bool, deployOf string) (Release, error) {
-	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf)
+	return s.launchWithSource(ctx, workspaceID, appID, intent, snapshot, actor, meta, acknowledge, "", "", deployOf, "")
 }
 
 // launchWithSource persists the release and per-target rows, then executes targets serially.
 func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, intent string, snapshot Snapshot,
-	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf string) (Release, error) {
+	actor Actor, meta RequestMeta, acknowledge bool, rollbackOf, retryOf, deployOf, healthID string) (Release, error) {
 	releaseID := s.newID()
 	now := s.now()
 	tx, err := s.pool.Begin(ctx)
@@ -622,22 +687,44 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 	if intent == "rollback" {
 		changeKind = "rollback"
 	}
+	var changeID string
+	if healthID != "" {
+		// Claim the slot and validate the receipt before publishing any retryable targets.
+		// On conflict the entire transaction, including the release, is rolled back.
+		changeID = s.newID()
+		if err := s.insertChange(ctx, tx, changeID, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return Release{}, v1.NewAPIError(v1.ErrOperationInFlight, map[string]any{"reason": "change_in_flight"})
+			}
+			return Release{}, errUnavailable("")
+		}
+		current, err := currentChange(ctx, tx, healthID, changeID)
+		if err != nil {
+			return Release{}, errUnavailable("")
+		}
+		if !current {
+			return Release{}, errConflict("stale_receipt", nil)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return Release{}, errUnavailable("")
 	}
-	changeID, err := s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, actor, changeTarget, meta)
-	if err != nil {
-		// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
-		if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
-			Code:   "operation_in_progress",
-			Detail: "同一应用环境已有在途变更，本次发布未执行",
-		}}); markErr != nil {
-			return Release{}, markErr
+	if changeID == "" {
+		changeID, err = s.beginChange(ctx, workspaceID, appID, snapshot.EnvironmentID, changeKind, releaseID, actor, changeTarget, meta)
+		if err != nil {
+			// In-flight change conflict: do not start the release; record it as failed with reasons so it doesn't look running.
+			if markErr := s.markReleaseFailed(ctx, workspaceID, releaseID, []Reason{{
+				Code:   "operation_in_progress",
+				Detail: "同一应用环境已有在途变更，本次发布未执行",
+			}}); markErr != nil {
+				return Release{}, markErr
+			}
+			s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
+				"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
+			})
+			return Release{}, err
 		}
-		s.auditChange(ctx, workspaceID, "app.release.blocked", "release", releaseID, actor, meta, map[string]any{
-			"app_id": appID, "environment_id": snapshot.EnvironmentID, "reason": "operation_in_progress",
-		})
-		return Release{}, err
 	}
 	s.emit(ctx, v1.EventEnvelope{
 		WorkspaceID: workspaceID, Type: v1.EventReleaseCreated,
@@ -664,9 +751,33 @@ func (s *Service) launchWithSource(ctx context.Context, workspaceID, appID, inte
 	})
 	s.execute(ctx, workspaceID, targetRun{
 		ReleaseID: releaseID, AppID: appID, EnvironmentID: snapshot.EnvironmentID,
-		Actor: actor, Meta: meta,
+		Intent: intent, Actor: actor, Meta: meta,
 	}, snapshot, changeID)
 	return s.loadRelease(ctx, workspaceID, appID, releaseID)
+}
+
+// precheckRegistryAuths validates primary and component registry connections before launching a release.
+func (s *Service) precheckRegistryAuths(ctx context.Context, workspaceID string, spec SnapshotSpec) *Reason {
+	connIDs := make([]string, 0, 1+len(spec.Components))
+	if id := strings.TrimSpace(spec.RegistryConnectionID); id != "" {
+		connIDs = append(connIDs, id)
+	}
+	for _, comp := range spec.Components {
+		if id := strings.TrimSpace(comp.RegistryConnectionID); id != "" {
+			connIDs = append(connIDs, id)
+		}
+	}
+	if len(connIDs) == 0 {
+		return nil
+	}
+	if _, err := s.apps.RegistryPullAuths(ctx, workspaceID, connIDs); err != nil {
+		return &Reason{
+			Code:   apiReason(err, "registry_credential_unavailable"),
+			Field:  "registry_connection_id",
+			Detail: "镜像仓库凭据不可用：" + err.Error(),
+		}
+	}
+	return nil
 }
 
 func insertTarget(ctx context.Context, tx pgx.Tx, workspaceID, releaseID, appID, environmentID,

@@ -82,6 +82,31 @@ body.col-resizing * {
   grid-template-columns: minmax(0, 1fr) 0px;
 }
 
+.chat-layout.has-stage {
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 384px;
+}
+
+.chat-layout.no-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
+.chat-layout.is-compact-rail {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+
+.chat-layout.is-compact-rail.no-detail {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
+.chat-layout.is-compact-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
+.chat-layout.is-compact-rail > .topic-list,
+.chat-layout.is-compact-rail > .chat-split {
+  display: none;
+}
+
 .topic-list {
   border-right: 1px solid var(--line-soft);
   background: var(--surface-2);
@@ -587,7 +612,11 @@ body.col-resizing * {
 }
 
 @media (min-width: 761px) {
-  .chat-head-minimal {
+  .chat-head-minimal:not([data-compact-rail="true"]) {
+    display: none;
+  }
+
+  .chat-head-minimal[data-compact-rail="true"] .right {
     display: none;
   }
 }
@@ -633,11 +662,15 @@ body.col-resizing * {
   min-width: 0;
 }
 
+.chat-title > .chat-nav-btn {
+  flex: none;
+}
+
 .chat-title > .presence {
   order: 2;
   margin-left: auto;
-  /* The strip keeps its size and clips its own overflow: a crowded header never covers the actions. */
-  flex: 0 0 auto;
+  /* Allow the presence strip to shrink before clipping trailing actions on narrow containers. */
+  flex: 0 1 auto;
   min-width: 0;
   flex-wrap: nowrap;
   overflow: hidden;
@@ -646,11 +679,26 @@ body.col-resizing * {
   margin-block: -3px;
 }
 
+.chat-title > .chat-row-break {
+  display: none;
+}
+
 /* Stopping every run stays reachable while the presence strip gives way. */
 .chat-title > .pres-stop {
   order: 2;
   margin-left: 2px;
   flex: none;
+}
+
+.chat-title .chat-secondary-actions {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  gap: 6px;
+}
+
+.chat-title .chat-secondary-actions[data-has-stage="true"] + .right {
+  margin-left: 0;
 }
 
 .chat-title .right {
@@ -698,6 +746,80 @@ body.col-resizing * {
     .chat-title > .presence > .pres-user,
     .chat-title > .presence > .pres-sep {
       display: none;
+    }
+  }
+
+  /* When the conversation pane itself is narrow (e.g. tablet split view or narrow desktop window),
+     fold status, presence, stop, and stage onto a compact second row so title and trailing actions
+     (stop, stage, search, detail) stay visible and clickable without clipping. */
+  @container chat (max-width: 600px) {
+    .chat-title {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      column-gap: 6px;
+    }
+
+    .chat-title > .chat-nav-btn {
+      order: 1;
+      flex: none;
+    }
+
+    .chat-title-name {
+      order: 1;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .chat-title-input {
+      order: 1;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .chat-title .right {
+      order: 2;
+      margin-left: auto;
+      gap: 4px;
+    }
+
+    .chat-title > .chat-row-break {
+      display: block;
+      order: 3;
+      flex: 0 0 100%;
+      height: 0;
+      margin: -2px 0;
+    }
+
+    .chat-title > .chat-status {
+      display: inline-flex;
+      order: 4;
+      flex: none;
+    }
+
+    .chat-title > .chat-nav-btn {
+  flex: none;
+}
+
+.chat-title > .presence {
+      order: 4;
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
+      margin-left: 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .chat-title > .pres-stop {
+      order: 4;
+      margin-left: 0;
+    }
+
+    .chat-title .chat-secondary-actions {
+      order: 5;
+      margin-left: auto;
+      gap: 4px;
     }
   }
 }
@@ -947,8 +1069,8 @@ body.col-resizing * {
 }
 
 .live-md-check-on {
-  border-color: var(--brand-500);
-  background: var(--brand-500);
+  border-color: var(--brand-solid);
+  background: var(--brand-solid);
 }
 
 .live-md-check-on::after {
@@ -1079,7 +1201,7 @@ body.col-resizing * {
 
 .md li > input[type="checkbox"] {
   margin: 0 6px 0 0;
-  accent-color: var(--brand-500);
+  accent-color: var(--brand-solid);
   vertical-align: -1px;
 }
 
@@ -1688,73 +1810,78 @@ button.detail-meta-item:hover .meta-ic {
   --s: 20px;
 }
 
-/* Participants: one row of avatars. The owner carries a terra ring, names sit in the tooltip. */
+/* Participants: compact wrapping chips with avatar, name, and optional bot icon. */
 .ppl-stack {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .ppl-chip {
-  position: relative;
   display: inline-flex;
+  min-width: 0;
   max-width: 100%;
   align-items: center;
-  padding: 2px;
-  border-radius: 9999px;
-  background: transparent;
-  transition: transform 0.2s var(--spring);
-}
-
-/* The name surfaces beside the avatar on hover, floating above its neighbours instead of
-   pushing them into a new line. */
-.ppl-chip .ppl-name {
-  position: absolute;
-  left: 34px;
-  top: 50%;
-  z-index: 2;
-  max-width: 170px;
-  overflow: hidden;
-  padding: 3px 10px;
-  border-radius: 9999px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 4px;
   border: 1px solid var(--line);
+  border-radius: 9999px;
   background: var(--surface);
   color: var(--ink);
   font-size: 12px;
   font-weight: 500;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-4px, -50%);
+  line-height: 1;
+  text-decoration: none;
   transition:
-    opacity 0.15s var(--ease),
-    transform 0.2s var(--ease);
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
 }
 
-.ppl-chip:hover,
-.ppl-chip:focus-within {
-  z-index: 3;
-  transform: translateY(-1px);
+.ppl-chip.is-bot {
+  padding-right: 8px;
 }
 
-.ppl-chip:hover .ppl-name,
-.ppl-chip:focus-within .ppl-name {
-  opacity: 1;
-  transform: translate(0, -50%);
+a.ppl-chip {
+  cursor: pointer;
 }
 
-.ppl-chip:hover .ava,
-.ppl-chip:focus-within .ava {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--line-2);
+a.ppl-chip:hover {
+  border-color: color-mix(in srgb, var(--brand-400) 48%, var(--line));
+  background: var(--surface-3);
+  color: var(--ink);
 }
 
-.ppl-chip[data-owner="true"] .ava {
+a.ppl-chip:focus-visible {
+  outline: none;
+  border-color: var(--brand-400);
+  box-shadow: var(--ring);
+}
+
+.ppl-chip .ppl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.ppl-chip .ppl-bot-ic {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--brand-500);
+  opacity: 0.85;
+}
+
+[data-theme="dark"] .ppl-chip .ppl-bot-ic {
+  color: var(--brand-soft-ink);
+}
+
+.ppl-chip.is-owner .ppl-ava,
+.ppl-chip[data-owner="true"] .ppl-ava {
   box-shadow: 0 0 0 1.5px var(--terra);
-}
-
-.ppl-chip[data-owner="true"]:hover .ava {
-  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--terra);
 }
 
 .sub-it {
@@ -1865,7 +1992,9 @@ button.detail-meta-item:hover .meta-ic {
   .chat-layout,
   .chat-layout.no-detail,
   .chat-layout.no-rail,
-  .chat-layout.no-rail.no-detail {
+  .chat-layout.no-rail.no-detail,
+  .chat-layout.has-stage,
+  .chat-layout.no-rail.has-stage {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1874,9 +2003,10 @@ button.detail-meta-item:hover .meta-ic {
     display: none;
   }
 
-  /* Only the page-level list and detail column are hidden; the drawer copy lives outside .chat-layout. */
+  /* Only the page-level list, detail, and stage columns are hidden; drawer copies live outside .chat-layout. */
   .chat-layout .topic-list,
-  .chat-layout .detail {
+  .chat-layout .detail,
+  .chat-layout > [data-slot="topic-stage-panel"] {
     display: none;
   }
 
@@ -1896,16 +2026,29 @@ button.detail-meta-item:hover .meta-ic {
 
   .chat-title {
     flex-wrap: wrap;
-    gap: 6px 8px;
+    row-gap: 4px;
+    column-gap: 4px;
+  }
+
+  .chat-title > .chat-nav-btn {
+    order: 1;
+    flex: none;
   }
 
   .chat-title-name {
+    order: 1;
     flex: 1 1 0;
     min-width: 0;
   }
 
+  .chat-title-name .chat-title-edit {
+    display: none;
+  }
+
   .chat-title-input {
+    order: 1;
     flex: 1 1 0;
+    min-width: 0;
     font-size: 16px;
   }
 
@@ -1919,9 +2062,30 @@ button.detail-meta-item:hover .meta-ic {
     gap: 2px;
   }
 
-  .chat-title > .presence {
+  .chat-title .chat-search-desktop {
+    display: none;
+  }
+
+  .chat-title > .chat-row-break {
+    display: block;
     order: 3;
-    flex: 1 1 auto;
+    flex: 0 0 100%;
+    height: 0;
+    margin: -2px 0;
+  }
+
+  .chat-title > .chat-status {
+    order: 4;
+    flex: none;
+  }
+
+  .chat-title > .chat-nav-btn {
+  flex: none;
+}
+
+.chat-title > .presence {
+    order: 4;
+    flex: 1 1 0;
     width: auto;
     min-width: 0;
     margin-left: 0;
@@ -1931,8 +2095,14 @@ button.detail-meta-item:hover .meta-ic {
   }
 
   .chat-title > .pres-stop {
-    order: 3;
+    order: 4;
     margin-left: 0;
+  }
+
+  .chat-title .chat-secondary-actions {
+    order: 5;
+    margin-left: auto;
+    gap: 2px;
   }
 
   .pres {
@@ -2001,28 +2171,6 @@ button.detail-meta-item:hover .meta-ic {
 
   .detail-chip .chev {
     opacity: 0.72;
-  }
-
-  .ppl-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    max-width: 100%;
-    padding: 2px 9px 2px 2px;
-    border-radius: 9999px;
-    border: 1px solid var(--line-soft);
-    background: var(--surface);
-  }
-
-  .ppl-chip .ppl-name {
-    position: static;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-    border: 0;
-    background: transparent;
-    padding: 0;
-    max-width: 140px;
   }
 }
 
@@ -2278,4 +2426,33 @@ button.detail-meta-item:hover .meta-ic {
 [data-theme="dark"] [data-slot="message-card"][data-variant="user"] {
   background: var(--surface-3);
   border-color: var(--line);
+}
+
+/* Provenance jump highlight: brief calm brand ring and wash over the target conversation turn. */
+@keyframes decision-source-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--brand-500) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 34%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--brand-500) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 24%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+.decision-source-highlight {
+  border-radius: 12px;
+  animation: decision-source-flash 2.4s var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .decision-source-highlight {
+    animation: none;
+    background-color: color-mix(in srgb, var(--brand-500) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 28%, transparent);
+  }
 }

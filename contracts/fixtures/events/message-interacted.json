@@ -1,0 +1,27 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000100",
+  "type": "message.interacted",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 7,
+  "occurred_at": "2026-11-03T05:30:07Z",
+  "source": {
+    "kind": "user",
+    "id": "u-001"
+  },
+  "subject": {
+    "topic_id": "5b0f2f4e-9f3a-4c2b-8d6a-1c2b3d4e5f60",
+    "message_id": "c1d2e3f4-0000-4000-8000-000000000003"
+  },
+  "causality": {
+    "trace_id": "trace-0001",
+    "input_watermark": 44
+  },
+  "versions": {},
+  "payload": {
+    "block_id": "blk_1",
+    "kind": "form",
+    "actor_id": "u-001",
+    "reply_message_id": "c1d2e3f4-0000-4000-8000-000000000004"
+  }
+}

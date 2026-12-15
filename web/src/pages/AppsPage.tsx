@@ -50,6 +50,7 @@ export function AppsPage() {
   const appsState = useAppsPaged(session.config);
   const fullAppsState = useApps(session.config, needsFullSet);
   const projectsState = useProjects(session.config);
+  const archivedProjectsState = useProjects(session.config, true);
   const environmentsState = useEnvironments(session.config);
   const clustersState = useClusters(session.config);
   const environments = environmentsState.data ?? [];
@@ -63,7 +64,15 @@ export function AppsPage() {
   const envIndex = useAppEnvironmentIndex(session.config, environments);
 
   const apps = needsFullSet ? (fullAppsState.data ?? appsState.items) : appsState.items;
-  const projects = projectsState.data ?? [];
+  const projects = useMemo(() => {
+    const active = projectsState.data ?? [];
+    const activeIds = new Set(active.map((project) => project.id));
+    const linkedIds = new Set(apps.flatMap((app) => app.project_ids ?? []));
+    const archivedLinked = (archivedProjectsState.data ?? []).filter(
+      (project) => !activeIds.has(project.id) && (linkedIds.has(project.id) || project.id === projectId),
+    );
+    return [...active, ...archivedLinked];
+  }, [projectsState.data, archivedProjectsState.data, apps, projectId]);
   // Environment health is a second read: until it lands, do not claim that every app is undeployed.
   const envKnown = Boolean(envIndex.data) || environments.length === 0;
   const envFailed = Boolean(envIndex.failure) && !envKnown;
@@ -177,7 +186,7 @@ export function AppsPage() {
                   <SelectItem value="all">{t("apps.filter.allProjects")}</SelectItem>
                   {projects.map((project) => (
                     <SelectItem key={project.id} value={project.id}>
-                      {project.name}
+                      {project.archived_at ? `${project.name} (${t("projects.status.archived")})` : project.name}
                     </SelectItem>
                   ))}
                 </SelectGroup>
@@ -255,7 +264,7 @@ export function AppsPage() {
       >
         {filtered.map((app) => {
           const envs = environmentRows.get(app.id) ?? [];
-          const canManage = app.owner_id === session.user?.id || session.can("app.config.save");
+          const canDeploy = session.can("app.release.deploy");
           const owner = membersById.get(app.owner_id);
           return (
             <AppCard
@@ -265,7 +274,7 @@ export function AppsPage() {
               envFailed={envFailed}
               envRows={envs}
               environments={environments}
-              canManage={canManage}
+              canManage={canDeploy}
               owner={owner}
               responsibleAgent={opsAssignments.forObject("app", app.id)}
               onDeploy={(environment) => setDeployTarget({ app, environment })}

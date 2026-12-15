@@ -75,3 +75,35 @@ func TestAuthorizeSSHUsesRolePermissions(t *testing.T) {
 		})
 	}
 }
+
+// TestAuthorizeSSHBlocksObserveModeRun verifies observe-mode ops runs cannot open machine or pod shells.
+func TestAuthorizeSSHBlocksObserveModeRun(t *testing.T) {
+	server := &httpapi.Server{
+		ObserveModeCheck: func(_ context.Context, workspaceID, runID, _ string) (bool, error) {
+			return workspaceID == "ws-1" && runID == "run-observe", nil
+		},
+	}
+	runPrincipal := auth.Principal{
+		UserID: "u-1",
+		Run: &auth.RunActor{
+			WorkspaceID:  "ws-1",
+			RunID:        "run-observe",
+			AttemptID:    "att-1",
+			AgentID:      "agent-1",
+			OriginUserID: "u-1",
+		},
+	}
+	for _, target := range []shell.Target{
+		{Kind: shell.KindMachine, WorkspaceID: "ws-1", MachineID: "machine-1"},
+		{Kind: shell.KindPod, WorkspaceID: "ws-1", ClusterID: "cluster-1", Pod: "api-0"},
+	} {
+		err := server.AuthorizeSSH(context.Background(), runPrincipal, target)
+		var apiErr v1.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != v1.ErrForbidden {
+			t.Fatalf("target %s: err = %v, want forbidden", target.Kind, err)
+		}
+		if reason, _ := apiErr.Details["reason"].(string); reason != "ops_observe_mode_read_only" {
+			t.Fatalf("target %s: reason = %q, want ops_observe_mode_read_only", target.Kind, reason)
+		}
+	}
+}

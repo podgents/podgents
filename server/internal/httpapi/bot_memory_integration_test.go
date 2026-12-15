@@ -41,7 +41,7 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	}
 
 	machineID, machineToken := env.enrollMachine(ownerToken, wsID, 2)
-	agentID := env.createRunAgent(ownerToken, wsID, machineID, "RecallBot")
+	agentID := env.createPrivateRunAgent(ownerToken, wsID, machineID, "RecallBot")
 	enableResp := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/enable", ownerToken, nil)
 	expectStatus(t, enableResp, http.StatusOK, "enable bot")
 	homeTopicID := str(enableResp.body, "home_topic_id")
@@ -68,14 +68,14 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	expectStatus(t, e2, http.StatusCreated, "create procedural entry")
 	e2ID := str(e2.body, "id")
 
-	// Regular member can read and recall, but cannot mutate public bot memory.
+	// Regular member cannot see or mutate another user's private bot memory.
 	expectStatus(t, env.request(http.MethodGet, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, nil),
-		http.StatusOK, "member list memory entries")
+		http.StatusNotFound, "member hidden from private bot memory entries")
 	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", memberToken, map[string]any{
 		"kind":    "semantic",
 		"summary": "Unauthorized note",
 		"content": "Should be rejected",
-	}), http.StatusForbidden, "member cannot create public bot memory")
+	}), http.StatusNotFound, "member cannot create private bot memory")
 
 	// 2. Supersede e1 with updated release window fact.
 	e3 := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/entries", ownerToken, map[string]any{
@@ -170,6 +170,19 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 	if !strings.Contains(dynamicPrompt, "相关回忆（自动联想") || !strings.Contains(dynamicPrompt, "Redis 延迟升高排查步骤") {
 		t.Fatalf("prompt dynamic missing associative recall for Redis lesson:\n%s", dynamicPrompt)
 	}
+	// Pinned entries also survive prompt injection even when unrelated to the current message.
+	if !strings.Contains(dynamicPrompt, "生产发布窗口改到周四晚上") {
+		t.Fatalf("prompt dynamic missing pinned memory anchor:\n%s", dynamicPrompt)
+	}
+	// Explicit recall search still enforces relevance and excludes unrelated pinned entries.
+	unrelatedRecall := env.request(http.MethodPost, base+"/agents/"+agentID+"/bot/memory/recall", ownerToken, map[string]any{
+		"query":     "咖啡拿铁偏好",
+		"reinforce": false,
+	})
+	expectStatus(t, unrelatedRecall, http.StatusOK, "explicit recall excludes unrelated pinned")
+	if items, _ := unrelatedRecall.body["items"].([]any); len(items) != 0 {
+		t.Fatalf("explicit recall should not return unrelated pinned entries, got %s", unrelatedRecall.raw)
+	}
 	_ = env.startRun(machineToken, str(lease, "run_id"), str(lease, "attempt_id"), map[string]any{
 		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
 	})
@@ -249,16 +262,49 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		t.Fatalf("expected stale embedding to be cleared on text edit, got %s", clearedEmb.raw)
 	}
 
-	// Post-run distillation on a public bot must enforce shared-memory write boundaries:
-	// regular member turns must never invoke distillation or insert shared memories.
+	// Post-run distillation runs automatically in standard topics too, includes existing memories,
+	// and supports superseding an outdated entry in place.
 	var chatCalls atomic.Int32
+	var sawExistingMemories atomic.Bool
 	distillMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chatCalls.Add(1)
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) == nil {
+			for _, m := range req.Messages {
+				if m.Role == "user" && strings.Contains(m.Content, "EXISTING MEMORIES") && strings.Contains(m.Content, eCanaryID) {
+					sawExistingMemories.Store(true)
+				}
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
+		respJSON, _ := json.Marshal([]map[string]any{
+			{
+				"action":     "create",
+				"kind":       "semantic",
+				"summary":    "标准话题里提炼的长期偏好",
+				"content":    "用户要求每次发布前先跑集成回归并附截图。",
+				"tags":       []string{"distill"},
+				"importance": 4,
+			},
+			{
+				"action":        "supersede",
+				"supersedes_id": eCanaryID,
+				"kind":          "procedural",
+				"summary":       "灰度检查增加错误率与截图核对",
+				"content":       "灰度放量前先在 5% 流量核对错误率并附页面截图。",
+				"tags":          []string{"rollout"},
+				"importance":    4,
+			},
+		})
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{
 				"message": map[string]any{
-					"content": `[{"kind":"semantic","summary":"Distilled member note","content":"Should only persist for authorized writers","tags":["distill"],"importance":3}]`,
+					"content": string(respJSON),
 				},
 			}},
 		})
@@ -270,22 +316,55 @@ func TestBotLongTermMemoryLifecycleRecallConsolidateAndPrompt(t *testing.T) {
 		DefaultModel: "mock-chat",
 	}))
 
-	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+homeTopicID+"/messages", memberToken, map[string]any{
-		"body_format": "markdown",
-		"body":        "请帮我记住一条公开机器人长期记忆偏好，测试普通成员是否会触发后台提炼。",
-	}), http.StatusOK, "member post in public bot_home")
-	memLease := leaseOf(t, env.claim(machineToken), "claim member run")
-	_ = env.startRun(machineToken, str(memLease, "run_id"), str(memLease, "attempt_id"), map[string]any{
-		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, homeTopicID, agentID),
-	})
-	_ = env.reportResult(machineToken, str(memLease, "run_id"), map[string]any{
-		"attempt_id": str(memLease, "attempt_id"), "daemon_instance": "daemon-test-1",
+	stdTopic := env.createMentionTopic(ownerToken, wsID, agentID, "Release Review", "以后每次发版前都先跑集成测试再附截图。")
+	stdTopicID := str(stdTopic, "id")
+	stdLease := leaseOf(t, env.claim(machineToken), "claim standard topic run for distillation")
+	expectStatus(t, env.startRun(machineToken, str(stdLease, "run_id"), str(stdLease, "attempt_id"), map[string]any{
+		"session_reuse": "new", "dir_reuse": "new", "dir_ref": dirRef(wsID, stdTopicID, agentID),
+	}), http.StatusOK, "start standard topic run for distillation")
+	expectStatus(t, env.reportResult(machineToken, str(stdLease, "run_id"), map[string]any{
+		"attempt_id": str(stdLease, "attempt_id"), "daemon_instance": "daemon-test-1",
 		"state": "succeeded", "outcome": "replied", "duration_ms": 15,
-		"reply": map[string]any{"body_format": "markdown", "body": "收到，已完成你的查询请求。"},
-	})
-	time.Sleep(150 * time.Millisecond)
-	if got := chatCalls.Load(); got != 0 {
-		t.Fatalf("unauthorized member turn on public bot must not trigger distillation LLM calls, got %d", got)
+		"reply": map[string]any{"body_format": "markdown", "body": "好的，后续每次发版前都会先跑完集成回归并附上截图校验。"},
+	}), http.StatusOK, "report standard topic run result for distillation")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if chatCalls.Load() > 0 {
+			var srcTopic string
+			var oldStatus string
+			err1 := env.pool.QueryRow(context.Background(), `
+				SELECT coalesce(source_topic_id::text, '')
+				FROM agent_bot_memory_entries
+				WHERE workspace_id = $1 AND agent_id = $2 AND summary = '标准话题里提炼的长期偏好'
+				LIMIT 1`, wsID, agentID).Scan(&srcTopic)
+			err2 := env.pool.QueryRow(context.Background(), `
+				SELECT status FROM agent_bot_memory_entries
+				WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
+				wsID, agentID, eCanaryID).Scan(&oldStatus)
+			if err1 == nil && srcTopic == stdTopicID && err2 == nil && oldStatus == "superseded" {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !sawExistingMemories.Load() {
+		t.Fatalf("expected distillation request to include existing memory context with ID %s", eCanaryID)
+	}
+	var distilledSourceTopic string
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT coalesce(source_topic_id::text, '')
+		FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND summary = '标准话题里提炼的长期偏好'
+		LIMIT 1`, wsID, agentID).Scan(&distilledSourceTopic); err != nil || distilledSourceTopic != stdTopicID {
+		t.Fatalf("expected auto-distilled memory from standard topic %s, got (%q, err=%v, calls=%d)",
+			stdTopicID, distilledSourceTopic, err, chatCalls.Load())
+	}
+	var canaryStatus string
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT status FROM agent_bot_memory_entries
+		WHERE workspace_id = $1 AND agent_id = $2 AND id = $3`,
+		wsID, agentID, eCanaryID).Scan(&canaryStatus); err != nil || canaryStatus != "superseded" {
+		t.Fatalf("expected distillation to supersede %s, got status=%q err=%v", eCanaryID, canaryStatus, err)
 	}
 	env.bots.SetLLM(nil)
 

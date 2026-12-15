@@ -29,6 +29,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/app"
+	"github.com/podgents/podgents/server/internal/audit"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/bot"
 	"github.com/podgents/podgents/server/internal/config"
@@ -41,6 +42,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/infra"
 	"github.com/podgents/podgents/server/internal/install"
+	"github.com/podgents/podgents/server/internal/integration"
 	"github.com/podgents/podgents/server/internal/llm"
 	"github.com/podgents/podgents/server/internal/logstore"
 	"github.com/podgents/podgents/server/internal/machine"
@@ -240,8 +242,10 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Installs = services.installs
 	server.Agents = services.agents
 	server.Bots = services.bots
+	server.Integrations = services.integrations
 	server.VDesktopPool = vdesktoppool.New(store.Pool(), vdesktoppool.Options{
-		Logger: logger,
+		Logger:       logger,
+		DefaultImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
 		HasActiveViewers: func(workspaceID, agentID, sessionName string) bool {
 			if server.BotStage == nil {
 				return false
@@ -261,6 +265,7 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	server.Monitoring = services.monitoring
 	server.Alerting = services.alerting
 	server.Ops = services.ops
+	server.Audit = audit.NewService(store.Pool())
 	server.Repositories = services.repository
 	server.Stats = services.stats
 	server.Workflows = services.workflows
@@ -301,11 +306,23 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Machine presence: persist stale heartbeats as offline and notify the owner once per transition.
 	go services.machines.WatchConnectivity(ctx, 30*time.Second)
 
+	// Infra operation lease reaper: expire stale step leases so offline machines do not strand operations in running.
+	go services.infra.StartOperationReaper(ctx, 30*time.Second)
+
+	// Ingress verifier: keep active ingress DNS, gateway, and connectivity observations fresh.
+	go services.infra.StartIngressVerifier(ctx, 90*time.Second)
+
+	// Certificate renewer: automatically renews due ACME certificates and retries pending gateway TLS Secret syncs.
+	go services.infra.StartCertificateRenewer(ctx, 10*time.Minute)
+
 	// Automation schedules: scan due recipes and execute them through the normal run queue.
 	go services.workflows.StartScheduler(ctx, 15*time.Second)
 
 	// Bot scheduler: scan due delayed followups and optional periodic heartbeats.
 	go services.bots.StartScheduler(ctx, bot.DefaultSchedulerInterval)
+
+	// Feishu long-connection manager: maintains persistent WebSocket tunnels for enabled Feishu agent integrations.
+	go services.integrations.StartFeishuManager(ctx)
 
 	// Bot remote stage relay: close stale/expired viewer streams and release idle controller locks.
 	go server.BotStage.StartReaper(ctx, 10*time.Second)
@@ -322,12 +339,20 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	// Alerting engine: syncs built-in alert rules, evaluates due rules, and dispatches alert notifications.
 	go services.alertingEngine.Run(ctx)
 
+	// Ops incident reaper: closes abandoned or timed-out autonomous ops incidents.
+	go services.ops.StartReaper(ctx, time.Minute)
+
+	go services.releases.RunHealthObserver(ctx)
+
 	// Interrupted release recovery: verifies or finalizes releases left deploying when the control plane
 	// restarts, then closes the deploys whose release they finalized so no row stays open.
 	go func() {
 		services.releases.RecoverInFlight(ctx)
 		services.apps.RecoverInterruptedDeploys(ctx, startedAt)
 	}()
+
+	// Build lease reaper: expires abandoned running builds across all workspaces even when their machine stays offline.
+	services.apps.StartBuildLeaseReaper(ctx, 30*time.Second)
 
 	// Official runtime: the platform-provided Pi host registers as a machine per workspace and
 	// executes through the normal claim/lease path.
@@ -399,6 +424,7 @@ type services struct {
 	installs            *install.Service
 	agents              *agent.Service
 	bots                *bot.Service
+	integrations        *integration.Service
 	skills              *skill.Service
 	idempotency         *idempotency.Service
 	mailer              mail.Sender
@@ -488,10 +514,17 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		PublicURL: cfg.HTTP.PublicURL,
 		LLM:       titleGenerator,
 	})
+	integrationService := integration.New(store.Pool(), agentService, topicService, runService, fileService, publisher, integration.Options{
+		Logger:    logger,
+		Vault:     secretVault,
+		PublicURL: cfg.HTTP.PublicURL,
+	})
 	agentService.SetBotSummaryLoader(botService)
+	agentService.SetIntegrationSummaryLoader(integrationService)
+	notificationService.SetPushHook(integrationService.DeliverUserNotification)
 	workflowService.SetBotHook(botService)
 	runService.SetBotMemoryRecaller(botMemoryRecallerAdapter{bots: botService})
-	publisher.Observers = append(publisher.Observers, botService)
+	publisher.Observers = append(publisher.Observers, botService, integrationService)
 	topicService.SetWorkflowEvents(workflowService)
 	// Run visibility follows run → topic ownership in the runs table: elevation approvals
 	// only see topics the caller can see.
@@ -522,6 +555,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		MinDaemonVersion:    cfg.Artifacts.MinDaemonVersion,
 		Targets:             cfg.Artifacts.Targets,
 		LocalDir:            cfg.Artifacts.LocalDir,
+		BaseURL:             cfg.Artifacts.BaseURL,
 		CacheDir:            cfg.EffectiveArtifactsCacheDir(),
 		GitHubRepo:          cfg.Artifacts.GitHubRepo,
 		GitHubTokenEnv:      cfg.Artifacts.GitHubTokenEnv,
@@ -538,15 +572,16 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	}
 	repositoryService := repository.New(store.Pool())
 	machineService := machine.New(store.Pool(), machine.Options{
-		Installer:         installService,
-		UpdateArtifacts:   updateArtifacts,
-		TargetVersion:     cfg.Artifacts.Version,
-		MinDaemonVersion:  cfg.Support.MinDaemonVersion,
-		ConnectTokenTTL:   cfg.Machine.ConnectTokenTTL,
-		HeartbeatInterval: cfg.Machine.HeartbeatInterval,
-		OfflineAfter:      cfg.Machine.OfflineAfter,
-		CredentialTTL:     cfg.Machine.CredentialTTL,
-		Repositories:      repositoryService,
+		Installer:            installService,
+		UpdateArtifacts:      updateArtifacts,
+		TargetVersion:        cfg.Artifacts.Version,
+		MinDaemonVersion:     cfg.Support.MinDaemonVersion,
+		ConnectTokenTTL:      cfg.Machine.ConnectTokenTTL,
+		HeartbeatInterval:    cfg.Machine.HeartbeatInterval,
+		OfflineAfter:         cfg.Machine.OfflineAfter,
+		CredentialTTL:        cfg.Machine.CredentialTTL,
+		DefaultVDesktopImage: cfg.EffectiveVirtualDesktopMeta().RecommendedImage,
+		Repositories:         repositoryService,
 	})
 	machineService.SetNotifier(notificationService)
 
@@ -591,18 +626,24 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	releaseService := release.New(store.Pool(), publisher,
 		appService, infraService, release.Options{
 			Logger:              logger,
+			HealthWindow:        cfg.Deploy.HealthWindow,
+			PostNotice:          topicService.PostSystemNoticeOnce,
 			RolloutTimeout:      cfg.Deploy.RolloutTimeout,
 			RolloutPollInterval: cfg.Deploy.PollInterval,
 			MaxLogLines:         cfg.Deploy.MaxLogLines,
 			LogFollowHeartbeat:  cfg.Deploy.LogFollowHeartbeat,
 			MetricsSampleTTL:    cfg.Limits.MetricsSampleInterval * 4,
+			IngressNamespaces:   cfg.Deploy.IngressNamespaces,
 		})
 	logStore := logstore.NewPGStore(store.Pool(), logger)
 	logCollector := logstore.NewCollector(store.Pool(), logStore, infraService, logger)
 	monitoringStore := monitoring.NewPGStore(store.Pool(), logger)
 	monitoringService := monitoring.New(store.Pool(), monitoringStore, secretVault, logger)
 	monitoringCollector := monitoring.NewCollector(store.Pool(), monitoringService, infraService, logger)
+	mailer := mail.New(cfg.Auth.Mail)
 	alertingService := alerting.New(store.Pool(), monitoringStore, notificationService, secretVault, logger)
+	alertingService.SetPublicURL(cfg.HTTP.PublicURL)
+	alertingService.SetMailer(mailer)
 	alertingEngine := alerting.NewEngine(alertingService, logger)
 	opsService := ops.New(store.Pool(), topicService, agentService, notificationService, logger)
 	publisher.Observers = append(publisher.Observers, opsService)
@@ -659,10 +700,11 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		fields:              field.New(store.Pool()),
 		agents:              agentService,
 		bots:                botService,
+		integrations:        integrationService,
 		skills:              skillService,
 		machines:            machineService,
 		idempotency:         idempotency.New(store.Pool(), 24*time.Hour),
-		mailer:              mail.New(cfg.Auth.Mail),
+		mailer:              mailer,
 		topics:              topicService,
 		runs:                runService,
 		infra:               infraService,
@@ -781,4 +823,15 @@ func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, workspace
 		})
 	}
 	return out, nil
+}
+
+func (a botMemoryRecallerAdapter) DistillEnabled() bool {
+	return a.bots != nil && a.bots.DistillEnabled()
+}
+
+func (a botMemoryRecallerAdapter) DistillArchiveTranscript(ctx context.Context, workspaceID, agentID, topicID string, startSeq, endSeq int64, transcript string) {
+	if a.bots == nil {
+		return
+	}
+	a.bots.DistillArchiveTranscript(ctx, workspaceID, agentID, topicID, startSeq, endSeq, transcript)
 }

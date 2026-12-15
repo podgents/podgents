@@ -17,6 +17,7 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { SUPPORTED_LOCALES } from "@/lib/messages";
 import { navigate, replaceHash, useRoute, useWorkspaceSwitchReset, type Route } from "@/lib/router";
 import { peekCliPairingIntent } from "@/lib/cliPairing";
+import { consumePendingIntegrationBind } from "@/pages/IntegrationBindPage";
 import { desktopBridge } from "@/lib/desktop";
 import { SessionProvider, useSession } from "@/lib/session";
 const HomePage = lazy(() => import("@/pages/HomePage").then((module) => ({ default: module.HomePage })));
@@ -33,6 +34,9 @@ const ConsolePage = lazy(() => import("@/pages/ConsolePage").then((module) => ({
 const InfrastructurePage = lazy(() => import("@/pages/InfrastructurePage").then((module) => ({ default: module.InfrastructurePage })));
 const MonitoringPage = lazy(() => import("@/pages/MonitoringPage").then((module) => ({ default: module.MonitoringPage })));
 const InvitationPage = lazy(() => import("@/pages/InvitationPage").then((module) => ({ default: module.InvitationPage })));
+const IntegrationBindPage = lazy(() =>
+  import("@/pages/IntegrationBindPage").then((module) => ({ default: module.IntegrationBindPage })),
+);
 const LoginPage = lazy(() => import("@/pages/LoginPage").then((module) => ({ default: module.LoginPage })));
 const NewWorkspacePage = lazy(() => import("@/pages/NewWorkspacePage").then((module) => ({ default: module.NewWorkspacePage })));
 const OAuthCallbackPage = lazy(() => import("@/pages/OAuthCallbackPage").then((module) => ({ default: module.OAuthCallbackPage })));
@@ -49,12 +53,16 @@ const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module)
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
 const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
 import { PreferencesProvider, usePreferences } from "@/providers/preferences";
+import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "@/components/site/SiteChrome";
+import { DesktopDownloadProvider } from "@/providers/desktopDownload";
 import { OnboardingProvider } from "@/providers/onboarding";
 import { PageGuideOverlay } from "@/components/onboarding/PageGuideOverlay";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { UnreadProvider } from "@/providers/unread";
 import { NotificationProvider } from "@/providers/notifications";
 import { BotDockProvider } from "@/providers/botDock";
+import { TopicDrawerProvider } from "@/providers/topicDrawer";
+import { TriageProvider } from "@/providers/triage";
 
 /**
  * Provider nesting: preferences → i18n → toast → session → router.
@@ -71,14 +79,21 @@ export function App() {
     <PreferencesProvider>
       <I18nProvider available={locales} preferred={preferred}>
         <ToastProvider>
-          <SessionProvider baseUrl={plane.baseUrl}>
-            <CommandRegistryProvider>
-              <SessionProfileSync />
-              <DesktopRuntimeSync />
-              <DesktopUpdateHost />
-              <AppRoutes plane={plane} route={route} />
-            </CommandRegistryProvider>
-          </SessionProvider>
+          <DesktopDownloadProvider
+            baseUrl={plane.baseUrl}
+            downloadUrl={
+              plane.meta.meta === null ? DEFAULT_DESKTOP_DOWNLOAD_URL : plane.meta.meta.desktop_download_url
+            }
+          >
+            <SessionProvider baseUrl={plane.baseUrl}>
+              <CommandRegistryProvider>
+                <SessionProfileSync />
+                <DesktopRuntimeSync />
+                <DesktopUpdateHost />
+                <AppRoutes plane={plane} route={route} />
+              </CommandRegistryProvider>
+            </SessionProvider>
+          </DesktopDownloadProvider>
         </ToastProvider>
       </I18nProvider>
     </PreferencesProvider>
@@ -138,7 +153,8 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
       return;
     }
     if (route.name === "login" || route.name === "register" || route.name === "oauth") {
-      navigate("topics");
+      const pendingBind = consumePendingIntegrationBind();
+      navigate(pendingBind ?? "topics");
     }
   }, [session.status, route.name]);
 
@@ -164,8 +180,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
   ) {
     return <PageBoundary>{<HomePage plane={plane} />}</PageBoundary>;
   }
-
-  if (route.name === "baseline") return <PageBoundary>{<BaselinePage plane={plane} />}</PageBoundary>;
 
   if (!isDesktop && (serverFailed || contactFallback)) {
     return (
@@ -212,6 +226,10 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
 
   if (route.name === "invite") {
     return <PageBoundary>{<InvitationPage token={route.token} />}</PageBoundary>;
+  }
+
+  if (route.name === "integration-bind") {
+    return <PageBoundary>{<IntegrationBindPage provider={route.provider} token={route.token} />}</PageBoundary>;
   }
 
   // CLI pairing is its own route: sign in interactively first when anonymous, then stay here to finish pairing.
@@ -272,24 +290,33 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
           stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
           enabled
         >
-          <OnboardingProvider userId={session.user?.id ?? null} route={route}>
-            <AppFrame
-              active={navKeyForRoute(route)}
-              crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
-              routeKey={routeKey(route)}
-              mobileHeader={
-                route.name !== "topics" &&
-                route.name !== "run" &&
-                route.name !== "topic-plaza" &&
-                route.name !== "bot"
-              }
-              desktopHeader={route.name !== "console"}
-              desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
+          <TopicDrawerProvider scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}>
+            <TriageProvider
+              config={session.config}
+              scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
+              stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
+              enabled
             >
-              {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route)}</PageBoundary>}
-            </AppFrame>
-            <PageGuideOverlay />
-          </OnboardingProvider>
+            <OnboardingProvider userId={session.user?.id ?? null} route={route}>
+              <AppFrame
+                active={navKeyForRoute(route)}
+                crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
+                routeKey={routeKey(route)}
+                mobileHeader={
+                  route.name !== "topics" &&
+                  route.name !== "run" &&
+                  route.name !== "topic-plaza" &&
+                  route.name !== "bot"
+                }
+                desktopHeader={route.name !== "console"}
+                desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
+              >
+                {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
+              </AppFrame>
+              <PageGuideOverlay />
+            </OnboardingProvider>
+            </TriageProvider>
+          </TopicDrawerProvider>
         </BotDockProvider>
       </UnreadProvider>
     </NotificationProvider>
@@ -319,7 +346,7 @@ function PageLoading() {
 }
 
 /** Post-login page content: `AppFrame` provides the shell; pages render only their own area. */
-function renderPage(route: Route): ReactNode {
+function renderPage(route: Route, plane: Plane): ReactNode {
   switch (route.name) {
     case "welcome":
       return <WelcomePage />;
@@ -373,6 +400,8 @@ function renderPage(route: Route): ReactNode {
       return <SettingsPage section={route.section} />;
     case "new-workspace":
       return <NewWorkspacePage />;
+    case "baseline":
+      return import.meta.env.DEV ? <BaselinePage plane={plane} /> : <NotFoundPage path="/__baseline" />;
     case "not-found":
       return <NotFoundPage path={route.path} />;
     case "home":

@@ -719,10 +719,13 @@ func runPreDeployJob(ctx context.Context, client *infra.ClusterClient, target wo
 			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
+			// Terminate the timed-out or canceled Job so migrations do not keep running in the background.
+			_ = deleteJobObject(context.WithoutCancel(ctx), client, jobPath)
 			return jobName, fmt.Errorf("发布前迁移任务 %s 在等待时间内未完成%s", jobName, attempts)
 		}
 		select {
 		case <-ctx.Done():
+			_ = deleteJobObject(context.WithoutCancel(ctx), client, jobPath)
 			return jobName, fmt.Errorf("发布前迁移任务 %s 被取消", jobName)
 		case <-time.After(poll):
 		}

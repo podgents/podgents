@@ -319,3 +319,50 @@ func TestDiscoverACPModelsViaConfigOptions(t *testing.T) {
 		t.Fatalf("thinking levels not attached from configOptions: %+v", models[0])
 	}
 }
+
+func TestDiscoverCommandCodeModelsFallsBackToListModels(t *testing.T) {
+	detector := New(nil, nil, time.Second)
+	detector.RunRPC = func(_ context.Context, _ string, _, _, _ []string) (string, error) {
+		return strings.Join([]string{
+			`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`,
+			`{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Not authenticated"}}`,
+		}, "\n"), nil
+	}
+	var called string
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		called = strings.Join(args, " ")
+		return strings.Join([]string{
+			"Available models  ·  3 models",
+			"",
+			"Open Source",
+			"",
+			"deepseek/deepseek-v4-pro                hybrid-attention long-context reasoning",
+			"recursive/flint-v1.1:free               FREE open-weight MoE coding model, 2.5B active",
+			"",
+			"Anthropic",
+			"",
+			"claude-sonnet-5-5                       best combo of speed & intelligence (default)",
+			"",
+			`Pass the full id, or just the short name after the last "/":`,
+			"cmd --model moonshotai/kimi-k2.5",
+			"",
+			"Docs:  https://commandcode.ai/docs/reference/cli/models",
+			"",
+			"Decision models (headless only)",
+			"typesafe/jev  typed questions in, probabilities out",
+		}, "\n"), nil
+	}
+	models := detector.discoverModels(context.Background(), CommandCode, "/opt/fake/command-code", "")
+	if called != "--no-auto-update --list-models" {
+		t.Fatalf("command-code fallback args = %q", called)
+	}
+	if len(models) != 3 {
+		t.Fatalf("expected 3 chat models, got %+v", models)
+	}
+	wantIDs := []string{"deepseek/deepseek-v4-pro", "recursive/flint-v1.1:free", "claude-sonnet-5-5"}
+	for i, id := range wantIDs {
+		if models[i].ID != id {
+			t.Fatalf("models[%d].ID = %q, want %q", i, models[i].ID, id)
+		}
+	}
+}

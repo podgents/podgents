@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
 // InstanceMode distinguishes the official hosted control plane from a user self-hosted one; product capabilities are identical.
@@ -70,6 +72,8 @@ type Config struct {
 
 // Deploy is the configurable boundary for rollout and operations; timeouts and log retention are set by release config and visible in the UI.
 type Deploy struct {
+	// HealthWindow bounds observation after rollout; it does not extend the deployment lock.
+	HealthWindow time.Duration `yaml:"health_window"`
 	// RolloutTimeout is the upper bound for one target to become ready during rollout; on timeout it is reported as not ready, never as success.
 	RolloutTimeout time.Duration `yaml:"rollout_timeout"`
 	// PollInterval is the rollout status polling interval.
@@ -78,6 +82,8 @@ type Deploy struct {
 	MaxLogLines int `yaml:"max_log_lines"`
 	// LogFollowHeartbeat is the heartbeat interval of the log-follow stream.
 	LogFollowHeartbeat time.Duration `yaml:"log_follow_heartbeat"`
+	// IngressNamespaces lists additional Kubernetes namespaces allowed to reach app Pods through the environment NetworkPolicy.
+	IngressNamespaces []string `yaml:"ingress_namespaces"`
 }
 
 // Secrets holds the envelope encryption key for secret storage. Values come only from env vars, never the repo.
@@ -142,13 +148,22 @@ type Artifacts struct {
 	// DesktopVersion is the desktop app version this instance ships (optional). It is published in
 	// /api/v1/meta so a client without in-place updates can compare against it.
 	DesktopVersion string `yaml:"desktop_version"`
+	// VDesktopImageRepository overrides the default OCI repository for virtual desktop images (optional).
+	VDesktopImageRepository string `yaml:"vdesktop_image_repository"`
+	// VDesktopImageTag pins the recommended virtual desktop OCI image tag advertised in /api/v1/meta (optional).
+	VDesktopImageTag string `yaml:"vdesktop_image_tag"`
+	// VDesktopImageTags lists additional official tags selectable in the UI (optional).
+	VDesktopImageTags []string `yaml:"vdesktop_image_tags"`
 	// MinDaemonVersion is the minimum Daemon version declared by the manifest (optional).
 	MinDaemonVersion string `yaml:"min_daemon_version"`
 	// Targets is the list of installable os/arch values, the single source of truth; falls back to the built-in allowlist when empty.
 	Targets []string `yaml:"targets"`
 	// LocalDir is the local artifact directory (manifest.json + podgents-agent-*.tar.gz).
 	LocalDir string `yaml:"local_dir"`
-	// CacheDir is the local cache directory for artifacts downloaded from GitHub releases.
+	// BaseURL is an optional static HTTP(S) mirror URL hosting release artifacts
+	// ({base_url}/v{version}/manifest.json or {base_url}/manifest.json alongside tarballs).
+	BaseURL string `yaml:"base_url"`
+	// CacheDir is the local cache directory for artifacts downloaded from remote sources.
 	// Empty derives a sibling "artifacts-cache" directory next to storage.files_dir.
 	CacheDir string `yaml:"cache_dir"`
 	// GitHubRepo is the repository hosting releases (owner/name); server-side only.
@@ -393,6 +408,7 @@ func Default() Config {
 			Timeout: 6 * time.Second,
 		},
 		Deploy: Deploy{
+			HealthWindow:       2 * time.Minute,
 			RolloutTimeout:     2 * time.Minute,
 			PollInterval:       2 * time.Second,
 			MaxLogLines:        1000,
@@ -561,7 +577,13 @@ func applyEnv(cfg *Config) error {
 	setString("PODGENTS_ARTIFACTS_CONTROLPLANE_VERSION", &cfg.Artifacts.ControlplaneVersion)
 	setString("PODGENTS_ARTIFACTS_WEB_VERSION", &cfg.Artifacts.WebVersion)
 	setString("PODGENTS_ARTIFACTS_DESKTOP_VERSION", &cfg.Artifacts.DesktopVersion)
+	setString("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_REPOSITORY", &cfg.Artifacts.VDesktopImageRepository)
+	setString("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_TAG", &cfg.Artifacts.VDesktopImageTag)
+	if value, ok := os.LookupEnv("PODGENTS_ARTIFACTS_VDESKTOP_IMAGE_TAGS"); ok {
+		cfg.Artifacts.VDesktopImageTags = splitList(value)
+	}
 	setString("PODGENTS_ARTIFACTS_LOCAL_DIR", &cfg.Artifacts.LocalDir)
+	setString("PODGENTS_ARTIFACTS_BASE_URL", &cfg.Artifacts.BaseURL)
 	setString("PODGENTS_ARTIFACTS_CACHE_DIR", &cfg.Artifacts.CacheDir)
 	setString("PODGENTS_ARTIFACTS_GITHUB_REPO", &cfg.Artifacts.GitHubRepo)
 	setString("PODGENTS_OFFICIAL_RUNTIME_BINARY", &cfg.OfficialRuntime.DaemonBinary)
@@ -630,6 +652,9 @@ func applyEnv(cfg *Config) error {
 	if value, ok := os.LookupEnv("PODGENTS_LOCALES"); ok {
 		cfg.I18N.Locales = splitList(value)
 	}
+	if value, ok := os.LookupEnv("PODGENTS_DEPLOY_INGRESS_NAMESPACES"); ok {
+		cfg.Deploy.IngressNamespaces = splitList(value)
+	}
 	return nil
 }
 
@@ -647,6 +672,9 @@ func splitList(value string) []string {
 // Validate checks the config. It must be shared by service startup and CLI config checks.
 func (c Config) Validate() error {
 	var problems []string
+	if c.Deploy.HealthWindow < 0 || c.Deploy.HealthWindow > time.Hour {
+		problems = append(problems, "deploy.health_window must be between 0 and 1h")
+	}
 	switch c.Environment {
 	case EnvDev, EnvStaging, EnvProd:
 	default:
@@ -820,6 +848,27 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if raw := strings.TrimSpace(c.Artifacts.BaseURL); raw != "" {
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			problems = append(problems, "artifacts.base_url must be an absolute http(s) URL without query or fragment")
+		}
+	}
+	if raw := strings.TrimSpace(c.Artifacts.VDesktopImageRepository); raw != "" {
+		if len(raw) > 200 || strings.ContainsAny(raw, " \t\r\n@") || strings.HasPrefix(raw, "-") {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_repository %q is invalid", c.Artifacts.VDesktopImageRepository))
+		}
+	}
+	if raw := strings.TrimSpace(c.Artifacts.VDesktopImageTag); raw != "" {
+		if _, err := v1.ValidateVirtualDesktopImageTag(raw); err != nil {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_tag %q is invalid", c.Artifacts.VDesktopImageTag))
+		}
+	}
+	for _, rawTag := range c.Artifacts.VDesktopImageTags {
+		if _, err := v1.ValidateVirtualDesktopImageTag(rawTag); err != nil {
+			problems = append(problems, fmt.Sprintf("artifacts.vdesktop_image_tags entry %q is invalid", rawTag))
+		}
+	}
 	if len(c.DevTokens) > 0 && c.Environment != EnvDev {
 		problems = append(problems, "dev_tokens are only allowed in the dev environment")
 	}
@@ -881,6 +930,15 @@ func (c Config) EffectiveOfficialControlPlaneURL() string {
 		return "http://" + net.JoinHostPort(host, port)
 	}
 	return strings.TrimRight(c.HTTP.PublicURL, "/")
+}
+
+// EffectiveVirtualDesktopMeta resolves the recommended virtual desktop OCI image and selectable tags.
+func (c Config) EffectiveVirtualDesktopMeta() v1.MetaVirtualDesktop {
+	return v1.BuildVirtualDesktopMeta(
+		c.Artifacts.VDesktopImageRepository,
+		c.Artifacts.VDesktopImageTag,
+		c.Artifacts.VDesktopImageTags,
+	)
 }
 
 // RequiresDatabase reports whether the command needs a database connection.

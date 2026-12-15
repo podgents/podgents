@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -256,12 +257,43 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 	})
 }
 
+// responseCommitted reports whether headers or body bytes have already been sent to the underlying
+// ResponseWriter. Uncommitted gzipWriter buffers are reset so recoverPanic can write a clean 500.
+func responseCommitted(w http.ResponseWriter) bool {
+	if gw, ok := w.(*gzipWriter); ok {
+		if !gw.decided {
+			gw.reset()
+			return false
+		}
+		return true
+	}
+	if sr, ok := w.(*statusRecorder); ok {
+		return sr.status != 0
+	}
+	return false
+}
+
 // recoverPanic turns a panic into internal_error so the connection is not dropped abruptly.
 func (s *Server) recoverPanic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				s.Logger.Error("panic", "request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
+				if recovered == http.ErrAbortHandler {
+					panic(recovered)
+				}
+				if s.Logger != nil {
+					s.Logger.Error("panic",
+						"panic", recovered,
+						"stack", string(debug.Stack()),
+						"method", r.Method,
+						"path", r.URL.Path,
+						"request_id", requestID(r.Context()),
+						"trace_id", traceID(r.Context()),
+					)
+				}
+				if responseCommitted(w) {
+					panic(http.ErrAbortHandler)
+				}
 				s.fail(w, r, codeInternal, nil)
 			}
 		}()

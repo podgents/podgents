@@ -315,12 +315,43 @@ describe("找回密码", () => {
 
 
 describe("桌面端入口", () => {
-  it("实例提供下载地址时在登录页显示入口", () => {
-    const meta: Meta = { ...META, desktop_download_url: "https://downloads.example.com/podgents" };
-    renderLogin(fakePlane({ meta: { meta, loading: false, failure: null, reload: () => {} } }));
-    const link = screen.getByRole("link", { name: "下载桌面端" });
-    expect(link.getAttribute("href")).toBe("https://downloads.example.com/podgents");
-    expect(link.getAttribute("target")).toBe("_blank");
+  it("实例提供下载地址时在登录页显示入口并打开下载弹窗", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/auth/login/providers")) {
+        return json({ providers: ["password"], forgot_password: true, registration: true, oauth: [] });
+      }
+      if (url.endsWith("/api/v1/desktop/release")) {
+        return json({
+          version: "0.1.0-6",
+          source: "github",
+          repo: "podgents/podgents",
+          packages: [
+            {
+              platform: "windows",
+              arch: "x64",
+              format: "exe",
+              filename: "PodGents-0.1.0-6-win-x64.exe",
+              size: 145693612,
+              download_url: "https://github.com/podgents/podgents/releases/download/v0.1.0.6/PodGents-0.1.0-6-win-x64.exe",
+            },
+          ],
+          macos_command: "git clone https://github.com/podgents/podgents.git\ncd podgents\n./scripts/update-desktop.sh --no-pull",
+        });
+      }
+      return json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const meta: Meta = { ...META, desktop_download_url: "https://github.com/podgents/podgents/releases" };
+      renderLogin(fakePlane({ meta: { meta, loading: false, failure: null, reload: () => {} } }));
+      const trigger = screen.getByRole("button", { name: "下载桌面端" });
+      fireEvent.click(trigger);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Windows")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("桌面端内显示版本而不是下载入口", () => {
@@ -329,7 +360,7 @@ describe("桌面端入口", () => {
     try {
       renderLogin();
       expect(screen.getByText("桌面端 v0.1.0")).toBeTruthy();
-      expect(screen.queryByRole("link", { name: "下载桌面端" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "下载桌面端" })).toBeNull();
     } finally {
       delete (window as Window & { podgentsDesktop?: typeof bridge }).podgentsDesktop;
     }

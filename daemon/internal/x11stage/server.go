@@ -3,11 +3,11 @@ package x11stage
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"hash/maphash"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -31,40 +31,95 @@ const (
 	minQuality         = 40
 	maxQuality         = 92
 	keepaliveInterval  = 10 * time.Second
+	idleBackoffAfter   = 3
+	idleMaxInterval    = 1 * time.Second
 	maxInboundMsgBytes = 64 << 10
 	wsWriteTimeout     = 5 * time.Second
 )
 
 // Server serves on-demand JPEG frames and forwards mouse/keyboard input for one Display.
 type Server struct {
-	display Display
-	token   string
-	now     func() time.Time
+	display  Display
+	token    string
+	now      func() time.Time
+	hashSeed maphash.Seed
 
 	upgrader websocket.Upgrader
 
+	captureMu      sync.Mutex
 	mu             sync.Mutex
 	clients        map[*viewerClient]struct{}
 	loopCancel     context.CancelFunc
 	loopDone       chan struct{}
+	wakeCh         chan struct{}
 	seq            atomic.Int64
 	lastActivityAt atomic.Int64
 }
 
 type viewerClient struct {
-	conn       *websocket.Conn
-	writeMu    sync.Mutex
-	mu         sync.Mutex
-	maxFPS     int
-	maxWidth   int
-	quality    int
-	pacingAck  bool
-	inFlight   bool
-	lastSentAt time.Time
-	lastDigest [32]byte
-	hasDigest  bool
-	forceNext  bool
-	closed     bool
+	conn        *websocket.Conn
+	writeMu     sync.Mutex
+	mu          sync.Mutex
+	maxFPS      int
+	maxWidth    int
+	quality     int
+	pacingAck   bool
+	inFlight    bool
+	lastSentAt  time.Time
+	lastRawHash uint64
+	lastRawW    int
+	lastRawH    int
+	hasRawHash  bool
+	forceNext   bool
+	closed      bool
+}
+
+type encodeKey struct {
+	width   int
+	quality int
+}
+
+type frameEncoder struct {
+	scaled *image.RGBA
+	buf    bytes.Buffer
+}
+
+func (e *frameEncoder) encodeScaledJPEG(src *image.RGBA, maxWidth, quality int) ([]byte, error) {
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	var target image.Image = src
+	if maxWidth > 0 && sw > maxWidth {
+		dw := maxWidth
+		dh := (sh * dw) / sw
+		if dh < 1 {
+			dh = 1
+		}
+		if e.scaled == nil || e.scaled.Bounds().Dx() != dw || e.scaled.Bounds().Dy() != dh {
+			e.scaled = image.NewRGBA(image.Rect(0, 0, dw, dh))
+		}
+		dst := e.scaled
+		// Fast nearest-neighbor scaling keeps CPU usage low in headless microVMs.
+		for y := 0; y < dh; y++ {
+			sy := (y * sh) / dh
+			srcRow := sy * src.Stride
+			dstRow := y * dst.Stride
+			for x := 0; x < dw; x++ {
+				sx := (x * sw) / dw
+				si := srcRow + sx*4
+				di := dstRow + x*4
+				dst.Pix[di] = src.Pix[si]
+				dst.Pix[di+1] = src.Pix[si+1]
+				dst.Pix[di+2] = src.Pix[si+2]
+				dst.Pix[di+3] = 0xff
+			}
+		}
+		target = dst
+	}
+	e.buf.Reset()
+	if err := jpeg.Encode(&e.buf, target, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, err
+	}
+	return e.buf.Bytes(), nil
 }
 
 type frameMessage struct {
@@ -102,10 +157,12 @@ type inboundMessage struct {
 // Every frame stream, screenshot, and input call requires token when non-empty.
 func NewServer(display Display, token string) *Server {
 	s := &Server{
-		display: display,
-		token:   strings.TrimSpace(token),
-		now:     time.Now,
-		clients: make(map[*viewerClient]struct{}),
+		display:  display,
+		token:    strings.TrimSpace(token),
+		now:      time.Now,
+		hashSeed: maphash.MakeSeed(),
+		clients:  make(map[*viewerClient]struct{}),
+		wakeCh:   make(chan struct{}, 1),
 	}
 	s.upgrader = websocket.Upgrader{
 		ReadBufferSize:  16 << 10,
@@ -167,6 +224,13 @@ func (s *Server) touch() {
 	s.lastActivityAt.Store(s.now().UnixNano())
 }
 
+func (s *Server) wakeCapture() {
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Server) authorized(r *http.Request) bool {
 	if s.token == "" {
 		return true
@@ -207,12 +271,15 @@ func (s *Server) handleScreenshot(w http.ResponseWriter, r *http.Request) {
 	s.touch()
 	maxWidth := clampRange(parseQueryInt(r, "maxWidth", defaultMaxWidth), minMaxWidth, maxMaxWidth)
 	quality := clampRange(parseQueryInt(r, "quality", defaultQuality), minQuality, maxQuality)
+	s.captureMu.Lock()
 	img, devW, devH, err := s.display.Capture()
 	if err != nil {
+		s.captureMu.Unlock()
 		http.Error(w, "capture failed", http.StatusServiceUnavailable)
 		return
 	}
 	data, err := encodeScaledJPEG(img, maxWidth, quality)
+	s.captureMu.Unlock()
 	if err != nil {
 		http.Error(w, "encode failed", http.StatusInternalServerError)
 		return
@@ -267,6 +334,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			client.mu.Lock()
 			client.inFlight = false
 			client.mu.Unlock()
+			s.wakeCapture()
 		case "config":
 			client.mu.Lock()
 			if msg.MaxFPS > 0 {
@@ -281,6 +349,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				client.forceNext = true
 			}
 			client.mu.Unlock()
+			s.wakeCapture()
 		case "input_mouse":
 			s.touch()
 			_ = s.display.MouseEvent(InputMouse{
@@ -293,6 +362,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				DeltaY:     msg.DeltaY,
 				Modifiers:  msg.Modifiers,
 			})
+			s.wakeCapture()
 		case "input_keyboard":
 			s.touch()
 			_ = s.display.KeyboardEvent(InputKeyboard{
@@ -302,6 +372,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 				Text:      msg.Text,
 				Modifiers: msg.Modifiers,
 			})
+			s.wakeCapture()
 		}
 	}
 }
@@ -309,7 +380,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 func (s *Server) addClient(c *viewerClient) {
 	s.touch()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.clients[c] = struct{}{}
 	if s.loopCancel == nil {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -318,6 +388,8 @@ func (s *Server) addClient(c *viewerClient) {
 		s.loopDone = done
 		go s.captureLoop(ctx, done)
 	}
+	s.mu.Unlock()
+	s.wakeCapture()
 }
 
 func (s *Server) removeClient(c *viewerClient) {
@@ -340,29 +412,148 @@ func (s *Server) removeClient(c *viewerClient) {
 	s.touch()
 }
 
+type captureState struct {
+	encoder      frameEncoder
+	hasRawHash   bool
+	lastRawHash  uint64
+	lastRawW     int
+	lastRawH     int
+	encodedCache map[encodeKey]string
+	staticStreak int
+}
+
 func (s *Server) captureLoop(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	state := &captureState{
+		encodedCache: make(map[encodeKey]string, 2),
+	}
 	for ctx.Err() == nil {
 		now := s.now()
 		due, maxClientFPS := s.dueClients(now)
+		changedOrSent := false
 		if len(due) > 0 {
-			img, devW, devH, err := s.display.Capture()
-			if err == nil && img != nil {
-				s.broadcastFrame(due, img, devW, devH, now)
-			}
+			changedOrSent = s.captureAndBroadcast(state, due, now)
 		}
-		interval := time.Second / time.Duration(clampRange(maxClientFPS, minFPS, maxFPS))
-		if interval < 50*time.Millisecond {
-			interval = 50 * time.Millisecond
+		if changedOrSent {
+			state.staticStreak = 0
+		} else if len(due) > 0 {
+			state.staticStreak++
+		}
+		baseInterval := time.Second / time.Duration(clampRange(maxClientFPS, minFPS, maxFPS))
+		if baseInterval < 50*time.Millisecond {
+			baseInterval = 50 * time.Millisecond
+		}
+		interval := baseInterval
+		// Back off capture polling on static screens to save X11/Xvfb and encoder CPU; input wakes immediately.
+		if state.staticStreak >= idleBackoffAfter {
+			shift := min(state.staticStreak-idleBackoffAfter+1, 4)
+			interval = min(baseInterval<<shift, idleMaxInterval)
 		}
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-s.wakeCh:
+			timer.Stop()
+			state.staticStreak = 0
 		case <-timer.C:
 		}
 	}
+}
+
+func (s *Server) captureAndBroadcast(state *captureState, clients []*viewerClient, now time.Time) bool {
+	s.captureMu.Lock()
+	img, devW, devH, err := s.display.Capture()
+	if err != nil || img == nil {
+		s.captureMu.Unlock()
+		return false
+	}
+	rawHash := maphash.Bytes(s.hashSeed, img.Pix)
+	b := img.Bounds()
+	imgW, imgH := b.Dx(), b.Dy()
+	rawChanged := !state.hasRawHash || state.lastRawHash != rawHash || state.lastRawW != imgW || state.lastRawH != imgH
+	if rawChanged {
+		state.hasRawHash = true
+		state.lastRawHash = rawHash
+		state.lastRawW = imgW
+		state.lastRawH = imgH
+		clear(state.encodedCache)
+	}
+
+	type pendingSend struct {
+		client  *viewerClient
+		payload []byte
+		pacing  bool
+	}
+	var sends []pendingSend
+
+	for _, c := range clients {
+		c.mu.Lock()
+		key := encodeKey{width: c.maxWidth, quality: c.quality}
+		force := c.forceNext
+		sameAsClient := c.hasRawHash && c.lastRawHash == rawHash && c.lastRawW == imgW && c.lastRawH == imgH
+		lastSent := c.lastSentAt
+		pacing := c.pacingAck
+		c.mu.Unlock()
+
+		// Skip JPEG encoding and base64 completely when pixels have not changed since this client's last frame.
+		if !force && sameAsClient && now.Sub(lastSent) < keepaliveInterval {
+			continue
+		}
+
+		b64, ok := state.encodedCache[key]
+		if !ok {
+			raw, encErr := state.encoder.encodeScaledJPEG(img, key.width, key.quality)
+			if encErr != nil {
+				continue
+			}
+			b64 = base64.StdEncoding.EncodeToString(raw)
+			state.encodedCache[key] = b64
+		}
+
+		seq := s.seq.Add(1)
+		payload, marshalErr := json.Marshal(frameMessage{
+			Type: "frame",
+			Seq:  seq,
+			Data: b64,
+			Metadata: frameMetadata{
+				DeviceWidth:  devW,
+				DeviceHeight: devH,
+			},
+		})
+		if marshalErr != nil {
+			continue
+		}
+		sends = append(sends, pendingSend{client: c, payload: payload, pacing: pacing})
+	}
+	s.captureMu.Unlock()
+
+	sentAny := false
+	for _, item := range sends {
+		c := item.client
+		c.writeMu.Lock()
+		_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+		writeErr := c.conn.WriteMessage(websocket.TextMessage, item.payload)
+		c.writeMu.Unlock()
+		if writeErr != nil {
+			_ = c.conn.Close()
+			continue
+		}
+		sentAny = true
+		c.mu.Lock()
+		c.lastSentAt = now
+		c.lastRawHash = rawHash
+		c.lastRawW = imgW
+		c.lastRawH = imgH
+		c.hasRawHash = true
+		c.forceNext = false
+		if item.pacing {
+			c.inFlight = true
+		}
+		c.mu.Unlock()
+	}
+	return rawChanged || sentAny
 }
 
 func (s *Server) dueClients(now time.Time) ([]*viewerClient, int) {
@@ -385,111 +576,15 @@ func (s *Server) dueClients(now time.Time) ([]*viewerClient, int) {
 	return due, highestFPS
 }
 
-func (s *Server) broadcastFrame(clients []*viewerClient, img *image.RGBA, devW, devH int, now time.Time) {
-	type encodeKey struct {
-		width   int
-		quality int
-	}
-	type encodedFrame struct {
-		b64    string
-		digest [32]byte
-	}
-	cache := make(map[encodeKey]encodedFrame, 2)
-
-	for _, c := range clients {
-		c.mu.Lock()
-		key := encodeKey{width: c.maxWidth, quality: c.quality}
-		force := c.forceNext
-		prevDigest := c.lastDigest
-		hasDigest := c.hasDigest
-		lastSent := c.lastSentAt
-		pacing := c.pacingAck
-		c.mu.Unlock()
-
-		enc, ok := cache[key]
-		if !ok {
-			raw, err := encodeScaledJPEG(img, key.width, key.quality)
-			if err != nil {
-				continue
-			}
-			enc = encodedFrame{
-				b64:    base64.StdEncoding.EncodeToString(raw),
-				digest: sha256.Sum256(raw),
-			}
-			cache[key] = enc
-		}
-		if !force && hasDigest && enc.digest == prevDigest && now.Sub(lastSent) < keepaliveInterval {
-			continue
-		}
-
-		seq := s.seq.Add(1)
-		payload, err := json.Marshal(frameMessage{
-			Type: "frame",
-			Seq:  seq,
-			Data: enc.b64,
-			Metadata: frameMetadata{
-				DeviceWidth:  devW,
-				DeviceHeight: devH,
-			},
-		})
-		if err != nil {
-			continue
-		}
-
-		c.writeMu.Lock()
-		_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
-		err = c.conn.WriteMessage(websocket.TextMessage, payload)
-		c.writeMu.Unlock()
-		if err != nil {
-			_ = c.conn.Close()
-			continue
-		}
-
-		c.mu.Lock()
-		c.lastSentAt = now
-		c.lastDigest = enc.digest
-		c.hasDigest = true
-		c.forceNext = false
-		if pacing {
-			c.inFlight = true
-		}
-		c.mu.Unlock()
-	}
-}
-
 func encodeScaledJPEG(src *image.RGBA, maxWidth, quality int) ([]byte, error) {
-	b := src.Bounds()
-	sw, sh := b.Dx(), b.Dy()
-	var target image.Image = src
-	if maxWidth > 0 && sw > maxWidth {
-		dw := maxWidth
-		dh := (sh * dw) / sw
-		if dh < 1 {
-			dh = 1
-		}
-		dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-		// Fast nearest-neighbor scaling keeps CPU usage low in headless microVMs.
-		for y := 0; y < dh; y++ {
-			sy := (y * sh) / dh
-			srcRow := (sy) * src.Stride
-			dstRow := y * dst.Stride
-			for x := 0; x < dw; x++ {
-				sx := (x * sw) / dw
-				si := srcRow + sx*4
-				di := dstRow + x*4
-				dst.Pix[di] = src.Pix[si]
-				dst.Pix[di+1] = src.Pix[si+1]
-				dst.Pix[di+2] = src.Pix[si+2]
-				dst.Pix[di+3] = 0xff
-			}
-		}
-		target = dst
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, target, &jpeg.Options{Quality: quality}); err != nil {
+	var enc frameEncoder
+	raw, err := enc.encodeScaledJPEG(src, maxWidth, quality)
+	if err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out, nil
 }
 
 func parseQueryInt(r *http.Request, name string, fallback int) int {

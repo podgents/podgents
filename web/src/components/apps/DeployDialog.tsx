@@ -79,9 +79,15 @@ export function DeployDialog({
     setSelectedCommit("");
     setMergeBranches([]);
     setBranchSearch("");
+    setAheadMap({});
     setImageTag(imageTagOf(app.image?.reference));
     setFailure(null);
-  }, [open, trunk, app.image?.reference]);
+  }, [open, app.id, trunk, app.image?.reference]);
+
+  // Clear cached branch-ahead counts whenever the target app changes.
+  useEffect(() => {
+    setAheadMap({});
+  }, [app.id]);
 
   const branchesState = useAppGitBranches(session.config, app.id, open && isGit);
   const branches = branchesState.data ?? [];
@@ -95,11 +101,10 @@ export function DeployDialog({
     open && isGit && (mode === "trunk" || mode === "ref"),
     50,
   );
-  const commits = commitsState.data?.commits ?? [];
   // A branch switch keeps the previous branch's response in state until the new one lands; only the
-  // response for the selected branch feeds the commit picker.
+  // response for the selected branch feeds the commit picker and trunk preview.
   const branchCommits = commitsState.data?.branch === activeCommitBranch ? commitsState.data : null;
-  const latestTrunkCommit = mode === "trunk" ? commits[0] : undefined;
+  const latestTrunkCommit = mode === "trunk" ? branchCommits?.commits?.[0] : undefined;
 
   // Fetch ahead-of-trunk counts lazily for selected integration branches.
   useEffect(() => {
@@ -235,7 +240,18 @@ export function DeployDialog({
                     />
                   </FormField>
 
-                  {branchCommits?.api_supported !== false ? (
+                  {branchCommits?.api_supported === false ? (
+                    <FormField label={t("apps.deploy.selectCommit")} htmlFor="deploy-ref-commit-manual">
+                      <Input
+                        id="deploy-ref-commit-manual"
+                        value={selectedCommit}
+                        onChange={(e) => setSelectedCommit(e.target.value.trim())}
+                        placeholder={t("apps.deploy.manualCommitPlaceholder")}
+                        className="font-mono text-mini"
+                        spellCheck={false}
+                      />
+                    </FormField>
+                  ) : (
                     <FormField label={t("apps.deploy.selectCommit")} htmlFor="deploy-ref-commit">
                       <CommitPicker
                         id="deploy-ref-commit"
@@ -247,7 +263,7 @@ export function DeployDialog({
                         onChange={setSelectedCommit}
                       />
                     </FormField>
-                  ) : null}
+                  )}
                 </div>
               ) : null}
 

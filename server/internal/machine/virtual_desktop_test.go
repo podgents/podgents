@@ -19,6 +19,8 @@ func TestSanitizeVirtualDesktopStatus(t *testing.T) {
 		Progress:          180,
 		IdleSleepMinutes:  99999,
 		Image:             strings.Repeat("a", 400),
+		RunningImage:      strings.Repeat("b", 400),
+		ImageDigest:       strings.Repeat("c", 200),
 		ProgressPhase:     strings.Repeat("p", 64),
 		CanSetup:          true,
 		ErrorReason:       "prepare_failed",
@@ -33,7 +35,7 @@ func TestSanitizeVirtualDesktopStatus(t *testing.T) {
 	if len(got.SupportedBackends) != 2 || got.SupportedBackends[0] != "boxlite" || got.SupportedBackends[1] != "docker" {
 		t.Fatalf("unexpected SupportedBackends: %v", got.SupportedBackends)
 	}
-	if len(got.Image) != 256 || got.Backend != "boxlite" || len(got.ProgressPhase) != 32 || !got.CanSetup {
-		t.Fatalf("trim/bound failed: len(image)=%d backend=%q phase=%d canSetup=%v", len(got.Image), got.Backend, len(got.ProgressPhase), got.CanSetup)
+	if len(got.Image) != 256 || len(got.RunningImage) != 256 || len(got.ImageDigest) != 128 || got.Backend != "boxlite" || len(got.ProgressPhase) != 32 || !got.CanSetup {
+		t.Fatalf("trim/bound failed: len(image)=%d len(running)=%d len(digest)=%d backend=%q phase=%d canSetup=%v", len(got.Image), len(got.RunningImage), len(got.ImageDigest), got.Backend, len(got.ProgressPhase), got.CanSetup)
 	}
 }

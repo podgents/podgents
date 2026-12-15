@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClientConfig } from "@/lib/api";
 import {
   decideOperation,
+  getMessage,
   getTopic,
   listMessages,
   listOperations,
@@ -10,11 +11,13 @@ import {
   listTopicWorkItems,
   listTopics,
   postMessage,
+  submitMessageInteraction,
   withdrawMessage,
   type Message,
   type MessageDeliveryMode,
   type Operation,
   type Run,
+  type SubmitMessageInteractionResult,
   type Topic,
   type WorkItem,
 } from "@/lib/conversation";
@@ -199,12 +202,19 @@ interface ConversationActions {
     },
   ) => Promise<Message | null>;
   withdraw: (messageId: string) => Promise<Message | null>;
+  submitInteraction: (
+    messageId: string,
+    blockId: string,
+    payload: Record<string, unknown>,
+  ) => Promise<SubmitMessageInteractionResult | null>;
   decide: (operation: Operation, decision: "approved" | "rejected", note?: string) => Promise<Operation | null>;
   sync: (mode?: "full" | "delta") => Promise<void>;
   /** Re-read decide eligibility for escalation requests (after role/app authorization changes or a rejection). */
   refreshOperations: () => Promise<void>;
   /** Load an earlier page of messages and update whether more remain. */
   loadEarlier: () => Promise<void>;
+  /** Load earlier pages until a target message sequence is inside the loaded window. */
+  loadUntilSequence: (targetSequence: number) => Promise<boolean>;
 }
 
 interface ConversationView {
@@ -257,6 +267,7 @@ export function useConversation(
   const initialSyncRef = useRef(false);
   // When an incremental catch-up page still has more, schedule another sync so gaps beyond the page limit aren't silently dropped.
   const catchUpTimerRef = useRef<number | null>(null);
+  const eventTimerRef = useRef<number | null>(null);
   const syncRef = useRef<((mode?: "full" | "delta") => Promise<void>) | null>(null);
 
   /**
@@ -399,6 +410,52 @@ export function useConversation(
     }
   }, [config.baseUrl, config.workspaceId, config.token, topicId]);
 
+  const loadUntilSequence = useCallback(
+    async (targetSequence: number): Promise<boolean> => {
+      if (!isReady(config) || !topicId || targetSequence <= 0) return false;
+      const current = messagesRef.current;
+      if (current.some((item) => item.sequence === targetSequence)) return true;
+      if (current.length > 0 && (current[0]?.sequence ?? 0) <= targetSequence) return false;
+      const generation = generationRef.current;
+      const batchSize = 200;
+      loadingEarlierRef.current = true;
+      setLoadingEarlier(true);
+      try {
+        let cursor = (messagesRef.current[0]?.sequence ?? 0) - 1;
+        while (cursor >= targetSequence) {
+          const after = Math.max(targetSequence - 1, cursor - batchSize);
+          const page = await listMessages(config, topicId, {
+            afterSequence: after,
+            toSequence: cursor,
+            limit: batchSize,
+          });
+          if (generation !== generationRef.current) return false;
+          if (page.items.length > 0) {
+            const merged = mergeMessages(messagesRef.current, page.items);
+            messagesRef.current = merged;
+            setMessages(merged);
+            setHasEarlier(after > 0 && (merged[0]?.sequence ?? 0) > 1);
+          } else if (after === 0) {
+            setHasEarlier(false);
+          }
+          if (messagesRef.current.some((item) => item.sequence === targetSequence)) {
+            return true;
+          }
+          if (after <= targetSequence - 1 || after <= 0) break;
+          cursor = after;
+        }
+        return messagesRef.current.some((item) => item.sequence === targetSequence);
+      } catch (error) {
+        if (generation === generationRef.current) setFailure(toFailure(error));
+        return false;
+      } finally {
+        loadingEarlierRef.current = false;
+        setLoadingEarlier(false);
+      }
+    },
+    [config.baseUrl, config.workspaceId, config.token, topicId],
+  );
+
   /** Eligibility can change with roles/authorization: re-read runs and requests instead of cached `can_decide`. */
   const refreshOperations = useCallback(async () => {
     if (!isReady(config)) return;
@@ -417,10 +474,6 @@ export function useConversation(
     messagesRef.current = [];
     seenCursorRef.current = 0;
     operationRunsRef.current = new Set();
-    if (catchUpTimerRef.current !== null) {
-      window.clearTimeout(catchUpTimerRef.current);
-      catchUpTimerRef.current = null;
-    }
     setTopic(null);
     setMessages([]);
     setWorkItems([]);
@@ -442,15 +495,15 @@ export function useConversation(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topicId, sync]);
 
-  // On unmount, clear queued incremental catch-ups so a left page stops making requests.
+  // Pending syncs belong to this topic and client, not to a particular stream render.
   useEffect(
     () => () => {
-      if (catchUpTimerRef.current !== null) {
-        window.clearTimeout(catchUpTimerRef.current);
-        catchUpTimerRef.current = null;
-      }
+      if (catchUpTimerRef.current !== null) window.clearTimeout(catchUpTimerRef.current);
+      if (eventTimerRef.current !== null) window.clearTimeout(eventTimerRef.current);
+      catchUpTimerRef.current = null;
+      eventTimerRef.current = null;
     },
-    [],
+    [sync],
   );
 
   // After reconnect or cursor invalidation, reconcile first: catch up messages and re-fetch topic, runs, and work items.
@@ -473,11 +526,16 @@ export function useConversation(
     seenCursorRef.current = stream.cursor;
     let relevant = false;
     const withdrawnIds = new Set<string>();
+    const interactedIds = new Set<string>();
     for (const event of fresh) {
       const subject = event.subject ?? {};
+      if (subject.topic_id && subject.topic_id !== topicId) continue;
       if (subject.run_id && event.type.startsWith("operation.")) operationRunsRef.current.add(subject.run_id);
       if (event.type === "message.withdrawn" && subject.topic_id === topicId && subject.message_id) {
         withdrawnIds.add(subject.message_id);
+      }
+      if (event.type === "message.interacted" && subject.topic_id === topicId && subject.message_id) {
+        interactedIds.add(subject.message_id);
       }
       if (subject.topic_id === topicId) relevant = true;
       else if (event.type.startsWith("operation.")) relevant = true;
@@ -487,9 +545,25 @@ export function useConversation(
       messagesRef.current = filtered;
       setMessages(filtered);
     }
+    if (interactedIds.size > 0 && isReady(config) && topicId) {
+      const generation = generationRef.current;
+      void Promise.all(
+        [...interactedIds].map((id) => getMessage(config, topicId, id).catch(() => null)),
+      ).then((updated) => {
+        if (generation !== generationRef.current) return;
+        const valid = updated.filter((item): item is Message => Boolean(item));
+        if (valid.length === 0) return;
+        const merged = mergeMessages(messagesRef.current, valid);
+        messagesRef.current = merged;
+        setMessages(merged);
+      });
+    }
     if (!relevant) return;
-    const timer = window.setTimeout(() => void sync("delta"), 300);
-    return () => window.clearTimeout(timer);
+    if (eventTimerRef.current !== null) window.clearTimeout(eventTimerRef.current);
+    eventTimerRef.current = window.setTimeout(() => {
+      eventTimerRef.current = null;
+      void sync("delta");
+    }, 300);
   }, [stream.events, stream.cursor, topicId, sync]);
 
   const send = useCallback<ConversationActions["send"]>(
@@ -525,6 +599,20 @@ export function useConversation(
       setMessages(next);
       void syncRef.current?.("delta");
       return withdrawn;
+    },
+    [config.baseUrl, config.workspaceId, config.token, topicId],
+  );
+
+  const submitInteraction = useCallback<ConversationActions["submitInteraction"]>(
+    async (messageId, blockId, payload) => {
+      if (!isReady(config) || !topicId) return null;
+      const result = await submitMessageInteraction(config, topicId, messageId, blockId, payload);
+      const incoming = result.reply_message ? [result.message, result.reply_message] : [result.message];
+      const merged = mergeMessages(messagesRef.current, incoming);
+      messagesRef.current = merged;
+      setMessages(merged);
+      void syncRef.current?.("delta");
+      return result;
     },
     [config.baseUrl, config.workspaceId, config.token, topicId],
   );
@@ -580,7 +668,7 @@ export function useConversation(
     failure,
     hasEarlier,
     loadingEarlier: loadingEarlierVisible,
-    actions: { send, withdraw, decide, sync, refreshOperations, loadEarlier },
+    actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence },
   };
 }
 

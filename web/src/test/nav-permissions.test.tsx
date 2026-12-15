@@ -56,6 +56,12 @@ describe("设置分区按权限展示", () => {
     expect(visibleSettingsSections(canWith([]), { desktop: false })).not.toContain("workspace");
   });
 
+  it("审计日志分区只在持有审计查询权限时出现", () => {
+    expect(visibleSettingsSections(canWith(["workspace.audit.read"]), { desktop: false })).toContain("audit");
+    expect(visibleSettingsSections(canWith(presetPermissionPoints("admin")), { desktop: false })).toContain("audit");
+    expect(visibleSettingsSections(canWith(presetPermissionPoints("member")), { desktop: false })).not.toContain("audit");
+  });
+
   it("桌面分区只在桌面端出现", () => {
     expect(visibleSettingsSections(canWith([]), { desktop: true })).toContain("desktop");
     expect(visibleSettingsSections(canWith([]), { desktop: false })).not.toContain("desktop");

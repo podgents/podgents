@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Check, Clock, Copy, Undo2, Zap } from "lucide-react"
+import { BookmarkCheck, BookmarkPlus, Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
@@ -13,6 +13,7 @@ import { isActiveRun, type Message as MessageModel, type MessageAttachment, type
 import { referencedAttachmentIds } from "@/lib/attachmentRef"
 import type { Directory } from "./directory"
 import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
+import { MessageBlocks } from "./MessageBlocks"
 import { MessageBody } from "./MessageBody"
 import type { MessageDelivery } from "./messageDelivery"
 import { RunActivity } from "./RunActivity"
@@ -49,6 +50,19 @@ export interface MessageItemProps {
   withdrawing?: boolean
   onInterruptForMessage?: (runIds: string[]) => void
   interrupting?: boolean
+  isTopicOwner?: boolean
+  compactLayout?: boolean
+  onSubmitInteraction?: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>
+  onQuickReply?: (text: string, replyToMessage: MessageModel) => Promise<void> | void
+  /** Quick-excerpt this message into the topic's decision ledger. */
+  onRecordDecision?: (message: MessageModel) => void
+  /** Number of recorded decisions anchored to this message. */
+  decisionCount?: number
+  /** Opens the topic's decision ledger when clicking an existing decision badge on this message. */
+  onOpenDecisions?: () => void
+  /** Briefly highlights this message when jumped to from decision provenance. */
+  highlighted?: boolean
+  onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
 }
 
 /**
@@ -74,6 +88,15 @@ export function MessageItem({
   withdrawing = false,
   onInterruptForMessage,
   interrupting = false,
+  isTopicOwner = false,
+  compactLayout = false,
+  onSubmitInteraction,
+  onQuickReply,
+  onRecordDecision,
+  decisionCount = 0,
+  onOpenDecisions,
+  highlighted = false,
+  onQuoteToDraft,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
@@ -91,17 +114,22 @@ export function MessageItem({
     }
   }, [])
 
-  const settledRuns = runs.filter((run) => !isActiveRun(run.state))
-  const attachments = message.attachments ?? []
-  const referenced = new Set(referencedAttachmentIds(message.body))
-  const unreferenced = attachments.filter((item) => !referenced.has(item.file_id))
-  const messageImages = imageAttachmentsOf(attachments)
-  const attachmentContext = {
-    attachments,
-    config,
-    onPreview: (attachment: MessageAttachment) => onPreviewAttachment?.(attachment, messageImages),
-    onDownload,
-  }
+  const settledRuns = useMemo(() => runs.filter((run) => !isActiveRun(run.state)), [runs])
+  const attachments = useMemo(() => message.attachments ?? [], [message.attachments])
+  const unreferenced = useMemo(() => {
+    const referenced = new Set(referencedAttachmentIds(message.body))
+    return attachments.filter((item) => !referenced.has(item.file_id))
+  }, [attachments, message.body])
+  const messageImages = useMemo(() => imageAttachmentsOf(attachments), [attachments])
+  const attachmentContext = useMemo(
+    () => ({
+      attachments,
+      config,
+      onPreview: (attachment: MessageAttachment) => onPreviewAttachment?.(attachment, messageImages),
+      onDownload,
+    }),
+    [attachments, config, onPreviewAttachment, messageImages, onDownload],
+  )
 
   const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
   const copyMessage = async () => {
@@ -120,11 +148,12 @@ export function MessageItem({
     <Message
       align={mine ? "end" : "start"}
       className={cn(
-        "animate-rise",
         mine ? "py-2 ps-6 desk:ps-10" : isAgent ? "py-3.5" : "py-2.5",
+        highlighted && "decision-source-highlight",
       )}
       data-message={message.id}
       data-sequence={message.sequence}
+      data-highlighted={highlighted ? "true" : undefined}
     >
       {mine ? null : (
         <MessageAvatar>
@@ -145,9 +174,17 @@ export function MessageItem({
           )}
         >
           {mine ? null : isAgent ? (
-            <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
-              <b className="truncate font-semibold">{author.name}</b>
-            </EntityLink>
+            <>
+              <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
+                <b className="truncate font-semibold">{author.name}</b>
+              </EntityLink>
+              {author.isBot ? (
+                <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
+                  <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                  {t("bot.badge")}
+                </span>
+              ) : null}
+            </>
           ) : (
             <b className="truncate text-body font-semibold text-ink">{author.name}</b>
           )}
@@ -159,6 +196,34 @@ export function MessageItem({
           </time>
           {message.meta?.["type"] === "handoff" ? (
             <span className="text-tiny text-ink-3">· {t("run.trigger.group_handoff")}</span>
+          ) : null}
+          {decisionCount > 0 && onOpenDecisions ? (
+            <button
+              type="button"
+              onClick={onOpenDecisions}
+              aria-label={t("decision.linkedCount", { count: decisionCount })}
+              title={t("decision.linkedCount", { count: decisionCount })}
+              className="inline-flex h-5 flex-none items-center gap-0.5 rounded-pill bg-sage-100/80 px-1.5 text-[10px] font-medium text-brand-600 transition-colors hover:bg-sage-100"
+            >
+              <BookmarkCheck className="size-3" aria-hidden="true" />
+              {decisionCount > 1 ? <span className="tabular-nums">{decisionCount}</span> : null}
+            </button>
+          ) : null}
+          {!failure && onRecordDecision ? (
+            <button
+              type="button"
+              data-slot="message-record-decision"
+              onClick={() => onRecordDecision(message)}
+              aria-label={t("decision.record")}
+              title={t("decision.record")}
+              className={cn(
+                "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                "opacity-75 transition-[opacity,color,background-color] duration-150 desk:opacity-0",
+                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
+              )}
+            >
+              <BookmarkPlus className="size-3.5" aria-hidden="true" />
+            </button>
           ) : null}
           {copyableText ? (
             <button
@@ -196,13 +261,48 @@ export function MessageItem({
               </div>
               {failure.hint ? <p className="m-0 text-tiny text-ink-3">{failure.hint}</p> : null}
             </div>
-          ) : message.body_format === "attachment_only" ? null : (
-            <MessageBody
-              body={message.body ?? ""}
-              bodyFormat={message.body_format}
+          ) : message.blocks && message.blocks.length > 0 && message.body_format !== "code" ? (
+            <MessageBlocks
+              message={message}
               attachments={attachmentContext}
               mentionNames={mentionNames}
+              config={config}
+              isTopicOwner={isTopicOwner}
+              compactLayout={compactLayout}
+              hideBody={message.body_format === "attachment_only"}
+              authorName={isAgent ? author.name : undefined}
+              onSubmitInteraction={onSubmitInteraction}
+              onQuickReply={onQuickReply}
+              onQuoteToDraft={onQuoteToDraft}
             />
+          ) : (
+            <>
+              {message.body_format !== "attachment_only" ? (
+                <MessageBody
+                  body={message.body ?? ""}
+                  bodyFormat={message.body_format}
+                  attachments={attachmentContext}
+                  mentionNames={mentionNames}
+                />
+              ) : null}
+              {message.blocks && message.blocks.length > 0 ? (
+                <div className="mt-2.5">
+                  <MessageBlocks
+                    message={message}
+                    attachments={attachmentContext}
+                    mentionNames={mentionNames}
+                    config={config}
+                    isTopicOwner={isTopicOwner}
+                    compactLayout={compactLayout}
+                    hideBody
+                    authorName={isAgent ? author.name : undefined}
+                    onSubmitInteraction={onSubmitInteraction}
+                    onQuickReply={onQuickReply}
+                    onQuoteToDraft={onQuoteToDraft}
+                  />
+                </div>
+              ) : null}
+            </>
           )}
 
           {unreferenced.length > 0 ? (

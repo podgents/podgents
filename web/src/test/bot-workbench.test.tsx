@@ -39,8 +39,8 @@ const BOT_AGENT: Agent = {
   id: "bot-1",
   name: "值班助手",
   description: "7x24 巡检与待办跟进",
-  visibility: "public",
-  public: true,
+  visibility: "private",
+  public: false,
   enabled: true,
   config_version: 2,
   runtime_kind: "machine",
@@ -261,7 +261,7 @@ describe("Bot entries on Agent card and detail stage", () => {
 
     expect(screen.getByRole("link", { name: "值班助手" })).toHaveAttribute("href", "#/agents/bot-1/bot");
     expect(screen.getByRole("link", { name: "工作台" })).toHaveAttribute("href", "#/agents/bot-1/bot");
-    expect(screen.getByRole("link", { name: "智能体详情" })).toHaveAttribute("href", "#/agents/bot-1");
+    expect(screen.queryByRole("link", { name: "智能体详情" })).toBeNull();
     expect(screen.getByText("休眠中")).toBeInTheDocument();
     expect(screen.getByText(/下次/)).toBeInTheDocument();
   });
@@ -368,7 +368,13 @@ describe("BotConfigPane", () => {
     expect(screen.getByText("开始与结束时间不能相同")).toBeInTheDocument();
   });
 
-  it("restricts delegated_by picker to current delegator and signed-in user and maps server reason", () => {
+  it("enforces private-only Bot toggle, locks delegated_by to creator, and maps server reasons", () => {
+    expect(errorReasonKey("conflict", "bot_private_only")).toBe(
+      "error.reason.conflict.bot_private_only",
+    );
+    expect(errorReasonKey("unsupported_configuration", "bot_private_only")).toBe(
+      "error.reason.unsupported_configuration.bot_private_only",
+    );
     expect(errorReasonKey("forbidden", "delegated_by_must_be_self")).toBe(
       "error.reason.forbidden.delegated_by_must_be_self",
     );
@@ -385,19 +391,27 @@ describe("BotConfigPane", () => {
       "error.reason.conflict.cooldown_active",
     );
 
-    const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
-    const { unmount } = wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
-    expect(screen.getByRole("combobox", { name: "授权委托人" })).toBeDisabled();
+    const publicDisabled = sampleBotView({
+      configured: false,
+      enabled: false,
+      version: 0,
+      status: { ...sampleBotView().status, state: "disabled" },
+    });
+    const { unmount } = wrap(
+      <BotConfigPane
+        agent={{ ...BOT_AGENT, visibility: "public", public: true, bot: undefined }}
+        members={MEMBERS}
+        canManage
+        botView={publicDisabled}
+      />,
+    );
+    expect(screen.getByText("仅私有智能体可开启 Bot")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).toBeDisabled();
     unmount();
 
-    const otherDelegated = sampleBotView({ delegated_by: "u2", delegated_by_name: "林深" });
-    wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={otherDelegated} />);
-    const trigger = screen.getByRole("combobox", { name: "授权委托人" });
-    expect(trigger).not.toBeDisabled();
-    fireEvent.click(trigger);
-    expect(screen.getByRole("option", { name: "林深" })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: "陈鹏" })).toBeInTheDocument();
-    expect(screen.queryByRole("option", { name: "周岚" })).toBeNull();
+    const selfDelegated = sampleBotView({ delegated_by: "u1", delegated_by_name: "陈鹏" });
+    wrap(<BotConfigPane agent={BOT_AGENT} members={MEMBERS} canManage botView={selfDelegated} />);
+    expect(screen.getByRole("combobox", { name: "授权委托人" })).toBeDisabled();
   });
 
   it("preserves unsaved config draft on external version change and overwrites with latest If-Match", async () => {
@@ -446,6 +460,199 @@ describe("BotConfigPane", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "覆盖保存" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+  });
+
+  it("hides the workbench entry and blocks enabling for another member's private Bot", () => {
+    const privateOtherBot: Agent = {
+      ...BOT_AGENT,
+      visibility: "private",
+      public: false,
+      can_use: false,
+      created_by: "u2",
+    };
+
+    const { unmount } = wrap(
+      <BotConfigPane agent={privateOtherBot} members={MEMBERS} canManage botView={sampleBotView({ enabled: true })} />,
+    );
+    expect(screen.queryByRole("button", { name: "工作台" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).not.toBeDisabled();
+    unmount();
+
+    wrap(
+      <BotConfigPane
+        agent={privateOtherBot}
+        members={MEMBERS}
+        canManage
+        botView={sampleBotView({ enabled: false, status: { ...sampleBotView().status, state: "disabled" } })}
+      />,
+    );
+    expect(screen.getByRole("switch", { name: "启用 7×24 Bot 模式" })).toBeDisabled();
+  });
+
+  it("lets users pin a remote virtual desktop host, clears it on local switch, and handles lease mismatch release", async () => {
+    const poolMachines: Machine[] = [
+      {
+        ...MACHINE,
+        id: "m-pool-a",
+        name: "linux-gpu-01",
+        daemon_state: "online",
+        virtual_desktop_pool: {
+          enabled: true,
+          revision: 2,
+          max_instances: 4,
+          active_instances: 1,
+          running_instances: 1,
+          docker_available: true,
+          cpus_per_desktop: 2,
+          memory_mib_per_desktop: 2048,
+          idle_sleep_minutes: 30,
+        },
+      },
+      {
+        ...MACHINE,
+        id: "m-pool-b",
+        name: "linux-cpu-02",
+        daemon_state: "offline",
+        virtual_desktop_pool: {
+          enabled: true,
+          revision: 1,
+          max_instances: 2,
+          active_instances: 0,
+          running_instances: 0,
+          docker_available: false,
+          cpus_per_desktop: 2,
+          memory_mib_per_desktop: 2048,
+          idle_sleep_minutes: 30,
+        },
+      },
+      {
+        ...MACHINE,
+        id: "m-disabled",
+        name: "no-pool-host",
+        daemon_state: "online",
+      },
+    ];
+
+    const initialView = sampleBotView({
+      version: 2,
+      desktop_source: "pool",
+      desktop_machine_id: "",
+      status: {
+        ...sampleBotView().status,
+        virtual_desktop: {
+          available: true,
+          mode: "remote",
+          source: "pool",
+          pool_ready: true,
+          pool_machines: 1,
+          pool_capacity: 4,
+          pool_in_use: 1,
+          instance: {
+            id: "desk-1",
+            workspace_id: "ws-1",
+            machine_id: "m-pool-a",
+            machine_name: "linux-gpu-01",
+            machine_online: true,
+            agent_id: BOT_AGENT.id,
+            backend: "docker",
+            state: "running",
+            cpus: 2,
+            memory_mib: 2048,
+            shm_size_mib: 512,
+            pids_limit: 512,
+            resolution: "1280x800",
+            image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+            idle_sleep_minutes: 30,
+            last_activity_at: "2026-12-09T02:00:00Z",
+            created_at: "2026-12-09T01:00:00Z",
+            updated_at: "2026-12-09T02:00:00Z",
+          },
+        },
+      },
+    });
+
+    const savedPinned = sampleBotView({
+      ...initialView,
+      version: 3,
+      desktop_machine_id: "m-pool-b",
+    });
+
+    const fetchSpy = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.endsWith("/bot/virtual-desktop/release")) {
+        return new Response(
+          JSON.stringify({
+            available: false,
+            mode: "none",
+            source: "pool",
+            pinned_machine_id: "m-pool-b",
+            pinned_machine_name: "linux-cpu-02",
+            pinned_machine_ready: false,
+            pool_ready: false,
+            pool_machines: 0,
+            pool_capacity: 0,
+            pool_in_use: 0,
+            instance: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (target.endsWith("/bot") && init?.method === "PATCH") {
+        return new Response(JSON.stringify(savedPinned), { status: 200 });
+      }
+      return new Response(JSON.stringify(savedPinned), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    wrap(
+      <BotConfigPane
+        agent={BOT_AGENT}
+        members={MEMBERS}
+        canManage
+        botView={initialView}
+        workspacePoolEnabled
+        machines={poolMachines}
+      />,
+    );
+
+    const hostTrigger = screen.getByRole("combobox", { name: "虚拟桌面宿主机" });
+    expect(hostTrigger).toHaveTextContent("自动调度（虚拟桌面池）");
+
+    fireEvent.click(hostTrigger);
+    expect(screen.getByRole("option", { name: /linux-gpu-01.*1\/4/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /linux-cpu-02.*离线.*0\/2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /no-pool-host/ })).toBeNull();
+
+    // Selecting a different host than the currently leased machine surfaces the mismatch warning and release action.
+    fireEvent.click(screen.getByRole("option", { name: /linux-cpu-02/ }));
+    expect(screen.getByText(/当前实例运行在 linux-gpu-01/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "释放当前实例" }));
+    await waitFor(() => {
+      expect(
+        fetchSpy.mock.calls.some(([u, init]) => String(u).endsWith("/bot/virtual-desktop/release") && init?.method === "POST"),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText(/当前实例运行在 linux-gpu-01/)).toBeNull();
+    });
+
+    // Save persists desktop_machine_id.
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    await waitFor(() => {
+      const patchCall = fetchSpy.mock.calls.find(
+        ([u, init]) => String(u).endsWith("/bot") && init?.method === "PATCH",
+      );
+      expect(patchCall).toBeTruthy();
+      expect(JSON.parse(String(patchCall![1]?.body))).toEqual({
+        desktop_machine_id: "m-pool-b",
+      });
+    });
+
+    // Switching desktop source to local hides the host selector.
+    fireEvent.click(screen.getByRole("combobox", { name: "虚拟桌面来源" }));
+    fireEvent.click(screen.getByRole("option", { name: "本机" }));
+    expect(screen.queryByRole("combobox", { name: "虚拟桌面宿主机" })).toBeNull();
   });
 });
 
@@ -855,29 +1062,65 @@ describe("BotMemoryTab", () => {
 });
 
 describe("BotDesktopTab", () => {
-  it("invokes Live Stage open and switches inside desktop shell", () => {
+  it("renders unified embedded stage without popping legacy floating controls inside desktop shell", () => {
     const liveStage = makeStage({
       supported: true,
       status: {
         enabled: true,
         visible: false,
         mode: "hidden",
+        presentation: "embedded",
         sessionCount: 1,
         desktopCursorOverlay: false,
         supportsDesktopCursorOverlay: true,
       },
     });
+    const remoteStage = {
+      supported: true,
+      unsupportedReason: null,
+      active: true,
+      connectionState: "open" as const,
+      streamState: "live" as const,
+      sessionName: "bot-bot1",
+      machineName: "mac-studio",
+      viewerCount: 1,
+      controller: null,
+      youAreController: false,
+      frame: null,
+      hasFrame: false,
+      frameUrl: "",
+      frameTitle: "",
+      frameWidth: 1280,
+      frameHeight: 720,
+      errorReason: null,
+      controlBusy: false,
+      screenshotBusy: false,
+      acquireControl: vi.fn(),
+      releaseControl: vi.fn(),
+      sendInput: vi.fn(),
+      requestScreenshot: vi.fn(),
+      saveScreenshot: vi.fn(async () => "shot.jpg"),
+      reconnect: vi.fn(),
+    };
+    const onSurfaceChange = vi.fn();
 
-    wrap(<BotDesktopTab agent={BOT_AGENT} machine={MACHINE} status={sampleBotView().status} liveStage={liveStage} />);
+    wrap(
+      <BotDesktopTab
+        agent={BOT_AGENT}
+        machine={MACHINE}
+        status={sampleBotView().status}
+        liveStage={liveStage}
+        remoteStage={remoteStage}
+        stageSurface="browser"
+        onStageSurfaceChange={onSurfaceChange}
+      />,
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "打开视窗" }));
-    expect(liveStage.open).toHaveBeenCalledWith("mini");
-
-    fireEvent.click(screen.getByRole("switch", { name: "自动显示" }));
-    expect(liveStage.setEnabled).toHaveBeenCalledWith(false);
-
-    fireEvent.click(screen.getByRole("switch", { name: "主桌面光标" }));
-    expect(liveStage.setCursorOverlay).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole("button", { name: "打开视窗" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "浏览器" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "本机桌面" }));
+    expect(onSurfaceChange).toHaveBeenCalledWith("desktop");
+    expect(liveStage.open).not.toHaveBeenCalled();
     expect(screen.getByText("bot-bot1")).toBeInTheDocument();
   });
 

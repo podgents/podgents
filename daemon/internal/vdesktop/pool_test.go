@@ -24,6 +24,9 @@ type fakePoolBackend struct {
 	prepCount      int
 	stopCount      int
 	resetCount     int
+	lastPrepSpec   Spec
+	lastStartSpec  Spec
+	prepErr        error
 	files          map[string][]byte
 	execHandler    func(argv []string, opts ExecOptions) (ExecResult, error)
 	copyOutHandler func(guestPath, hostPath string) error
@@ -35,24 +38,27 @@ func (f *fakePoolBackend) Probe(_ context.Context) ProbeResult {
 	return ProbeResult{Backend: v1.VirtualDesktopBackendDocker, Supported: true, Available: true}
 }
 
-func (f *fakePoolBackend) EnsurePrepared(_ context.Context, _ Spec, _ func(Progress)) error {
+func (f *fakePoolBackend) EnsurePrepared(_ context.Context, spec Spec, _ func(Progress)) error {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.prepCount++
-	f.mu.Unlock()
-	return nil
+	f.lastPrepSpec = spec
+	return f.prepErr
 }
 
-func (f *fakePoolBackend) Start(_ context.Context, _ Spec, _ string) (Instance, error) {
+func (f *fakePoolBackend) Start(_ context.Context, spec Spec, _ string) (Instance, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.startCount++
 	f.running = true
+	f.lastStartSpec = spec
 	return Instance{
 		Backend:     v1.VirtualDesktopBackendDocker,
 		StreamPort:  28000 + f.startCount,
 		StreamToken: "tok-" + f.key,
 		Display:     DefaultGuestDisplay,
 		InstanceID:  "cid-" + f.key,
+		ImageDigest: "sha256:digest-" + spec.Image,
 	}, nil
 }
 
@@ -350,5 +356,52 @@ func TestPoolWorkerExecutesClaimedCommand(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for worker result")
+	}
+}
+
+func TestPoolManagerForcePullAndSafeFailure(t *testing.T) {
+	dataDir := t.TempDir()
+	b := &fakePoolBackend{key: "upgrade-1"}
+	mgr := NewPoolManager(PoolManagerOptions{
+		DataDir: dataDir,
+		ProbeDocker: func(_ context.Context) ProbeResult {
+			return ProbeResult{Backend: v1.VirtualDesktopBackendDocker, Supported: true, Available: true}
+		},
+		BackendFactory: func(_, _, _, _ string, _ map[string]string) Backend { return b },
+	})
+
+	ws := "ws-1"
+	id := "33333333-3333-3333-3333-333333333333"
+	spec := v1.VirtualDesktopCommandSpec{
+		CPUs: 2, MemoryMiB: 2048, ShmSizeMiB: 512, PidsLimit: 512,
+		Resolution: "1280x800", Image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+	}
+
+	st, err := mgr.EnsureStarted(context.Background(), ws, id, spec)
+	if err != nil || st.RunningImage != spec.Image || b.startCount != 1 {
+		t.Fatalf("initial start failed: st=%+v err=%v starts=%d", st, err, b.startCount)
+	}
+
+	// Same tag with ForcePull=true bypasses running-instance reuse and triggers a fresh pull + recreate.
+	forceSpec := spec
+	forceSpec.ForcePull = true
+	st2, err := mgr.EnsureStarted(context.Background(), ws, id, forceSpec)
+	if err != nil || !b.lastPrepSpec.ForcePull || b.startCount != 2 || b.resetCount != 0 {
+		t.Fatalf("force pull failed: st=%+v err=%v starts=%d resets=%d forcePull=%v", st2, err, b.startCount, b.resetCount, b.lastPrepSpec.ForcePull)
+	}
+
+	// A failed pull while upgrading a running instance preserves the existing live container and state.
+	b.mu.Lock()
+	b.prepErr = os.ErrNotExist
+	b.mu.Unlock()
+	badSpec := spec
+	badSpec.Image = "ghcr.io/podgents/podgents-vdesktop:9.9.9"
+	badSpec.ForcePull = true
+	stFail, err := mgr.EnsureStarted(context.Background(), ws, id, badSpec)
+	if err == nil {
+		t.Fatal("expected prepare error on bad image")
+	}
+	if stFail.State != v1.VirtualDesktopStateRunning || stFail.RunningImage != spec.Image || b.startCount != 2 {
+		t.Fatalf("failed upgrade should preserve running container, got st=%+v starts=%d", stFail, b.startCount)
 	}
 }

@@ -89,6 +89,7 @@ export interface BotConfig {
   heartbeat_prompt: string;
   desktop_preference?: BotDesktopPreference;
   desktop_source?: BotDesktopSource;
+  desktop_machine_id?: string;
   next_heartbeat_at?: string;
   version: number;
   created_at?: string;
@@ -111,6 +112,8 @@ export interface BotStatus {
   active_takeover_id?: string;
   active_takeover_status?: BotTakeoverStatus | "";
   active_run_id?: string;
+  active_run_topic_id?: string;
+  active_run_topic_title?: string;
   active_run_started_at?: string;
   active_wakeup_source?: BotWakeupSource | "";
   last_wake_at?: string;
@@ -140,6 +143,7 @@ export interface BotUpdateInput {
   heartbeat_prompt?: string;
   desktop_preference?: BotDesktopPreference;
   desktop_source?: BotDesktopSource;
+  desktop_machine_id?: string;
 }
 
 export type BotDesktopPreference = "host_first" | "virtual_first" | "virtual_only";
@@ -148,11 +152,34 @@ export type BotDesktopSource = "auto" | "local" | "pool";
 export const DEFAULT_DESKTOP_PREFERENCE: BotDesktopPreference = "host_first";
 export const DEFAULT_DESKTOP_SOURCE: BotDesktopSource = "auto";
 export const VIRTUAL_DESKTOP_STAGE_SESSION = "vdesktop";
+export const HOST_DESKTOP_STAGE_SESSION = "desktop";
 
 /** Reports whether a stage session name targets either the local virtual desktop or a remote pool instance. */
 export function isVirtualDesktopStageSession(sessionName?: string | null): boolean {
   const s = (sessionName ?? "").trim();
   return s === VIRTUAL_DESKTOP_STAGE_SESSION || s.startsWith("vdesktop-");
+}
+
+/** Reports whether a stage session name targets the machine's host OS desktop. */
+export function isHostDesktopStageSession(sessionName?: string | null): boolean {
+  return (sessionName ?? "").trim() === HOST_DESKTOP_STAGE_SESSION;
+}
+
+/** Reports whether a machine exposes a host OS desktop surface alongside browser and virtual surfaces. */
+export function supportsHostDesktopSurface(
+  machine?: { kind?: string; os?: string; owner_user_id?: string } | null,
+  options?: {
+    isOfficial?: boolean;
+    isOtherUsersDesktop?: boolean;
+    hasLocalDesktopSession?: boolean;
+  },
+): boolean {
+  if (options?.isOfficial || options?.isOtherUsersDesktop) return false;
+  if (options?.hasLocalDesktopSession) return true;
+  if (!machine) return false;
+  if (machine.kind === "desktop") return true;
+  const os = (machine.os ?? "").toLowerCase();
+  return os === "darwin" || os === "windows";
 }
 
 export interface BotWakeInput {
@@ -506,6 +533,7 @@ export interface BotTakeoverCreateInput {
   reason: string;
   target_url?: string;
   session_name?: string;
+  topic_id?: string;
   expires_in_seconds?: number;
 }
 
@@ -515,6 +543,7 @@ export interface BotTakeoverResolveInput {
 
 export interface BotTakeoverFilter {
   status?: BotTakeoverStatus | "active" | "all";
+  topic_id?: string;
   limit?: number;
 }
 
@@ -1093,9 +1122,28 @@ export function listBotTakeovers(
 ) {
   const query = new URLSearchParams();
   if (filter?.status) query.set("status", filter.status);
+  if (filter?.topic_id) query.set("topic_id", filter.topic_id);
   if (filter?.limit && filter.limit > 0) query.set("limit", String(filter.limit));
   const suffix = query.toString() ? `/takeovers?${query.toString()}` : "/takeovers";
   return request<BotTakeover[]>(config, botPath(workspaceId, agentId, suffix), { signal });
+}
+
+export function listTopicTakeovers(
+  config: ClientConfig,
+  workspaceId: string,
+  topicId: string,
+  filter?: Omit<BotTakeoverFilter, "topic_id">,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams();
+  if (filter?.status) query.set("status", filter.status);
+  if (filter?.limit && filter.limit > 0) query.set("limit", String(filter.limit));
+  const suffix = query.toString() ? `/takeovers?${query.toString()}` : "/takeovers";
+  return request<BotTakeover[]>(
+    config,
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/topics/${encodeURIComponent(topicId)}${suffix}`,
+    { signal },
+  );
 }
 
 export function requestBotTakeover(

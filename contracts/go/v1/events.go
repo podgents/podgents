@@ -16,11 +16,12 @@ type EventType string
 // with display state derived by clients via contracts such as DerivePresence/DeriveRoundSilence.
 const (
 	// Message lifecycle.
-	EventMessageCreated   EventType = "message.created"
-	EventMessageDelivered EventType = "message.delivered"
-	EventMessageProcessed EventType = "message.processed"
-	EventMessageFailed    EventType = "message.failed"
-	EventMessageWithdrawn EventType = "message.withdrawn"
+	EventMessageCreated    EventType = "message.created"
+	EventMessageDelivered  EventType = "message.delivered"
+	EventMessageProcessed  EventType = "message.processed"
+	EventMessageFailed     EventType = "message.failed"
+	EventMessageWithdrawn  EventType = "message.withdrawn"
+	EventMessageInteracted EventType = "message.interacted"
 
 	// Discussion rounds.
 	EventRoundOpened EventType = "round.opened"
@@ -70,6 +71,9 @@ const (
 	EventBotWatcherUpdated     EventType = "bot.watcher.updated"
 	EventBotWebhookUpdated     EventType = "bot.webhook.updated"
 	EventBotTakeoverUpdated    EventType = "bot.takeover.updated"
+
+	// Agent integrations.
+	EventAgentIntegrationUpdated EventType = "agent.integration.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -107,6 +111,14 @@ type MessageWithdrawnPayload struct {
 	WithdrawnBy string `json:"withdrawn_by"`
 }
 
+// MessageInteractedPayload: a user submitted an interactive block (form, confirm, or checklist) on a message.
+type MessageInteractedPayload struct {
+	BlockID        string `json:"block_id"`
+	Kind           string `json:"kind" jsonschema:"enum=form,enum=confirm,enum=checklist"`
+	ActorID        string `json:"actor_id"`
+	ReplyMessageID string `json:"reply_message_id,omitempty"`
+}
+
 // RoundOpenedPayload: a new discussion round opened. trigger identifies who started it.
 type RoundOpenedPayload struct {
 	TriggerMessageID string `json:"trigger_message_id"`
@@ -142,7 +154,7 @@ type RunLeasedPayload struct {
 
 // RunStartedPayload: the run actually started.
 type RunStartedPayload struct {
-	Tool         string `json:"tool" jsonschema:"enum=claude-code, enum=codex, enum=pi, enum=gemini, enum=qoder, enum=qoderclicn, enum=cursor, enum=codebuddy, enum=qwen, enum=kimi, enum=copilot, enum=opencode, enum=deveco, enum=codearts, enum=openclaw, enum=hermes, enum=reasonix, enum=kiro, enum=traecli, enum=grok, enum=antigravity, enum=qwenpaw, enum=mcode, enum=dsh, enum=dim, enum=zeroclaw, enum=cline, enum=kilo, enum=goose"`
+	Tool         string `json:"tool" jsonschema:"enum=claude-code, enum=codex, enum=pi, enum=gemini, enum=qoder, enum=qoderclicn, enum=cursor, enum=codebuddy, enum=qwen, enum=kimi, enum=copilot, enum=opencode, enum=deveco, enum=codearts, enum=openclaw, enum=hermes, enum=reasonix, enum=kiro, enum=traecli, enum=grok, enum=antigravity, enum=qwenpaw, enum=mcode, enum=dsh, enum=dim, enum=zeroclaw, enum=cline, enum=kilo, enum=goose, enum=command-code"`
 	ToolVersion  string `json:"tool_version"`
 	Model        string `json:"model"`
 	SessionReuse string `json:"session_reuse" jsonschema:"enum=resumed,enum=rebuilt,enum=new"`
@@ -413,14 +425,25 @@ type BotTakeoverUpdatedPayload struct {
 	Version          int    `json:"version,omitempty"`
 }
 
+// AgentIntegrationUpdatedPayload: an agent external integration was created, updated, deleted, or changed connection state.
+type AgentIntegrationUpdatedPayload struct {
+	IntegrationID string `json:"integration_id"`
+	Provider      string `json:"provider"`
+	Action        string `json:"action" jsonschema:"enum=created,enum=updated,enum=deleted,enum=status_changed"`
+	Status        string `json:"status,omitempty" jsonschema:"enum=disconnected,enum=connecting,enum=connected,enum=error"`
+	Enabled       bool   `json:"enabled"`
+	Version       int    `json:"version,omitempty"`
+}
+
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
-	EventMessageCreated:   func() any { return &MessageCreatedPayload{} },
-	EventMessageDelivered: func() any { return &MessageDeliveredPayload{} },
-	EventMessageProcessed: func() any { return &MessageProcessedPayload{} },
-	EventMessageFailed:    func() any { return &MessageFailedPayload{} },
-	EventMessageWithdrawn: func() any { return &MessageWithdrawnPayload{} },
+	EventMessageCreated:    func() any { return &MessageCreatedPayload{} },
+	EventMessageDelivered:  func() any { return &MessageDeliveredPayload{} },
+	EventMessageProcessed:  func() any { return &MessageProcessedPayload{} },
+	EventMessageFailed:     func() any { return &MessageFailedPayload{} },
+	EventMessageWithdrawn:  func() any { return &MessageWithdrawnPayload{} },
+	EventMessageInteracted: func() any { return &MessageInteractedPayload{} },
 
 	EventRoundOpened: func() any { return &RoundOpenedPayload{} },
 	EventRoundEnded:  func() any { return &RoundEndedPayload{} },
@@ -455,23 +478,25 @@ var payloadRegistry = map[EventType]func() any{
 	EventReleaseTargetChanged: func() any { return &ReleaseTargetChangedPayload{} },
 	EventReleaseFinished:      func() any { return &ReleaseFinishedPayload{} },
 
-	EventBotUpdated:            func() any { return &BotUpdatedPayload{} },
-	EventBotMemoryUpdated:      func() any { return &BotMemoryUpdatedPayload{} },
-	EventBotMemoryEntryUpdated: func() any { return &BotMemoryEntryUpdatedPayload{} },
-	EventBotTodoUpdated:        func() any { return &BotTodoUpdatedPayload{} },
-	EventBotWakeupUpdated:      func() any { return &BotWakeupUpdatedPayload{} },
-	EventBotWatcherUpdated:     func() any { return &BotWatcherUpdatedPayload{} },
-	EventBotWebhookUpdated:     func() any { return &BotWebhookUpdatedPayload{} },
-	EventBotTakeoverUpdated:    func() any { return &BotTakeoverUpdatedPayload{} },
+	EventBotUpdated:              func() any { return &BotUpdatedPayload{} },
+	EventBotMemoryUpdated:        func() any { return &BotMemoryUpdatedPayload{} },
+	EventBotMemoryEntryUpdated:   func() any { return &BotMemoryEntryUpdatedPayload{} },
+	EventBotTodoUpdated:          func() any { return &BotTodoUpdatedPayload{} },
+	EventBotWakeupUpdated:        func() any { return &BotWakeupUpdatedPayload{} },
+	EventBotWatcherUpdated:       func() any { return &BotWatcherUpdatedPayload{} },
+	EventBotWebhookUpdated:       func() any { return &BotWebhookUpdatedPayload{} },
+	EventBotTakeoverUpdated:      func() any { return &BotTakeoverUpdatedPayload{} },
+	EventAgentIntegrationUpdated: func() any { return &AgentIntegrationUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
 var requiredSubject = map[EventType][]string{
-	EventMessageCreated:   {"topic_id", "message_id"},
-	EventMessageDelivered: {"topic_id", "message_id", "agent_id"},
-	EventMessageProcessed: {"topic_id", "message_id", "agent_id"},
-	EventMessageFailed:    {"topic_id", "message_id"},
-	EventMessageWithdrawn: {"topic_id", "message_id"},
+	EventMessageCreated:    {"topic_id", "message_id"},
+	EventMessageDelivered:  {"topic_id", "message_id", "agent_id"},
+	EventMessageProcessed:  {"topic_id", "message_id", "agent_id"},
+	EventMessageFailed:     {"topic_id", "message_id"},
+	EventMessageWithdrawn:  {"topic_id", "message_id"},
+	EventMessageInteracted: {"topic_id", "message_id"},
 
 	EventRoundOpened: {"topic_id", "round_id"},
 	EventRoundEnded:  {"topic_id", "round_id"},
@@ -507,14 +532,15 @@ var requiredSubject = map[EventType][]string{
 	EventReleaseTargetChanged: {"release_id", "target_id"},
 	EventReleaseFinished:      {"release_id"},
 
-	EventBotUpdated:            {"agent_id"},
-	EventBotMemoryUpdated:      {"agent_id"},
-	EventBotMemoryEntryUpdated: {"agent_id"},
-	EventBotTodoUpdated:        {"agent_id"},
-	EventBotWakeupUpdated:      {"agent_id"},
-	EventBotWatcherUpdated:     {"agent_id"},
-	EventBotWebhookUpdated:     {"agent_id"},
-	EventBotTakeoverUpdated:    {"agent_id"},
+	EventBotUpdated:              {"agent_id"},
+	EventBotMemoryUpdated:        {"agent_id"},
+	EventBotMemoryEntryUpdated:   {"agent_id"},
+	EventBotTodoUpdated:          {"agent_id"},
+	EventBotWakeupUpdated:        {"agent_id"},
+	EventBotWatcherUpdated:       {"agent_id"},
+	EventBotWebhookUpdated:       {"agent_id"},
+	EventBotTakeoverUpdated:      {"agent_id"},
+	EventAgentIntegrationUpdated: {"agent_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

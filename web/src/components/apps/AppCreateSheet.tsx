@@ -16,6 +16,7 @@ import { useProjects } from "@/hooks/useCatalog";
 import { useDeliveryConnections } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
 import { memberName } from "@/components/settings/shared";
+import { canManageProject } from "@/lib/catalog";
 import { createApp, type App, type AppSource, type WorkloadKind } from "@/lib/delivery";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -93,7 +94,7 @@ export function AppCreateSheet({
 
   const gitConnections = (connectionsState.data ?? []).filter((c) => c.kind === "git");
   const registryConnections = (connectionsState.data ?? []).filter((c) => c.kind === "registry");
-  const projects = projectsState.data ?? [];
+  const projects = (projectsState.data ?? []).filter((project) => canManageProject(session, project));
 
   const valid =
     Boolean(name.trim()) &&

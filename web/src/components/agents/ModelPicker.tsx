@@ -23,12 +23,16 @@ export function ModelPicker({
   disabled,
   onChange,
   id,
+  className,
+  ariaLabel,
 }: {
   models: ModelOption[];
   value: string;
   disabled?: boolean;
   onChange: (value: string) => void;
   id?: string;
+  className?: string;
+  ariaLabel?: string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -49,13 +53,15 @@ export function ModelPicker({
           type="button"
           role="combobox"
           aria-expanded={open}
+          aria-label={ariaLabel}
           disabled={disabled}
           className={cn(
-            "flex h-9 w-full items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
+            "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
             "text-left text-base text-ink outline-none transition-[border-color,box-shadow] duration-150",
             "focus-visible:border-brand-400 focus-visible:shadow-ring",
             "disabled:cursor-not-allowed disabled:opacity-60",
             !label && "text-ink-4",
+            className,
           )}
         >
           <span className={cn("truncate", stale && "font-mono text-mini")}>{label || t("agent.field.modelDefault")}</span>

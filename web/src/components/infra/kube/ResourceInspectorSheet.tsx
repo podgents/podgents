@@ -28,7 +28,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
-import { ApiFailure } from "@/lib/errors";
+import { ApiFailure, parseApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import {
   getKubePodLogs,
@@ -46,11 +46,25 @@ import { cn } from "@/lib/cn";
 import { InfraError } from "../shared";
 import type { ScaleTarget } from "./ScaleWorkloadDialog";
 
+const PROTECTED_NAMESPACES = new Set(["default", "kube-system", "kube-public", "kube-node-lease"]);
+
+/** Decodes base64 Kubernetes secret values into UTF-8 text without corrupting multibyte characters. */
+export function decodeBase64Utf8(raw: string): string {
+  try {
+    const binary = atob(raw);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return raw;
+  }
+}
+
 export interface InspectorTarget {
   kind: KubeResourceKind;
   namespace?: string;
   name: string;
   initialTab?: "summary" | "yaml" | "logs";
+  initialContainer?: string;
 }
 
 /**
@@ -60,6 +74,7 @@ export interface InspectorTarget {
 export function ResourceInspectorSheet({
   clusterId,
   target,
+  refreshTick,
   canManage,
   canReadLogs,
   canPodExec,
@@ -72,6 +87,7 @@ export function ResourceInspectorSheet({
 }: {
   clusterId: string;
   target: InspectorTarget | null;
+  refreshTick?: number;
   canManage: boolean;
   canReadLogs: boolean;
   canPodExec: boolean;
@@ -88,9 +104,11 @@ export function ResourceInspectorSheet({
   const { toast } = useToast();
 
   const [tab, setTab] = useState<"summary" | "yaml" | "logs">("summary");
+  const [preferredContainer, setPreferredContainer] = useState<string | undefined>(undefined);
   const [detail, setDetail] = useState<KubeResourceDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const lastRefreshTickRef = useRef(refreshTick);
 
   // YAML editor state
   const [editing, setEditing] = useState(false);
@@ -128,16 +146,30 @@ export function ResourceInspectorSheet({
   useEffect(() => {
     if (!target) {
       setDetail(null);
+      setPreferredContainer(undefined);
       setEditing(false);
       return;
     }
+    setDetail(null);
+    setPreferredContainer(target.initialContainer);
     setTab(target.initialTab === "logs" && !canReadLogs ? "summary" : (target.initialTab ?? "summary"));
     setEditing(false);
     setSaveFailure(null);
+    lastRefreshTickRef.current = refreshTick;
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [target, load]);
+  }, [target, load, canReadLogs]);
+
+  // Reload the currently inspected resource whenever external mutations (scale, cordon, apply) bump refreshTick.
+  useEffect(() => {
+    if (refreshTick === undefined || refreshTick === lastRefreshTickRef.current) return;
+    lastRefreshTickRef.current = refreshTick;
+    if (!target || editing) return;
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [refreshTick, target, editing, load]);
 
   const handleSaveYaml = async () => {
     if (!target || saving) return;
@@ -185,15 +217,33 @@ export function ResourceInspectorSheet({
   const containers = useMemo(() => {
     if (!detail || detail.kind !== "pods") return [] as string[];
     const spec = (detail.object.spec as Record<string, unknown> | undefined) ?? {};
-    const list = Array.isArray(spec.containers) ? (spec.containers as Record<string, unknown>[]) : [];
-    return list.map((c) => String(c.name ?? "")).filter(Boolean);
+    const regular = Array.isArray(spec.containers) ? (spec.containers as Record<string, unknown>[]) : [];
+    const init = Array.isArray(spec.initContainers) ? (spec.initContainers as Record<string, unknown>[]) : [];
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const item of [...regular, ...init]) {
+      const name = String(item.name ?? "");
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    return names;
   }, [detail]);
 
   const isPod = target?.kind === "pods";
+  const containersReady = Boolean(
+    isPod &&
+      detail &&
+      detail.kind === "pods" &&
+      detail.name === target?.name &&
+      (detail.namespace ?? "") === (target?.namespace ?? ""),
+  );
   const isScalable = target?.kind === "deployments" || target?.kind === "statefulsets";
   const isRestartable = target?.kind === "deployments" || target?.kind === "statefulsets" || target?.kind === "daemonsets";
   const isNode = target?.kind === "nodes";
-  const isDeletable = Boolean(target && target.kind !== "nodes" && target.kind !== "events");
+  const isProtectedNamespace = target?.kind === "namespaces" && PROTECTED_NAMESPACES.has(target.name);
+  const isDeletable = Boolean(target && target.kind !== "nodes" && target.kind !== "events" && !isProtectedNamespace);
 
   const nodeUnschedulable = Boolean(
     isNode && ((detail?.object.spec as Record<string, unknown> | undefined)?.unschedulable === true),
@@ -302,6 +352,8 @@ export function ResourceInspectorSheet({
               namespace={target.namespace}
               pod={target.name}
               containers={containers}
+              containersReady={containersReady}
+              initialContainer={preferredContainer}
             />
           ) : loading && !detail ? (
             <div className="grid flex-1 place-items-center py-12">
@@ -378,7 +430,10 @@ export function ResourceInspectorSheet({
               canReadLogs={canReadLogs}
               canPodExec={canPodExec}
               onOpenTerminal={onOpenTerminal}
-              onOpenLogs={() => setTab("logs")}
+              onOpenLogs={(containerName) => {
+                setPreferredContainer(containerName);
+                setTab("logs");
+              }}
               formatRelative={(iso) => format.relative(iso)}
             />
           ) : null}
@@ -401,7 +456,7 @@ function ResourceSummaryPane({
   canReadLogs: boolean;
   canPodExec: boolean;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
-  onOpenLogs: () => void;
+  onOpenLogs: (container?: string) => void;
   formatRelative: (iso: string) => string;
 }) {
   const { t } = useI18n();
@@ -573,63 +628,78 @@ function PodContainersBlock({
   canReadLogs: boolean;
   canPodExec: boolean;
   onOpenTerminal: (namespace: string, pod: string, container?: string) => void;
-  onOpenLogs: () => void;
+  onOpenLogs: (container?: string) => void;
 }) {
   const { t } = useI18n();
   const specContainers = Array.isArray(spec.containers) ? (spec.containers as Record<string, unknown>[]) : [];
   const statuses = Array.isArray(status.containerStatuses) ? (status.containerStatuses as Record<string, unknown>[]) : [];
   const statusMap = new Map(statuses.map((s) => [String(s.name ?? ""), s]));
+  const initSpecContainers = Array.isArray(spec.initContainers) ? (spec.initContainers as Record<string, unknown>[]) : [];
+  const initStatuses = Array.isArray(status.initContainerStatuses) ? (status.initContainerStatuses as Record<string, unknown>[]) : [];
+  const initStatusMap = new Map(initStatuses.map((s) => [String(s.name ?? ""), s]));
+
+  const renderContainerRow = (c: Record<string, unknown>, cs: Record<string, unknown> | undefined, allowExec: boolean) => {
+    const cname = String(c.name ?? "");
+    const image = String(c.image ?? "");
+    const ready = Boolean(cs?.ready);
+    const restarts = Number(cs?.restartCount ?? 0);
+    const stateObj = (cs?.state as Record<string, Record<string, unknown>> | undefined) ?? {};
+    const stateText = stateObj.running
+      ? "Running"
+      : stateObj.waiting
+        ? String(stateObj.waiting.reason ?? "Waiting")
+        : stateObj.terminated
+          ? String(stateObj.terminated.reason ?? "Terminated")
+          : "Pending";
+    const terminatedOk = stateObj.terminated && Number(stateObj.terminated.exitCode ?? 1) === 0;
+    return (
+      <div key={cname} className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5">
+        <StatusDot tone={ready || terminatedOk ? "ok" : stateObj.waiting || stateObj.terminated ? "err" : "warn"} />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-mini font-semibold text-ink">{cname}</span>
+            <Tag className="font-mono text-micro">{stateText}</Tag>
+            {restarts > 0 ? <Pill tone="warn" size="sm">{`↻ ${restarts}`}</Pill> : null}
+          </div>
+          <div className="truncate font-mono text-micro text-ink-4" title={image}>
+            {image}
+          </div>
+        </div>
+        <div className="flex flex-none items-center gap-1">
+          {canReadLogs ? (
+            <Button size="sm" variant="ghost" onClick={() => onOpenLogs(cname)}>
+              <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
+              {t("infra.k8s.action.logs")}
+            </Button>
+          ) : null}
+          {allowExec && canPodExec ? (
+            <Button size="sm" variant="ghost" onClick={() => onOpenTerminal(namespace, podName, cname)}>
+              <TerminalSquare className="ic h-3.5 w-3.5" aria-hidden="true" />
+              {t("infra.k8s.action.exec")}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <section className="flex flex-col gap-2">
-      <h3 className="m-0 text-tiny font-semibold text-ink-3">{t("infra.k8s.inspector.containers")}</h3>
-      <div className="divide-y divide-line-soft rounded-xl border border-line bg-surface">
-        {specContainers.map((c) => {
-          const cname = String(c.name ?? "");
-          const image = String(c.image ?? "");
-          const cs = statusMap.get(cname);
-          const ready = Boolean(cs?.ready);
-          const restarts = Number(cs?.restartCount ?? 0);
-          const stateObj = (cs?.state as Record<string, Record<string, unknown>> | undefined) ?? {};
-          const stateText = stateObj.running
-            ? "Running"
-            : stateObj.waiting
-              ? String(stateObj.waiting.reason ?? "Waiting")
-              : stateObj.terminated
-                ? String(stateObj.terminated.reason ?? "Terminated")
-                : "Pending";
-          return (
-            <div key={cname} className="flex flex-wrap items-center gap-2.5 px-3.5 py-2.5">
-              <StatusDot tone={ready ? "ok" : stateObj.waiting ? "err" : "warn"} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="font-mono text-mini font-semibold text-ink">{cname}</span>
-                  <Tag className="font-mono text-micro">{stateText}</Tag>
-                  {restarts > 0 ? <Pill tone="warn" size="sm">{`↻ ${restarts}`}</Pill> : null}
-                </div>
-                <div className="truncate font-mono text-micro text-ink-4" title={image}>
-                  {image}
-                </div>
-              </div>
-              <div className="flex flex-none items-center gap-1">
-                {canReadLogs ? (
-                  <Button size="sm" variant="ghost" onClick={onOpenLogs}>
-                    <ScrollText className="ic h-3.5 w-3.5" aria-hidden="true" />
-                    {t("infra.k8s.action.logs")}
-                  </Button>
-                ) : null}
-                {canPodExec ? (
-                  <Button size="sm" variant="ghost" onClick={() => onOpenTerminal(namespace, podName, cname)}>
-                    <TerminalSquare className="ic h-3.5 w-3.5" aria-hidden="true" />
-                    {t("infra.k8s.action.exec")}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    </section>
+    <div className="flex flex-col gap-4">
+      {initSpecContainers.length > 0 ? (
+        <section className="flex flex-col gap-2">
+          <h3 className="m-0 text-tiny font-semibold text-ink-3">{t("infra.k8s.inspector.initContainers")}</h3>
+          <div className="divide-y divide-line-soft rounded-xl border border-line bg-surface">
+            {initSpecContainers.map((c) => renderContainerRow(c, initStatusMap.get(String(c.name ?? "")), false))}
+          </div>
+        </section>
+      ) : null}
+      <section className="flex flex-col gap-2">
+        <h3 className="m-0 text-tiny font-semibold text-ink-3">{t("infra.k8s.inspector.containers")}</h3>
+        <div className="divide-y divide-line-soft rounded-xl border border-line bg-surface">
+          {specContainers.map((c) => renderContainerRow(c, statusMap.get(String(c.name ?? "")), true))}
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -712,13 +782,7 @@ function DataEntriesBlock({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const entries = Object.entries(data);
 
-  const decodeSecretValue = (raw: string) => {
-    try {
-      return atob(raw);
-    } catch {
-      return raw;
-    }
-  };
+  const decodeSecretValue = (raw: string) => decodeBase64Utf8(raw);
 
   return (
     <section className="flex flex-col gap-2">
@@ -789,15 +853,20 @@ function PodLogsPane({
   namespace,
   pod,
   containers,
+  containersReady,
+  initialContainer,
 }: {
   clusterId: string;
   namespace: string;
   pod: string;
   containers: string[];
+  containersReady: boolean;
+  initialContainer?: string;
 }) {
   const { t } = useI18n();
   const session = useSession();
-  const [container, setContainer] = useState(containers[0] ?? "");
+  const [container, setContainer] = useState(initialContainer || containers[0] || "");
+  const prevInitialRef = useRef(initialContainer);
   const [tail, setTail] = useState("200");
   const [previous, setPrevious] = useState(false);
   const [timestamps, setTimestamps] = useState(true);
@@ -809,14 +878,28 @@ function PodLogsPane({
   const scrollerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const first = containers[0];
-    if (first && !containers.includes(container)) {
-      setContainer(first);
+    if (initialContainer && initialContainer !== prevInitialRef.current) {
+      prevInitialRef.current = initialContainer;
+      setContainer(initialContainer);
     }
-  }, [containers, container]);
+  }, [initialContainer]);
+
+  useEffect(() => {
+    const first = containers[0];
+    if (!first) return;
+    setContainer((current) => {
+      if (current && containers.includes(current)) return current;
+      if (initialContainer && containers.includes(initialContainer)) return initialContainer;
+      return first;
+    });
+  }, [containers, initialContainer]);
+
+  // Wait until pod container metadata has loaded so multi-container pods always specify a container name.
+  const canQueryLogs = containersReady && (containers.length === 0 || containers.includes(container));
 
   const loadSnapshot = useCallback(
     async (signal?: AbortSignal) => {
+      if (!canQueryLogs) return;
       setLoading(true);
       setFailure(null);
       try {
@@ -843,19 +926,19 @@ function PodLogsPane({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [clusterId, container, namespace, pod, previous, session.config, tail, timestamps],
+    [canQueryLogs, clusterId, container, namespace, pod, previous, session.config, tail, timestamps],
   );
 
   useEffect(() => {
-    if (following) return;
+    if (following || !canQueryLogs) return;
     const controller = new AbortController();
     void loadSnapshot(controller.signal);
     return () => controller.abort();
-  }, [following, loadSnapshot]);
+  }, [canQueryLogs, following, loadSnapshot]);
 
   // Live SSE follow over fetch stream with Bearer authorization.
   useEffect(() => {
-    if (!following || !session.config.workspaceId) return;
+    if (!following || !canQueryLogs || !session.config.workspaceId) return;
     const controller = new AbortController();
     const url = kubePodLogsStreamUrl(session.config, session.config.workspaceId, clusterId, {
       namespace,
@@ -873,7 +956,25 @@ function PodLogsPane({
       try {
         const res = await fetch(url, { headers, signal: controller.signal });
         if (!res.ok || !res.body) {
-          setFollowing(false);
+          let parsed: ApiFailure | null = null;
+          try {
+            parsed = parseApiFailure(await res.json());
+          } catch {
+            parsed = null;
+          }
+          if (!controller.signal.aborted) {
+            setFailure(
+              parsed ??
+                new ApiFailure({
+                  code: "unavailable",
+                  message_key: "error.unavailable",
+                  retryable: true,
+                  schema_version: "v1",
+                  details: { detail: `${t("infra.k8s.logs.streamError")} (HTTP ${res.status})` },
+                }),
+            );
+            setFollowing(false);
+          }
           return;
         }
         const reader = res.body.getReader();
@@ -903,13 +1004,26 @@ function PodLogsPane({
             });
           }
         }
-      } catch {
-        // stream aborted
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setFailure(
+            error instanceof ApiFailure
+              ? error
+              : new ApiFailure({
+                  code: "unavailable",
+                  message_key: "error.unavailable",
+                  retryable: true,
+                  schema_version: "v1",
+                  details: { detail: error instanceof Error ? error.message : t("infra.k8s.logs.streamError") },
+                }),
+          );
+          setFollowing(false);
+        }
       }
     })();
 
     return () => controller.abort();
-  }, [following, clusterId, namespace, pod, container, tail, timestamps, session.config]);
+  }, [canQueryLogs, following, clusterId, namespace, pod, container, tail, timestamps, session.config, t]);
 
   useEffect(() => {
     if (!scrollerRef.current) return;
@@ -1023,7 +1137,7 @@ function PodLogsPane({
         ref={scrollerRef}
         className="min-h-0 flex-1 overflow-auto bg-code-bg px-3.5 py-3 font-mono text-[12px] leading-[1.65] text-code-fg"
       >
-        {loading && lines.length === 0 ? (
+        {(loading || !canQueryLogs) && lines.length === 0 ? (
           <div className="grid h-full place-items-center">
             <MosaicSpinner size={20} />
           </div>

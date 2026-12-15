@@ -284,8 +284,19 @@ export interface AlertChannel {
   is_default: boolean;
   config: Record<string, unknown>;
   has_secrets: boolean;
+  secret_fields?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface AlertChannelInput {
+  name: string;
+  channel_type?: string;
+  enabled?: boolean;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+  clear_secrets?: string[];
+  secret_operation?: "keep" | "set" | "clear";
 }
 
 export interface AlertChannelDescriptor {
@@ -466,14 +477,33 @@ export function listAlertChannels(config: ClientConfig, workspaceId: string, sig
   );
 }
 
+export function createAlertChannel(config: ClientConfig, workspaceId: string, body: AlertChannelInput) {
+  return request<AlertChannel>(config, alertingPath(workspaceId, "/channels"), {
+    method: "POST",
+    body,
+  });
+}
+
 export function updateAlertChannel(
   config: ClientConfig,
   workspaceId: string,
   channelId: string,
-  body: { name: string; enabled?: boolean; config?: Record<string, unknown> },
+  body: AlertChannelInput,
 ) {
   return request<AlertChannel>(config, alertingPath(workspaceId, `/channels/${encodeURIComponent(channelId)}`), {
     method: "PUT",
     body,
+  });
+}
+
+export function deleteAlertChannel(config: ClientConfig, workspaceId: string, channelId: string) {
+  return request<void>(config, alertingPath(workspaceId, `/channels/${encodeURIComponent(channelId)}`), {
+    method: "DELETE",
+  });
+}
+
+export function testAlertChannel(config: ClientConfig, workspaceId: string, channelId: string) {
+  return request<{ ok: boolean }>(config, alertingPath(workspaceId, `/channels/${encodeURIComponent(channelId)}/test`), {
+    method: "POST",
   });
 }

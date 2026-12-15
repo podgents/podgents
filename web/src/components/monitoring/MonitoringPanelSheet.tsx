@@ -54,6 +54,7 @@ import { useSession } from "@/lib/session";
 export interface PanelTargetCatalog {
   machines: { id: string; name: string }[];
   clusters: { id: string; name: string }[];
+  environments?: { id: string; name: string }[];
   apps: { id: string; name: string }[];
 }
 
@@ -158,6 +159,7 @@ export function MonitoringPanelSheet({
     if (!targets) return map;
     for (const m of targets.machines) map.set(`machine:${m.id}`, m.name);
     for (const c of targets.clusters) map.set(`cluster:${c.id}`, c.name);
+    for (const e of targets.environments ?? []) map.set(`environment:${e.id}`, e.name);
     for (const a of targets.apps) map.set(`app:${a.id}`, a.name);
     return map;
   }, [targets]);
@@ -361,8 +363,10 @@ export function MonitoringPanelSheet({
                         <SelectItem value="all">{t("monitoring.target.all")}</SelectItem>
                         <SelectItem value="machine">{t("monitoring.target.machine")}</SelectItem>
                         <SelectItem value="cluster">{t("monitoring.target.cluster")}</SelectItem>
+                        <SelectItem value="environment">{t("monitoring.target.environment")}</SelectItem>
                         <SelectItem value="app">{t("monitoring.target.app")}</SelectItem>
                         <SelectItem value="container">{t("monitoring.panel.container")}</SelectItem>
+                        <SelectItem value="system">{t("monitoring.target.system")}</SelectItem>
                       </SelectGroup>
                     </SelectContent>
                   </Select>

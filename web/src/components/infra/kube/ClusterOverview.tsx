@@ -85,7 +85,7 @@ export function ClusterOverview({
   onNavigateTab: (tab: "workloads" | "nodes" | "events" | "ops") => void;
   onReloadPlatform: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const format = useFormat();
   const capabilities = Object.values(cluster.capabilities ?? {});
   const connectivity = cluster.connectivity;
@@ -430,7 +430,7 @@ export function ClusterOverview({
           {connectivity?.category ? (
             <div className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-tiny text-ink-2">
               <span>{t(`infra.cluster.category.${connectivity.category}`)}</span>
-              {connectivity.detail && locale === "zh-CN" ? (
+              {connectivity.detail ? (
                 <span className="text-ink-3">· {connectivity.detail}</span>
               ) : null}
               {connectivity.checked_at ? (

@@ -7,11 +7,11 @@
 
 ### 把 AI 助手，变成并肩交付的团队。
 
-**多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——29+ 编程 CLI 在同一个可自部署空间里操控一切。**
+**多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——30+ 编程 CLI 在同一个可自部署空间里操控一切。**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Source--Available-173f35?style=flat-square" alt="License: Source-Available" /></a>
-  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-29_Adapters-d36b49?style=flat-square" alt="29 Agent CLI Adapters" /></a>
+  <a href="https://podgents.com/docs/runtimes"><img src="https://img.shields.io/badge/Agent_CLIs-30_Adapters-d36b49?style=flat-square" alt="30 Agent CLI Adapters" /></a>
   <a href="https://podgents.com/docs/self-hosting"><img src="https://img.shields.io/badge/架构-Go_1.26_%2B_PostgreSQL_16-1fa07e?style=flat-square" alt="Go 1.26 + PostgreSQL 16" /></a>
   <a href="https://podgents.com"><img src="https://img.shields.io/badge/自部署-零_Redis_%2F_Kafka-0e2620?style=flat-square" alt="零 Redis / Kafka" /></a>
 </p>
@@ -32,7 +32,7 @@
 
 用 AI 交付软件，不该演变成同时盯五个终端窗口、在聊天群贴残缺报错截图、再切去 CI、Kubernetes 与监控面板来回拼凑上下文。
 
-**PodGents** 把人、**29+ 种编程 CLI**、多集群 Kubernetes 发布、7×24 自动运维与统一 RBAC 平台操控收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。直接复用团队已有的 CLI 订阅、本地 Skills 与 MCP 服务，不转售 Token。
+**PodGents** 把人、**30+ 种编程 CLI**、多集群 Kubernetes 发布、7×24 自动运维与统一 RBAC 平台操控收拢进**同一个可自部署工作空间**——外部仅依赖单个 Go 二进制与 PostgreSQL 16。直接复用团队已有的 CLI 订阅、本地 Skills 与 MCP 服务，不转售 Token。
 
 ---
 
@@ -81,7 +81,7 @@
 - **7×24 自动运维工作台（Auto-Ops）**：将 PromQL / Categraf 告警规则直连值守 Agent。当网关 P99 飙升或容器异常时，值班 Agent 自动唤醒，抓取日志与指标、定位根因、滚动应用恢复快照并持续回归验证，全过程留存可回放的事件处置时间线。
 - **Agent 操控一切**：人与 Agent 共用同一套 `podgents` CLI 与 RBAC 权限边界——一句话驱动集群接入、HTTPS 域名与 TLS 证书、零端口受审计 SSH、建应用构建发布、扩缩容回滚、监控告警与工作群/自动化编排。
 
-### 4. 工作群自动交接、可视化编排与 29+ CLI 配额容灾池
+### 4. 工作群自动交接、可视化编排与 30+ CLI 配额容灾池
 
 <div align="center">
   <picture>
@@ -100,14 +100,14 @@
 
 ## 支持的 Agent 运行时
 
-PodGents 内置 **29 种编程 CLI** 原生协议适配器（详见 [`docs/AGENT-RUNTIMES.zh-CN.md`](docs/AGENT-RUNTIMES.zh-CN.md) 或 [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)）：
+PodGents 内置 **30 种编程 CLI** 原生协议适配器（详见 [`docs/AGENT-RUNTIMES.zh-CN.md`](docs/AGENT-RUNTIMES.zh-CN.md) 或 [podgents.com/docs/runtimes](https://podgents.com/docs/runtimes)）：
 
 | 执行协议 | 支持的 CLI 工具 |
 | --- | --- |
 | **Claude `stream-json`** | Claude Code、CodeBuddy Code、Qoder CLI、Qoder CN CLI、Qwen Code |
 | **Codex `app-server`** | OpenAI Codex |
 | **Pi RPC** | Pi（同时内置于控制端与桌面端） |
-| **ACP v1** | Gemini CLI、Antigravity、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw、Cline CLI、Kilo Code CLI、Goose |
+| **ACP v1** | Gemini CLI、Antigravity、Kimi Code CLI、Hermes、Reasonix、Kiro CLI、TRAE CLI、Grok Build CLI、QwenPaw、MiniMax Code、DimCode、ZeroClaw、Cline CLI、Kilo Code CLI、Goose、Command Code |
 | **原生 JSON / Stream** | Cursor Agent、GitHub Copilot CLI、OpenCode、DevEco Code、CodeArts Agent、OpenClaw、DSH |
 
 ---
@@ -171,7 +171,7 @@ cd podgents
 | --- | --- |
 | `contracts/` | 跨端 Go 契约、OpenAPI 3.1、JSON Schema、权限/错误码表及生成的 TypeScript 类型 |
 | `server/` | Go 模块化单体控制端（`podgents-controlplane`）：REST、SSE、自动化引擎、监控告警、SSH 网关 |
-| `daemon/` | 机器级守护进程（`podgents daemon`）：多空间登记、29+ CLI 协议适配、主机与 Pod 终端 |
+| `daemon/` | 机器级守护进程（`podgents daemon`）：多空间登记、30+ CLI 协议适配、主机与 Pod 终端 |
 | `cli/` | 统一命令行 `podgents`，与 Web 共用同一套认证与权限规则 |
 | `web/` | React + TypeScript + Tailwind + shadcn/ui 前端：官网、双语文档站与工作空间 |
 | `desktop/` | Electron 桌面应用，提供原生通知、系统权限引导与内置本地运行时 |

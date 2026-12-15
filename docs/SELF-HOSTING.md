@@ -53,11 +53,13 @@ To compress at the proxy only, set `http.compress: false` and use
 `gzip on; gzip_types application/json; gzip_proxied any; gzip_min_length 1024;`. Do not compress on
 both sides.
 
-### Reverse proxy and web terminal
+### Reverse proxy and WebSockets
 
-`podgents ssh` and the web terminal use WebSockets on the existing HTTPS port
-(`/api/v1/shell/ssh`, `/api/v1/shell/web`). Add the following inside the site's `server { }` block;
-the rest of `/` still forwards to the control plane (set `proxy_set_header X-Forwarded-Proto $scheme;` on proxied locations so HSTS headers are emitted on HTTPS requests).
+`podgents ssh` (`/api/v1/shell/ssh`), the web terminal (`/api/v1/shell/web`), and live remote
+desktop/browser stage streaming and takeover (`/api/v1/bot/stage/web`) use WebSockets on the
+existing HTTPS port. Add the following inside the site's `server { }` block; the rest of `/` still
+forwards to the control plane (set `proxy_set_header X-Forwarded-Proto $scheme;` on proxied
+locations so HSTS headers are emitted on HTTPS requests).
 
 ```nginx
 location = /api/v1/shell/ssh {
@@ -84,6 +86,18 @@ location = /api/v1/shell/web {
     proxy_send_timeout 28800s;
 }
 
+location = /api/v1/bot/stage/web {
+    proxy_pass http://controlplane:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_read_timeout 28800s;
+    proxy_send_timeout 28800s;
+}
+
 # Other shell endpoints are plain HTTP but must not be buffered either.
 location ^~ /api/v1/shell/ {
     proxy_pass http://controlplane:8080;
@@ -95,8 +109,10 @@ location ^~ /api/v1/shell/ {
 ```
 
 `proxy_read_timeout` covers the 8-hour session cap. The web terminal sends a WebSocket ping every
-30 seconds; the CLI SSH transport sends a keepalive every 30 seconds. Without the upgrade headers the
-handshake stops at `400 Bad Request`.
+30 seconds, the CLI SSH transport sends a keepalive every 30 seconds, and `/api/v1/bot/stage/web`
+sends a WebSocket ping every 25 seconds. Without forwarding `Upgrade` and `Connection "upgrade"`
+(for example, when a catch-all `location /` clears `Connection`), WebSocket handshakes for terminals
+and remote desktop/browser live view fail with `400 Bad Request`.
 
 ## 2. Secrets and persistent data
 

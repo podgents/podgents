@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,6 +52,7 @@ type Query struct {
 	Source        string
 	ResourceID    string
 	EnvironmentID string
+	ClusterID     string
 	Instance      string
 	Container     string
 	Level         string
@@ -77,6 +79,7 @@ type StreamFilter struct {
 	Source        string
 	ResourceID    string
 	EnvironmentID string
+	ClusterID     string
 	Instance      string
 	Container     string
 	Level         string
@@ -96,6 +99,12 @@ func (f StreamFilter) Matches(e Entry) bool {
 	}
 	if f.EnvironmentID != "" && e.EnvironmentID != f.EnvironmentID {
 		return false
+	}
+	if f.ClusterID != "" {
+		cid, _ := e.Scope["cluster_id"].(string)
+		if cid != f.ClusterID {
+			return false
+		}
 	}
 	if f.Instance != "" {
 		pod, _ := e.Scope["pod"].(string)
@@ -122,6 +131,7 @@ func (f StreamFilter) Matches(e Entry) bool {
 type Store interface {
 	WriteBatch(ctx context.Context, entries []Entry) error
 	Query(ctx context.Context, q Query) (Page, error)
+	QueryAfter(ctx context.Context, q Query, afterTS time.Time, afterID int64) ([]Entry, error)
 	ListInstances(ctx context.Context, workspaceID, source, resourceID, environmentID string, since time.Time) ([]string, error)
 	Subscribe(filter StreamFilter) (<-chan Entry, func())
 	EnsurePartitions(ctx context.Context, now time.Time) error
@@ -223,16 +233,13 @@ func (s *PGStore) WriteBatch(ctx context.Context, entries []Entry) error {
 	for i, item := range entries {
 		if item.TS.IsZero() {
 			item.TS = s.now()
-		} else {
-			item.TS = item.TS.UTC()
 		}
+		item.TS = item.TS.UTC().Truncate(time.Microsecond)
 		item.Level = NormalizeLevel(item.Level)
 		if item.Level == "" {
 			item.Level = ParseLevel(item.Message)
 		}
-		if len(item.Message) > maxMessageLength {
-			item.Message = item.Message[:maxMessageLength]
-		}
+		item.Message = truncateUTF8Bytes(item.Message, maxMessageLength)
 		if item.Scope == nil {
 			item.Scope = map[string]any{}
 		}
@@ -251,6 +258,28 @@ func (s *PGStore) WriteBatch(ctx context.Context, entries []Entry) error {
 		}
 	}
 
+	// Pre-allocate positive sequence IDs so COPY persists the exact IDs delivered to live subscribers.
+	idRows, err := s.pool.Query(ctx, `SELECT nextval('log_entries_id_seq') FROM generate_series(1, $1)`, len(normalized))
+	if err != nil {
+		return fmt.Errorf("allocate log entry ids: %w", err)
+	}
+	for i := 0; idRows.Next(); i++ {
+		if i >= len(normalized) {
+			break
+		}
+		var id int64
+		if scanErr := idRows.Scan(&id); scanErr != nil {
+			idRows.Close()
+			return fmt.Errorf("scan log entry id: %w", scanErr)
+		}
+		normalized[i].ID = id
+	}
+	if err := idRows.Err(); err != nil {
+		idRows.Close()
+		return fmt.Errorf("iterate log entry ids: %w", err)
+	}
+	idRows.Close()
+
 	rows := make([][]any, len(normalized))
 	for i, item := range normalized {
 		var envID any
@@ -260,6 +289,7 @@ func (s *PGStore) WriteBatch(ctx context.Context, entries []Entry) error {
 		scopeRaw, _ := json.Marshal(item.Scope)
 		attrsRaw, _ := json.Marshal(item.Attrs)
 		rows[i] = []any{
+			item.ID,
 			item.WorkspaceID,
 			item.TS,
 			item.Source,
@@ -272,7 +302,7 @@ func (s *PGStore) WriteBatch(ctx context.Context, entries []Entry) error {
 		}
 	}
 
-	columns := []string{"workspace_id", "ts", "source", "resource_id", "environment_id", "scope", "level", "message", "attrs"}
+	columns := []string{"id", "workspace_id", "ts", "source", "resource_id", "environment_id", "scope", "level", "message", "attrs"}
 	if _, err := s.pool.CopyFrom(ctx, pgx.Identifier{"log_entries"}, columns, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("copy log entries: %w", err)
 	}
@@ -346,6 +376,9 @@ func (s *PGStore) Query(ctx context.Context, q Query) (Page, error) {
 	}
 	if q.EnvironmentID != "" {
 		conditions = append(conditions, "environment_id = "+arg(q.EnvironmentID))
+	}
+	if q.ClusterID != "" {
+		conditions = append(conditions, "scope->>'cluster_id' = "+arg(q.ClusterID))
 	}
 	if q.Instance != "" {
 		conditions = append(conditions, "scope->>'pod' = "+arg(q.Instance))
@@ -434,6 +467,99 @@ func (s *PGStore) Query(ctx context.Context, q Query) (Page, error) {
 		page.NextBeforeID = &id
 	}
 	return page, nil
+}
+
+// QueryAfter returns log entries strictly newer than (afterTS, afterID) in chronological order,
+// supporting cross-replica live SSE tailing and resumption without relying on in-process broadcasts.
+func (s *PGStore) QueryAfter(ctx context.Context, q Query, afterTS time.Time, afterID int64) ([]Entry, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = defaultPageLimit
+	}
+	if limit > maxPageLimit {
+		limit = maxPageLimit
+	}
+
+	conditions := []string{"workspace_id = $1"}
+	args := []any{q.WorkspaceID}
+	arg := func(value any) string {
+		args = append(args, value)
+		return "$" + strconv.Itoa(len(args))
+	}
+
+	if q.Source != "" {
+		conditions = append(conditions, "source = "+arg(q.Source))
+	}
+	if q.ResourceID != "" {
+		conditions = append(conditions, "resource_id = "+arg(q.ResourceID))
+	}
+	if q.EnvironmentID != "" {
+		conditions = append(conditions, "environment_id = "+arg(q.EnvironmentID))
+	}
+	if q.ClusterID != "" {
+		conditions = append(conditions, "scope->>'cluster_id' = "+arg(q.ClusterID))
+	}
+	if q.Instance != "" {
+		conditions = append(conditions, "scope->>'pod' = "+arg(q.Instance))
+	}
+	if q.Container != "" {
+		conditions = append(conditions, "scope->>'container' = "+arg(q.Container))
+	}
+	if level := NormalizeLevel(q.Level); level != "" {
+		conditions = append(conditions, "level = "+arg(level))
+	}
+	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
+		conditions = append(conditions, "message ILIKE "+arg("%"+escapeLike(keyword)+"%"))
+	}
+	if q.From != nil {
+		conditions = append(conditions, "ts >= "+arg(q.From.UTC()))
+	}
+	if q.To != nil {
+		conditions = append(conditions, "ts <= "+arg(q.To.UTC()))
+	}
+	tsParam := arg(afterTS.UTC().Truncate(time.Microsecond))
+	idParam := arg(afterID)
+	conditions = append(conditions, "ts >= "+tsParam)
+	conditions = append(conditions, fmt.Sprintf("(ts > %s OR (ts = %s AND id > %s))", tsParam, tsParam, idParam))
+
+	limitParam := arg(limit)
+	sql := fmt.Sprintf(`
+		SELECT id, workspace_id::text, ts, source, resource_id::text,
+		       coalesce(environment_id::text, ''), scope, level, message, attrs
+		FROM log_entries
+		WHERE %s
+		ORDER BY ts ASC, id ASC
+		LIMIT %s`, strings.Join(conditions, " AND "), limitParam)
+
+	rows, err := s.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query log entries after cursor: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Entry, 0)
+	for rows.Next() {
+		var item Entry
+		var scopeRaw, attrsRaw []byte
+		if err := rows.Scan(&item.ID, &item.WorkspaceID, &item.TS, &item.Source, &item.ResourceID,
+			&item.EnvironmentID, &scopeRaw, &item.Level, &item.Message, &attrsRaw); err != nil {
+			return nil, fmt.Errorf("scan log entry: %w", err)
+		}
+		item.TS = item.TS.UTC()
+		item.Scope = map[string]any{}
+		if len(scopeRaw) > 0 {
+			_ = json.Unmarshal(scopeRaw, &item.Scope)
+		}
+		item.Attrs = map[string]any{}
+		if len(attrsRaw) > 0 {
+			_ = json.Unmarshal(attrsRaw, &item.Attrs)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate log entries: %w", err)
+	}
+	return items, nil
 }
 
 // ListInstances returns distinct pod names seen in recent logs for a resource and environment.
@@ -543,7 +669,7 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 		return err
 	}
 
-	cutoffDay := now.UTC().Truncate(24 * time.Hour).AddDate(0, 0, -maxDays)
+	cutoffDay := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -maxDays)
 	partRows, err := s.pool.Query(ctx, `
 		SELECT c.relname
 		FROM pg_inherits i
@@ -588,7 +714,17 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 		s.partMu.Unlock()
 	}
 
-	// Workspaces with shorter retention than the global max prune their older rows.
+	// Prune stale collector cursors globally and for deleted workspaces.
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM log_collector_cursors
+		WHERE updated_at < $1
+		   OR workspace_id IN (SELECT id FROM workspaces WHERE deleted_at IS NOT NULL)`, cutoffDay); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			s.logger.Warn("logstore_cursor_prune_failed", "error", err)
+		}
+	}
+
+	// Workspaces with shorter retention than the global max prune their older rows and cursors.
 	for wsID, days := range workspaceRetention {
 		if days >= maxDays {
 			continue
@@ -598,6 +734,12 @@ func (s *PGStore) PurgeExpired(ctx context.Context, now time.Time) error {
 			DELETE FROM log_entries WHERE workspace_id = $1 AND ts < $2`, wsID, cutoff); err != nil {
 			if !errors.Is(err, context.Canceled) {
 				s.logger.Warn("logstore_workspace_prune_failed", "workspace_id", wsID, "error", err)
+			}
+		}
+		if _, err := s.pool.Exec(ctx, `
+			DELETE FROM log_collector_cursors WHERE workspace_id = $1 AND updated_at < $2`, wsID, cutoff); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				s.logger.Warn("logstore_workspace_cursor_prune_failed", "workspace_id", wsID, "error", err)
 			}
 		}
 	}
@@ -635,10 +777,7 @@ func ParseLevel(line string) string {
 			}
 		}
 	}
-	upper := strings.ToUpper(trimmed)
-	if len(upper) > 120 {
-		upper = upper[:120]
-	}
+	upper := truncateRunes(strings.ToUpper(trimmed), 120)
 	switch {
 	case strings.Contains(upper, "FATAL") || strings.Contains(upper, "PANIC") ||
 		strings.Contains(upper, "ERROR") || strings.Contains(upper, "[ERR]") || strings.Contains(upper, " ERR "):
@@ -655,4 +794,23 @@ func ParseLevel(line string) string {
 func escapeLike(value string) string {
 	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return replacer.Replace(value)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:maxRunes])
 }

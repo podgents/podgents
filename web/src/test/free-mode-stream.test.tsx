@@ -87,7 +87,7 @@ const replied = run("run-replied", { result_outcome: "replied", result_message_i
 const silent = run("run-silent", { result_outcome: "no_reply" });
 const running = run("run-running", { state: "running", work_item_id: "work-1" });
 
-function renderStream(mode: Topic["mode"], runs: Run[]) {
+function renderStream(mode: Topic["mode"], runs: Run[], items = messages) {
   const model = topic(mode);
   const directory = buildDirectory(model, [], []);
   return render(
@@ -95,7 +95,7 @@ function renderStream(mode: Topic["mode"], runs: Run[]) {
       <PreferencesProvider>
         <MessageStream
           topic={model}
-          messages={messages}
+          messages={items}
           workStates={[]}
           runs={runs}
           operations={[]}
@@ -125,6 +125,19 @@ describe("free mode conversation", () => {
     expect(container.querySelector("[data-run]")).toBeNull();
     expect(container.querySelector("[data-pending]")).toBeNull();
     expect(screen.queryByText(/Judged, no reply/i)).toBeNull();
+  });
+
+  it("does not measure each history row on scroll or animate the backlog", () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ ...messages[0]!, id: "row" + i, sequence: i + 1 }));
+    const { container } = renderStream("free", [], items);
+    const viewport = container.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]')!;
+    const rows = viewport.querySelectorAll<HTMLElement>('[data-message-id^="row"]');
+    expect(rows).toHaveLength(items.length);
+    expect(viewport.querySelectorAll('[data-message-id^="row"].animate-rise')).toHaveLength(1);
+    const measure = vi.fn(() => new DOMRect());
+    rows.forEach((row) => { row.getBoundingClientRect = measure; });
+    fireEvent.scroll(viewport);
+    expect(measure).not.toHaveBeenCalled();
   });
 
   it("directed mode still keeps the run history under its own message", () => {

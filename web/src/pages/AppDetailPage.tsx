@@ -51,7 +51,7 @@ import {
 import { StatePanel } from "@/components/ui/state-panel";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAgents, useProjects } from "@/hooks/useCatalog";
-import { useApp, useAppEnvironmentIndex, useReleasesPaged } from "@/hooks/useDelivery";
+import { useApp, useAppEnvironmentIndex, useAppEnvironments, useReleasesPaged } from "@/hooks/useDelivery";
 import { useClusters, useEnvironments } from "@/hooks/useInfra";
 import { useMembers } from "@/hooks/useMembers";
 import { useVisiblePolling } from "@/hooks/usePolling";
@@ -83,41 +83,42 @@ export function AppDetailPage({
 
   const appState = useApp(session.config, appId);
   const environmentsState = useEnvironments(session.config);
+  const appEnvironmentsState = useAppEnvironments(session.config, appId);
   const clustersState = useClusters(session.config);
-  const releasesState = useReleasesPaged(session.config, appId);
   const { members } = useMembers(session.config);
   const agentsState = useAgents(session.config);
   const projectsState = useProjects(session.config);
-  const projectMap = useMemo(
-    () => new Map((projectsState.data ?? []).map((project) => [project.id, project.name])),
-    [projectsState.data],
-  );
+  const archivedProjectsState = useProjects(session.config, true);
+  const projectMap = useMemo(() => {
+    const map = new Map<string, { name: string; archived: boolean }>();
+    for (const project of archivedProjectsState.data ?? []) {
+      map.set(project.id, { name: project.name, archived: true });
+    }
+    for (const project of projectsState.data ?? []) {
+      map.set(project.id, { name: project.name, archived: false });
+    }
+    return map;
+  }, [projectsState.data, archivedProjectsState.data]);
 
   const app = appState.data?.id === appId ? appState.data : undefined;
   const environments = environmentsState.data ?? [];
+  const appEnvironments = appEnvironmentsState.data ?? [];
   const clusters = clustersState.data ?? [];
-  const releases = releasesState.items.filter((release) => release.app_id === appId);
-
-  useVisiblePolling(
-    releasesState.reload,
-    releases.some((release) => release.state === "created" || release.state === "deploying"),
-    4000,
-  );
 
   usePageCrumb(app ? [app.name] : null);
 
   const envIndex = useAppEnvironmentIndex(session.config, environments);
 
   const environmentsForApp = useMemo(() => {
-    const known = new Set(releases.map((release) => release.environment_id));
+    const known = new Set(appEnvironments.map((item) => item.environment_id));
     const scoped = envIndex.data?.byApp.get(appId);
     const related = environments.filter((item) => known.has(item.id) || scoped?.has(item.id));
     const relatedIds = new Set(related.map((item) => item.id));
     return [...related, ...environments.filter((item) => !relatedIds.has(item.id))];
-  }, [environments, releases, envIndex.data, appId]);
+  }, [environments, appEnvironments, envIndex.data, appId]);
 
   const [environmentId, setEnvironmentId] = useState<string | null>(environment ?? null);
-  const [logInstance, setLogInstance] = useState<string | undefined>(undefined);
+  const [logTarget, setLogTarget] = useState<{ pod: string; clusterId?: string } | undefined>(undefined);
   const [activeAlertCount, setActiveAlertCount] = useState(0);
 
   useEffect(() => {
@@ -130,10 +131,21 @@ export function AppDetailPage({
   useEffect(() => {
     if (environmentId && environmentsForApp.length === 0) return;
     if (environmentId && environmentsForApp.some((item) => item.id === environmentId)) return;
-    const latest = releases[0];
-    const preferred = environmentsForApp.find((item) => item.id === latest?.environment_id);
+    const latestEnv = [...appEnvironments]
+      .filter((item) => Boolean(item.last_release_at))
+      .sort((a, b) => Date.parse(b.last_release_at ?? "") - Date.parse(a.last_release_at ?? ""))[0];
+    const preferred = environmentsForApp.find((item) => item.id === latestEnv?.environment_id);
     setEnvironmentId(preferred?.id ?? environmentsForApp[0]?.id ?? null);
-  }, [environmentsForApp, environmentId, releases]);
+  }, [environmentsForApp, environmentId, appEnvironments]);
+
+  const releasesState = useReleasesPaged(session.config, appId, environmentId);
+  const releases = releasesState.items.filter((release) => release.app_id === appId);
+
+  useVisiblePolling(
+    releasesState.reload,
+    releases.some((release) => release.state === "created" || release.state === "deploying"),
+    4000,
+  );
 
   const selectedEnvironment = environmentsForApp.find((item) => item.id === environmentId) ?? null;
 
@@ -208,7 +220,9 @@ export function AppDetailPage({
     );
   }
 
-  const canEdit = app.owner_id === session.user?.id || session.can("app.config.save");
+  const canEditProfile =
+    app.owner_id === session.user?.id || session.role === "admin" || session.role === "superadmin";
+  const canEditConfig = session.can("app.config.save");
   const isEnvScoped = tab !== "profile";
   const trunk = trunkBranchOf(app);
   const sourceLabel = app.source === "git" ? shortSource(app.git?.repository ?? "") : shortSource(app.image?.reference ?? "");
@@ -283,9 +297,19 @@ export function AppDetailPage({
                 </span>
               ) : null}
               {(app.project_ids ?? []).map((pid) => {
-                const pname = projectMap.get(pid);
-                if (!pname) return null;
-                return <EntityLink key={pid} kind="project" id={pid} name={pname} variant="pill" showIcon />;
+                const proj = projectMap.get(pid);
+                if (!proj) return null;
+                return (
+                  <EntityLink
+                    key={pid}
+                    kind="project"
+                    id={pid}
+                    name={proj.name}
+                    variant="pill"
+                    showIcon
+                    className={proj.archived ? "border-dashed opacity-65" : undefined}
+                  />
+                );
               })}
             </div>
           </div>
@@ -297,7 +321,7 @@ export function AppDetailPage({
             objectKind="app"
             objectId={app.id}
             objectName={app.name}
-            canManage={canEdit}
+            canManage={canEditProfile}
           />
           <ObjectAlertControls
             scopeKind="app"
@@ -363,7 +387,7 @@ export function AppDetailPage({
       </div>
 
       <Tabs value={tab} onValueChange={(next) => {
-        if (next !== "logs") setLogInstance(undefined);
+        if (next !== "logs") setLogTarget(undefined);
         goToTab(next as AppTab);
       }}>
         <TabsList>
@@ -416,14 +440,14 @@ export function AppDetailPage({
 
       <div className="animate-rise motion-reduce:animate-none">
         {tab === "profile" ? (
-          <ProfileModule app={app} canEdit={canEdit} onSaved={appState.reload} />
+          <ProfileModule app={app} canEdit={canEditProfile} onSaved={appState.reload} />
         ) : tab === "deployment" ? (
           <DeploymentModule
             app={app}
             environment={selectedEnvironment}
             clusterNames={clusterNames}
-            onOpenPodLogs={(podName) => {
-              setLogInstance(podName);
+            onOpenPodLogs={(podName, clusterId) => {
+              setLogTarget({ pod: podName, clusterId });
               goToTab("logs");
             }}
           />
@@ -432,16 +456,17 @@ export function AppDetailPage({
             app={app}
             environments={environmentsForApp}
             environment={selectedEnvironment}
-            canEdit={canEdit}
+            canEdit={canEditConfig}
             actorNames={actorNames}
             hasRunningRelease={hasRunningRelease}
             onSaved={() => {
               appState.reload();
+              appEnvironmentsState.reload();
               releasesState.reload();
             }}
           />
         ) : tab === "logs" ? (
-          <LogsModule app={app} environment={selectedEnvironment} initialInstance={logInstance} />
+          <LogsModule app={app} environment={selectedEnvironment} initialTarget={logTarget} />
         ) : tab === "ingress" ? (
           <IngressModule app={app} environment={selectedEnvironment} />
         ) : tab === "monitoring" ? (
@@ -468,6 +493,7 @@ export function AppDetailPage({
             clusterNames={clusterNames}
             onReloadReleases={() => {
               releasesState.reload();
+              appEnvironmentsState.reload();
               envIndex.reload();
             }}
             onOpenConflict={openConflict}

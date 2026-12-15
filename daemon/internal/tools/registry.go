@@ -51,6 +51,9 @@ type Descriptor struct {
 	Tool Tool
 	// Binary is the default executable name.
 	Binary string
+	// AlternateBinaries are fallback executable names checked when Binary is not found
+	// and no explicit override path is configured.
+	AlternateBinaries []string
 	// DisplayName is the product display name.
 	DisplayName string
 	// ProjectSkills is the skill directory under the project (relative to the working
@@ -187,6 +190,11 @@ var descriptors = []Descriptor{
 		Tool: Goose, Binary: "goose", DisplayName: "Goose", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
 		ProjectSkills: []string{".agents", "skills"}, UserSkills: []string{".agents", "skills"},
 	},
+	{
+		Tool: CommandCode, Binary: "command-code", AlternateBinaries: []string{"cmdc", "commandcode"},
+		DisplayName: "Command Code", Protocol: ProtocolACP, LaunchArgs: []string{"acp"},
+		ProjectSkills: []string{".commandcode", "skills"}, UserSkills: []string{".commandcode", "skills"},
+	},
 }
 
 // Descriptors returns all tool descriptors (read-only copy; callers must not modify it).
@@ -204,4 +212,28 @@ func Describe(tool Tool) (Descriptor, bool) {
 		}
 	}
 	return Descriptor{}, false
+}
+
+// BinaryCandidates returns the ordered executable names to probe for a tool when no explicit override path is configured.
+func BinaryCandidates(tool Tool) []string {
+	descriptor, ok := Describe(tool)
+	if !ok {
+		return []string{string(tool)}
+	}
+	out := make([]string, 0, 1+len(descriptor.AlternateBinaries))
+	seen := make(map[string]bool, 1+len(descriptor.AlternateBinaries))
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	add(descriptor.Binary)
+	for _, alt := range descriptor.AlternateBinaries {
+		add(alt)
+	}
+	if len(out) == 0 {
+		return []string{string(tool)}
+	}
+	return out
 }

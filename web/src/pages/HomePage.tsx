@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, BookOpen } from "lucide-react";
+import { ArrowRight, BookOpen, MonitorDown } from "lucide-react";
 
 import { ArchitectureShowcase } from "@/components/site/ArchitectureShowcase";
 import { ContactSection, type ContactTopic, type ContactTopicRequest } from "@/components/site/ContactSection";
@@ -7,13 +7,20 @@ import { FeatureShowcases } from "@/components/site/FeatureShowcases";
 import { HeroShowcase } from "@/components/site/HeroShowcase";
 import { LicenseSection } from "@/components/site/LicenseSection";
 import { RuntimeMarqueeStrip, RuntimeShowcase } from "@/components/site/RuntimeShowcase";
-import { GITHUB_REPO_URL, GitHubIcon, SiteFooter, SiteHeader } from "@/components/site/SiteChrome";
+import {
+  DEFAULT_DESKTOP_DOWNLOAD_URL,
+  GITHUB_REPO_URL,
+  GitHubIcon,
+  SiteFooter,
+  SiteHeader,
+} from "@/components/site/SiteChrome";
 import { SitePlaygroundPalette } from "@/components/site/SiteEasterEggs";
 import { Button } from "@/components/ui/button";
 import type { Plane } from "@/hooks/useControlPlane";
 import { useI18n } from "@/lib/i18n";
 import { navigate, replaceHash } from "@/lib/router";
 import { useSession } from "@/lib/session";
+import { useDesktopDownloadTrigger } from "@/providers/desktopDownload";
 
 /** Official PodGents product website served at the web application root. */
 export function HomePage({ plane }: { plane: Plane }) {
@@ -22,7 +29,11 @@ export function HomePage({ plane }: { plane: Plane }) {
   const zh = locale === "zh-CN";
   const meta = plane.meta.meta;
   const isSignedIn = session.status === "authenticated";
-  const downloadUrl = meta?.desktop_download_url || `${GITHUB_REPO_URL}/releases`;
+  const downloadUrl = meta?.desktop_download_url || DEFAULT_DESKTOP_DOWNLOAD_URL;
+  const { openDownload, fallbackModal } = useDesktopDownloadTrigger({
+    baseUrl: plane.baseUrl,
+    downloadUrl: meta ? meta.desktop_download_url : DEFAULT_DESKTOP_DOWNLOAD_URL,
+  });
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -157,8 +168,8 @@ export function HomePage({ plane }: { plane: Plane }) {
 
               <p className="m-0 mt-4 max-w-[600px] text-[15.5px] leading-[1.68] text-ink-2 desk:text-[17px]">
                 {zh
-                  ? "多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——29+ 编程 CLI 在同一个可自部署空间里操控一切。"
-                  : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—29+ coding CLIs operating one self-hosted workspace."}
+                  ? "多 Agent 自由讨论、傻瓜式多集群发布、7×24 自动运维——30+ 编程 CLI 在同一个可自部署空间里操控一切。"
+                  : "Free multi-agent discussions, one-click multi-cluster delivery, and 24/7 Auto-Ops—30+ coding CLIs operating one self-hosted workspace."}
               </p>
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
@@ -170,6 +181,15 @@ export function HomePage({ plane }: { plane: Plane }) {
                 >
                   {isSignedIn ? (zh ? "进入工作空间" : "Open Workspace") : zh ? "开始使用" : "Get Started"}
                   <ArrowRight className="size-4" aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="default"
+                  size="lg"
+                  className="h-11 rounded-pill px-5 text-[14px] font-medium transition-transform duration-200 hover:-translate-y-0.5"
+                  onClick={openDownload}
+                >
+                  <MonitorDown className="size-4" aria-hidden="true" />
+                  {t("desktop.download")}
                 </Button>
                 <Button
                   variant="default"
@@ -200,17 +220,17 @@ export function HomePage({ plane }: { plane: Plane }) {
           </div>
         </section>
 
-        {/* Continuous 29+ CLI Ribbon */}
+        {/* Continuous 30+ CLI Ribbon */}
         <RuntimeMarqueeStrip />
 
         {/* Real Product Showcase Sections */}
         <FeatureShowcases />
 
-        {/* 29+ Native Runtimes & Execution Hosts */}
+        {/* 30+ Native Runtimes & Execution Hosts */}
         <RuntimeShowcase />
 
         {/* Deep-Forest Self-Hosting Topology & Quick Start */}
-        <ArchitectureShowcase downloadUrl={downloadUrl} />
+        <ArchitectureShowcase downloadUrl={downloadUrl} onOpenDownload={openDownload} />
 
         {/* Licensing Overview & FAQ */}
         <LicenseSection onRequestLicense={() => jumpToContact("commercial")} />
@@ -225,7 +245,8 @@ export function HomePage({ plane }: { plane: Plane }) {
         onJumpSection={jumpSection}
       />
 
-      <SiteFooter meta={meta} onJumpContact={() => jumpToContact()} />
+      <SiteFooter meta={meta} onJumpContact={() => jumpToContact()} onOpenDownload={openDownload} />
+      {fallbackModal}
     </div>
   );
 }

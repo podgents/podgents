@@ -52,6 +52,7 @@ func MCPConfigPaths(home string) map[Tool][]string {
 		CodeArts:    {filepath.Join(home, ".codeartsdoer", "codearts_cli.json")},
 		OpenClaw:    {filepath.Join(home, ".openclaw", "openclaw.json")},
 		Antigravity: {filepath.Join(home, ".gemini", "config", "mcp_config.json")},
+		CommandCode: {filepath.Join(home, ".commandcode", "mcp.json")},
 	}
 }
 
@@ -109,6 +110,7 @@ func sortMCPServers(items []MCPServer) []MCPServer {
 
 type jsonMCPEntry struct {
 	Type      string          `json:"type"`
+	Transport string          `json:"transport"`
 	Command   json.RawMessage `json:"command"`
 	URL       string          `json:"url"`
 	ServerURL string          `json:"serverUrl"`
@@ -144,6 +146,9 @@ func parseJSONMCPServers(data []byte) []MCPServer {
 			continue
 		}
 		transport := strings.TrimSpace(entry.Type)
+		if transport == "" {
+			transport = strings.TrimSpace(entry.Transport)
+		}
 		switch {
 		case transport == "remote":
 			transport = "http"

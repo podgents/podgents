@@ -30,13 +30,10 @@ export function TopicDetailSkeleton({ className }: { className?: string }) {
             <span className="h-2.5 w-16 animate-pulse-soft rounded-xs bg-surface-3" />
             <span className="ms-auto h-2.5 w-10 animate-pulse-soft rounded-xs bg-surface-3" />
           </div>
-          <div className="flex flex-col gap-2.5">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="flex items-center gap-2.5">
-                <span className="size-7 flex-none animate-pulse-soft rounded-full bg-surface-3" />
-                <span className="h-2.5 min-w-0 flex-1 animate-pulse-soft rounded-xs bg-surface-3" />
-              </div>
-            ))}
+          <div className="flex flex-wrap gap-1.5">
+            <span className="h-7 w-24 animate-pulse-soft rounded-pill bg-surface-3" />
+            <span className="h-7 w-28 animate-pulse-soft rounded-pill bg-surface-3" />
+            <span className="h-7 w-20 animate-pulse-soft rounded-pill bg-surface-3" />
           </div>
         </section>
 

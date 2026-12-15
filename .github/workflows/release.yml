@@ -126,6 +126,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache-dependency-path: |
             contracts/go/go.sum
             server/go.sum
@@ -178,6 +179,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.x"
+          check-latest: true
           cache-dependency-path: |
             contracts/go/go.sum
             daemon/go.sum

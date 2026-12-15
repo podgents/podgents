@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Download, MessageSquareText, Search, X } from "lucide-react";
 
 import { Reasoning, ReasoningTrigger } from "@/components/ai-elements/reasoning";
@@ -58,11 +58,13 @@ export function RunLogPanel({
   run,
   config,
   active,
+  onStepsChange,
   className,
 }: {
   run: Run
   config: ClientConfig
   active: boolean
+  onStepsChange?: (steps: readonly RunLogStep[]) => void
   className?: string
 }) {
   const { t } = useI18n();
@@ -76,11 +78,11 @@ export function RunLogPanel({
   const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [showAllSteps, setShowAllSteps] = useState(false);
 
-  // Redact again before display: the executor already redacts before upload; this covers old logs and historical data.
-  const steps = useMemo(
-    () => buildRunSteps(log.chunks.map((chunk) => ({ ...chunk, content: redactSecrets(chunk.content) }))),
-    [log.chunks],
-  );
+  // Chunks arriving from useRunLog are already redacted once on ingestion.
+  const steps = useMemo(() => buildRunSteps(log.chunks), [log.chunks]);
+  useEffect(() => {
+    onStepsChange?.(steps);
+  }, [steps, onStepsChange]);
   const trimmedQuery = query.trim().toLowerCase();
   const filtering = streamFilter !== "all" || trimmedQuery.length > 0;
   const visibleSteps = useMemo(() => {

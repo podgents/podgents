@@ -5,6 +5,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { StageWatcher } from "../src/stage-watcher";
 import {
+  PATH_PROBE_BEGIN,
+  PATH_PROBE_END,
+  resetUserShellPathCache,
+  warmUserShellPath,
+} from "../src/shell-path";
+import {
   DOCKER_DESKTOP_DOWNLOAD_URL,
   readVirtualDesktopStreamAuth,
   VIRTUAL_DESKTOP_SESSION_ID,
@@ -178,5 +184,141 @@ describe("virtual desktop shell integration", () => {
       error_reason: "docker_required",
       can_setup: true,
     });
+  });
+
+  it("forwards --pull on prepare and restart streaming actions", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-pull-"));
+    const logFile = path.join(dir, "args.log");
+    const fakeBin = path.join(dir, "podgents");
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        `echo "$@" >> "${logFile}"`,
+        'echo \'{"event":"progress","phase":"image","percent":60}\'',
+        'echo \'{"event":"status","status":{"enabled":true,"state":"running","backend":"docker","image":"ghcr.io/podgents/podgents-vdesktop:0.2.0","running_image":"ghcr.io/podgents/podgents-vdesktop:0.2.0"}}\'',
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+    });
+
+    const prep = await controller.prepare({ pull: true });
+    expect(prep.image).toBe("ghcr.io/podgents/podgents-vdesktop:0.2.0");
+
+    const restarted = await controller.restart({ pull: true });
+    expect(restarted.running_image).toBe("ghcr.io/podgents/podgents-vdesktop:0.2.0");
+
+    const lines = fs.readFileSync(logFile, "utf8").trim().split("\n");
+    expect(lines[0]).toContain("prepare --pull --stream");
+    expect(lines[1]).toContain("restart --pull --stream");
+  });
+
+  it("rejects prepare and restart on non-zero exit even when a final status event was streamed", async () => {
+    if (process.platform === "win32") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-pull-fail-"));
+    const fakeBin = path.join(dir, "podgents");
+    fs.writeFileSync(
+      fakeBin,
+      [
+        "#!/bin/sh",
+        'echo \'{"event":"progress","phase":"image","percent":20}\'',
+        'echo \'{"event":"status","status":{"enabled":true,"state":"running","backend":"docker","image":"ghcr.io/podgents/podgents-vdesktop:0.1.0","running_image":"ghcr.io/podgents/podgents-vdesktop:0.1.0"}}\'',
+        'echo "docker pull failed: manifest unknown" >&2',
+        "exit 1",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const emitted: VirtualDesktopStatus[] = [];
+    const controller = new VirtualDesktopController({
+      daemonBinary: fakeBin,
+      runtimeDataDir: dir,
+      onStatus: (st) => emitted.push(st),
+    });
+
+    await expect(controller.restart({ pull: true })).rejects.toThrow("manifest unknown");
+    await expect(controller.prepare({ pull: true })).rejects.toThrow("manifest unknown");
+    expect(emitted[emitted.length - 1]).toMatchObject({
+      state: "running",
+      running_image: "ghcr.io/podgents/podgents-vdesktop:0.1.0",
+    });
+  });
+
+  it("awaits an in-flight shell PATH warm-up for both plain and streaming actions", async () => {
+    if (process.platform === "win32") return;
+    resetUserShellPathCache();
+    const previousPath = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    try {
+      let releaseWarm!: (value: { stdout: string; status: number }) => void;
+      const runShellAsync = vi.fn(
+        () =>
+          new Promise<{ stdout: string; status: number }>((resolve) => {
+            releaseWarm = resolve;
+          }),
+      );
+      const warmPromise = warmUserShellPath({
+        platform: process.platform,
+        env: { SHELL: "/bin/zsh" },
+        existsSync: () => true,
+        runShellAsync,
+      });
+
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pg-vd-warm-"));
+      const capturedPathFile = path.join(dir, "stream-path.txt");
+      const fakeBin = path.join(dir, "podgents");
+      fs.writeFileSync(
+        fakeBin,
+        [
+          "#!/bin/sh",
+          `printf '%s' "$PATH" > '${capturedPathFile}'`,
+          'echo \'{"event":"status","status":{"enabled":true,"state":"running"}}\'',
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+
+      let cliEnvPath = "";
+      const plainController = new VirtualDesktopController({
+        daemonBinary: "/app/runtime/bin/podgents",
+        runtimeDataDir: dir,
+        platform: process.platform,
+        exec: async (_cmd, _args, options) => {
+          cliEnvPath = options.env.PATH ?? "";
+          return { stdout: JSON.stringify({ enabled: true, state: "sleeping" }), stderr: "" };
+        },
+      });
+      const streamController = new VirtualDesktopController({
+        daemonBinary: fakeBin,
+        runtimeDataDir: dir,
+        platform: process.platform,
+      });
+
+      const plainCall = plainController.updateConfig({ enabled: true });
+      const streamCall = streamController.start();
+
+      // Neither call should have spawned before the in-flight warm-up resolves.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(cliEnvPath).toBe("");
+      expect(fs.existsSync(capturedPathFile)).toBe(false);
+
+      releaseWarm({
+        stdout: `${PATH_PROBE_BEGIN}/opt/warmed-toolchain/bin:/usr/bin:/bin${PATH_PROBE_END}`,
+        status: 0,
+      });
+      await Promise.all([warmPromise, plainCall, streamCall]);
+
+      expect(runShellAsync).toHaveBeenCalledTimes(1);
+      expect(cliEnvPath.split(":")).toContain("/opt/warmed-toolchain/bin");
+      expect(fs.readFileSync(capturedPathFile, "utf8").split(":")).toContain("/opt/warmed-toolchain/bin");
+    } finally {
+      process.env.PATH = previousPath;
+      resetUserShellPathCache();
+    }
   });
 });

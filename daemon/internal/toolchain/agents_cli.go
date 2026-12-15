@@ -539,7 +539,7 @@ func (copilotAdapter) parse(line string, run *Run) []Event {
 			DeltaContent string `json:"deltaContent"`
 		}
 		if json.Unmarshal(ev.Data, &d) == nil && d.DeltaContent != "" {
-			run.setResult(run.Result() + d.DeltaContent)
+			run.appendResult(d.DeltaContent)
 			return []Event{{At: now, Kind: EventAssistantMessage, RawType: "copilot.message_delta", Text: d.DeltaContent}}
 		}
 		return nil
@@ -772,7 +772,7 @@ func (dshAdapter) parse(line string, run *Run) []Event {
 		if text == "" {
 			return nil
 		}
-		run.setResult(run.Result() + text)
+		run.appendResult(text)
 		return []Event{{At: now, Kind: EventAssistantMessage, RawType: "dsh.text_delta", Text: text}}
 	case "tool_call", "tool_use":
 		callID := ev.CallID

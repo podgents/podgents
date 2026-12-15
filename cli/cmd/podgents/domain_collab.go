@@ -329,22 +329,36 @@ func runMessagePost(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	body, err := inv.readInput("body-file", "body")
+	body := ""
+	if inv.flags.Changed("body-file") {
+		body, err = inv.readInput("body-file", "body")
+		if err != nil {
+			return inv.out.Error(err)
+		}
+	}
+	blocks, err := parseMessageBlocksFlags(inv)
 	if err != nil {
 		return inv.out.Error(err)
+	}
+	attachments := inv.flags.Strings("attach")
+	if strings.TrimSpace(body) == "" && len(blocks) == 0 && len(attachments) == 0 {
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_flag",
+			Details: map[string]any{"flag": "--body-file/--blocks-file/--form-file/--card/--attach"}})
 	}
 	format := strings.TrimSpace(inv.flags.String("body-format"))
 	if format == "" {
 		format = "markdown"
 	}
 	payload := map[string]any{"body": body, "body_format": format}
+	if len(blocks) > 0 {
+		payload["blocks"] = blocks
+	}
 	if mentions := inv.mentions("mention"); len(mentions) > 0 {
 		payload["mentions"] = mentions
 	}
 	if clientMessageID := strings.TrimSpace(inv.flags.String("client-message-id")); clientMessageID != "" {
 		payload["client_message_id"] = clientMessageID
 	}
-	attachments := inv.flags.Strings("attach")
 	if len(attachments) > 0 {
 		ids := make([]string, 0, len(attachments))
 		for _, path := range attachments {
@@ -366,6 +380,65 @@ func runMessagePost(inv *invocation) int {
 		return inv.out.Error(err)
 	}
 	return inv.outputRecord(raw)
+}
+
+// parseMessageBlocksFlags collects rich message blocks from --blocks-file, --form-file, and --card flags.
+func parseMessageBlocksFlags(inv *invocation) ([]map[string]any, error) {
+	var blocks []map[string]any
+	if inv.flags.Changed("blocks-file") {
+		raw, err := inv.readInput("blocks-file", "blocks")
+		if err != nil {
+			return nil, err
+		}
+		trimmed := strings.TrimSpace(raw)
+		if strings.HasPrefix(trimmed, "[") {
+			var list []map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+				return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_json",
+					Details: map[string]any{"flag": "--blocks-file", "error": err.Error()}}
+			}
+			blocks = append(blocks, list...)
+		} else {
+			var single map[string]any
+			if err := json.Unmarshal([]byte(trimmed), &single); err != nil {
+				return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_json",
+					Details: map[string]any{"flag": "--blocks-file", "error": err.Error()}}
+			}
+			blocks = append(blocks, single)
+		}
+	}
+	if inv.flags.Changed("form-file") {
+		raw, err := inv.readInput("form-file", "form")
+		if err != nil {
+			return nil, err
+		}
+		var form map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &form); err != nil {
+			return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_json",
+				Details: map[string]any{"flag": "--form-file", "error": err.Error()}}
+		}
+		if _, hasType := form["type"]; !hasType {
+			form["type"] = "form"
+		}
+		blocks = append(blocks, form)
+	}
+	for _, spec := range inv.flags.Strings("card") {
+		parts := strings.Split(strings.TrimSpace(spec), ":")
+		if len(parts) < 2 || len(parts) > 3 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			return nil, &cli.UsageError{Code: "cli.usage", Reason: "invalid_value",
+				Details: map[string]any{"flag": "--card", "value": spec, "expected": "<kind>:<id>[:compact|standard]"}}
+		}
+		card := map[string]any{
+			"type":      "entity_card",
+			"kind":      strings.TrimSpace(parts[0]),
+			"target_id": strings.TrimSpace(parts[1]),
+		}
+		if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
+			card["size"] = strings.TrimSpace(parts[2])
+		}
+		blocks = append(blocks, card)
+	}
+	return blocks, nil
 }
 
 // runTopicHandoff asks the server to evaluate the group's routing rules and

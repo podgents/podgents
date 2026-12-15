@@ -16,19 +16,22 @@ import (
 )
 
 type fakeBackend struct {
-	name        string
-	probe       ProbeResult
-	prepareHook func(ctx context.Context, onProgress func(Progress)) error
-	startErr    error
-	mu          sync.Mutex
-	running     bool
-	starts      int
-	stops       int
-	resets      int
-	execs       [][]string
-	lastMount   string
-	lastCopyIn  [2]string
-	lastCopyOut [2]string
+	name            string
+	probe           ProbeResult
+	prepareHook     func(ctx context.Context, onProgress func(Progress)) error
+	prepareSpecHook func(ctx context.Context, spec Spec, onProgress func(Progress)) error
+	startErr        error
+	mu              sync.Mutex
+	running         bool
+	starts          int
+	stops           int
+	resets          int
+	lastSpec        Spec
+	lastPrepareSpec Spec
+	execs           [][]string
+	lastMount       string
+	lastCopyIn      [2]string
+	lastCopyOut     [2]string
 }
 
 func (f *fakeBackend) Name() string { return f.name }
@@ -39,7 +42,13 @@ func (f *fakeBackend) Probe(_ context.Context) ProbeResult {
 	return p
 }
 
-func (f *fakeBackend) EnsurePrepared(ctx context.Context, _ Spec, onProgress func(Progress)) error {
+func (f *fakeBackend) EnsurePrepared(ctx context.Context, spec Spec, onProgress func(Progress)) error {
+	f.mu.Lock()
+	f.lastPrepareSpec = spec
+	f.mu.Unlock()
+	if f.prepareSpecHook != nil {
+		return f.prepareSpecHook(ctx, spec, onProgress)
+	}
 	if f.prepareHook != nil {
 		return f.prepareHook(ctx, onProgress)
 	}
@@ -50,7 +59,7 @@ func (f *fakeBackend) EnsurePrepared(ctx context.Context, _ Spec, onProgress fun
 	return nil
 }
 
-func (f *fakeBackend) Start(_ context.Context, _ Spec, workspaceMount string) (Instance, error) {
+func (f *fakeBackend) Start(_ context.Context, spec Spec, workspaceMount string) (Instance, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.startErr != nil {
@@ -58,6 +67,7 @@ func (f *fakeBackend) Start(_ context.Context, _ Spec, workspaceMount string) (I
 	}
 	f.starts++
 	f.running = true
+	f.lastSpec = spec
 	f.lastMount = workspaceMount
 	return Instance{
 		Backend:        f.name,
@@ -65,6 +75,7 @@ func (f *fakeBackend) Start(_ context.Context, _ Spec, workspaceMount string) (I
 		StreamToken:    "top-secret-stream-token",
 		Display:        ":99",
 		InstanceID:     "fake-1",
+		ImageDigest:    "sha256:fake-" + spec.Image,
 		WorkspaceMount: workspaceMount,
 	}, nil
 }
@@ -465,5 +476,103 @@ exit 0
 	}
 	if !sawProgress {
 		t.Fatal("expected layer progress callback before failure")
+	}
+}
+
+func TestDockerBackendEnsurePreparedForcePullBypassesInspectCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake docker binary requires POSIX sh")
+	}
+	binDir := t.TempDir()
+	logFile := filepath.Join(binDir, "docker.log")
+	fakeDocker := filepath.Join(binDir, "docker")
+	script := `#!/bin/sh
+echo "$@" >> "` + logFile + `"
+if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+  exit 0
+fi
+if [ "$1" = "pull" ]; then
+  echo "abcdef123456: Pull complete"
+  exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backend := &DockerBackend{
+		DataDir:  t.TempDir(),
+		LookPath: func(string) (string, error) { return fakeDocker, nil },
+	}
+	spec, err := (Config{Enabled: true, Backend: "docker", Image: "ghcr.io/podgents/podgents-vdesktop:0.1.0"}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Normal prepare hits local image inspect cache and skips pull.
+	if err := backend.EnsurePrepared(context.Background(), spec, nil); err != nil {
+		t.Fatalf("cached prepare failed: %v", err)
+	}
+	raw, _ := os.ReadFile(logFile)
+	if strings.Contains(string(raw), "pull ") {
+		t.Fatalf("expected cached prepare to skip pull, log=%q", string(raw))
+	}
+
+	// ForcePull bypasses local image inspect cache and invokes docker pull.
+	spec.ForcePull = true
+	if err := backend.EnsurePrepared(context.Background(), spec, nil); err != nil {
+		t.Fatalf("force pull failed: %v", err)
+	}
+	raw, _ = os.ReadFile(logFile)
+	if !strings.Contains(string(raw), "pull ghcr.io/podgents/podgents-vdesktop:0.1.0") {
+		t.Fatalf("expected ForcePull to run docker pull, log=%q", string(raw))
+	}
+}
+
+func TestManagerImageUpgradeAndSafePullFailure(t *testing.T) {
+	dataDir := t.TempDir()
+	fb := &fakeBackend{name: "docker", probe: ProbeResult{Supported: true, Available: true}}
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:  dataDir,
+		GOOS:     "darwin",
+		GOARCH:   "amd64",
+		Config:   Config{Enabled: true, Backend: "docker", Image: "ghcr.io/podgents/podgents-vdesktop:0.1.0"},
+		Backends: map[string]Backend{"docker": fb},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	st, err := mgr.Start(context.Background(), "", nil)
+	if err != nil || st.RunningImage != "ghcr.io/podgents/podgents-vdesktop:0.1.0" || fb.starts != 1 {
+		t.Fatalf("initial start failed: st=%+v err=%v starts=%d", st, err, fb.starts)
+	}
+
+	// Changing configured image triggers a fresh pull before stop; a failed pull preserves the live desktop.
+	if err := mgr.ReloadConfig(Config{Enabled: true, Backend: "docker", Image: "ghcr.io/podgents/podgents-vdesktop:9.9.9"}); err != nil {
+		t.Fatal(err)
+	}
+	fb.prepareSpecHook = func(_ context.Context, spec Spec, _ func(Progress)) error {
+		if spec.Image == "ghcr.io/podgents/podgents-vdesktop:9.9.9" {
+			return errors.New("manifest unknown")
+		}
+		return nil
+	}
+	stFail, err := mgr.RestartWithOptions(context.Background(), "", PrepareOptions{ForcePull: true}, nil)
+	if err == nil {
+		t.Fatal("expected restart failure on bad image")
+	}
+	if stFail.State != v1.VirtualDesktopStateRunning || stFail.RunningImage != "ghcr.io/podgents/podgents-vdesktop:0.1.0" || fb.stops != 0 {
+		t.Fatalf("failed upgrade pull must not stop live desktop: st=%+v stops=%d", stFail, fb.stops)
+	}
+
+	// Switching to a valid image pulls with ForcePull, recreates without wiping volume, and updates RunningImage.
+	if err := mgr.ReloadConfig(Config{Enabled: true, Backend: "docker", Image: "ghcr.io/podgents/podgents-vdesktop:0.2.0"}); err != nil {
+		t.Fatal(err)
+	}
+	stUp, err := mgr.RestartWithOptions(context.Background(), "", PrepareOptions{ForcePull: true}, nil)
+	if err != nil {
+		t.Fatalf("upgrade restart failed: %v", err)
+	}
+	if stUp.State != v1.VirtualDesktopStateRunning || stUp.RunningImage != "ghcr.io/podgents/podgents-vdesktop:0.2.0" || fb.starts != 2 || fb.resets != 0 {
+		t.Fatalf("unexpected upgraded state: st=%+v starts=%d resets=%d", stUp, fb.starts, fb.resets)
 	}
 }
