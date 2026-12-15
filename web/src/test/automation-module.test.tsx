@@ -234,20 +234,59 @@ describe("自动化模块", () => {
       const cardDialog = await screen.findByRole("dialog");
       expect(within(cardDialog).getByText("每日对账巡检 · 运行记录")).toBeTruthy();
       expect(await within(cardDialog).findByText("巡检无差异。")).toBeTruthy();
-      expect(runsMock).toHaveBeenCalledWith(expect.anything(), "w1", "wf1");
+      expect(runsMock).toHaveBeenCalledWith(expect.anything(), "w1", "wf1", expect.any(AbortSignal));
 
       // Close sheet and switch to List view.
       fireEvent.click(within(cardDialog).getByRole("button", { name: "关闭" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       fireEvent.click(screen.getByRole("radio", { name: "列表" }));
 
-      // List mode: clicking the row's run summary opens the same run history sheet.
-      fireEvent.click(screen.getAllByRole("button", { name: "运行记录" })[0]!);
+      // List mode: desktop footer pill and narrow-screen row icon both open the run history sheet.
+      const listHistoryButtons = screen.getAllByRole("button", { name: "运行记录" });
+      expect(listHistoryButtons.some((btn) => btn.className.includes("desk:hidden"))).toBe(true);
+      fireEvent.click(listHistoryButtons[0]!);
       const listDialog = await screen.findByRole("dialog");
       expect(within(listDialog).getByText("每日对账巡检 · 运行记录")).toBeTruthy();
+      expect(runsMock).toHaveBeenCalledWith(expect.anything(), "w1", "wf1", expect.any(AbortSignal));
     } finally {
       window.localStorage.removeItem("podgents.module.view.automations");
       runsMock.mockResolvedValue([]);
+    }
+  });
+
+  it("运行中轮询刷新详情页不会清空编辑弹窗里未保存的草稿", async () => {
+    const { getWorkflow } = await import("@/lib/workflows");
+    const getMock = vi.mocked(getWorkflow);
+    let calls = 0;
+    getMock.mockImplementation(async () => {
+      calls += 1;
+      return {
+        ...WORKFLOWS[0]!,
+        last_run_status: "running",
+        run_count: 42 + calls,
+      };
+    });
+
+    vi.useFakeTimers();
+    try {
+      wrap(<AutomationsPage id="wf1" />);
+      await vi.waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "每日对账巡检" })).toBeTruthy());
+
+      fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      const sheet = await vi.waitFor(() => screen.getByRole("dialog"));
+      const nameInput = within(sheet).getByDisplayValue("每日对账巡检") as HTMLInputElement;
+      fireEvent.change(nameInput, { target: { value: "每日对账巡检（草稿）" } });
+      expect(nameInput.value).toBe("每日对账巡检（草稿）");
+
+      const callsBeforePoll = calls;
+      await vi.advanceTimersByTimeAsync(3500);
+      await vi.waitFor(() => expect(calls).toBeGreaterThan(callsBeforePoll));
+
+      // Polling refreshed the background workflow, while the open editor kept the unsaved draft.
+      expect((within(sheet).getByDisplayValue("每日对账巡检（草稿）") as HTMLInputElement).value).toBe("每日对账巡检（草稿）");
+    } finally {
+      vi.useRealTimers();
+      getMock.mockImplementation(async (_config, _workspaceId, id: string) => WORKFLOWS.find((item) => item.id === id)!);
     }
   });
 

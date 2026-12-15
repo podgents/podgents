@@ -115,6 +115,7 @@ export function GroupAutomations({ groupId, readOnly = false }: { groupId: strin
       )}
     </SectionCard>
       <RunPanel
+        key={historyWorkflow?.id ?? "closed"}
         open={Boolean(historyWorkflow)}
         onClose={() => {
           setHistoryWorkflow(null);

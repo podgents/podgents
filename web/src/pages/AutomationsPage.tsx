@@ -371,6 +371,7 @@ function AutomationGallery({ groupId, creating }: { groupId?: string; creating: 
       </ModulePage>
 
       <RunPanel
+        key={historyWorkflow?.id ?? "closed"}
         open={Boolean(historyWorkflow)}
         onClose={() => {
           setHistoryWorkflow(null);

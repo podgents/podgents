@@ -154,4 +154,68 @@ describe("运行记录", () => {
     expect(screen.getAllByText("发版完成，0.1.2.7 已上线。").length).toBeGreaterThan(0);
     expect(screen.getByText("定时")).toBeTruthy();
   });
+
+  it("快速切换自动化时，旧请求的迟到响应不会覆盖新自动化的记录", async () => {
+    const { listWorkflowRuns, getWorkflowRun } = await import("@/lib/workflows");
+    const listMock = vi.mocked(listWorkflowRuns);
+    const getMock = vi.mocked(getWorkflowRun);
+
+    let resolveWf1!: (items: WorkflowRun[]) => void;
+    const wf1Promise = new Promise<WorkflowRun[]>((resolve) => {
+      resolveWf1 = resolve;
+    });
+    const wf2Run: WorkflowRun = {
+      ...SUCCEEDED,
+      id: "run-wf2",
+      workflow_id: "wf2",
+      output: "B 自动化最新结果。",
+    };
+
+    listMock.mockImplementation((_config, _workspaceId, workflowId: string) =>
+      workflowId === "wf1" ? wf1Promise : Promise.resolve([wf2Run]),
+    );
+    getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>
+      runId === wf2Run.id ? wf2Run : FAILED,
+    );
+
+    try {
+      const { rerender } = wrap(
+        <RunPanel
+          open
+          onClose={() => undefined}
+          config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+          workflowId="wf1"
+          workflowName="自动化 A"
+        />,
+      );
+
+      rerender(
+        <PreferencesProvider>
+          <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
+            <RunPanel
+              open
+              onClose={() => undefined}
+              config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+              workflowId="wf2"
+              workflowName="自动化 B"
+            />
+          </I18nProvider>
+        </PreferencesProvider>,
+      );
+
+      await waitFor(() => expect(screen.getByText("B 自动化最新结果。")).toBeTruthy());
+
+      // Resolve the stale wf1 response after wf2 has already rendered.
+      resolveWf1([FAILED]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(screen.getByText("B 自动化最新结果。")).toBeTruthy();
+      expect(screen.queryByText("workflow: run timed out")).toBeNull();
+    } finally {
+      listMock.mockResolvedValue([FAILED, SUCCEEDED]);
+      getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>
+        runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
+      );
+    }
+  });
 });

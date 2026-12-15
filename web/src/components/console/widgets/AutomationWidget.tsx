@@ -188,6 +188,7 @@ export function AutomationCard({
   useNow(Boolean(workflow.next_run_at), 60_000);
   const archived = Boolean(workflow.archived_at);
   const isListRow = !embedded && view === "list";
+  const showNarrowListHistory = isListRow && Boolean(onOpenHistory);
 
   const runSummary = workflow.last_run_status ? (
     <>
@@ -208,9 +209,24 @@ export function AutomationCard({
       overlay
       embedded={embedded}
       actions={
-        !archived && ((canManage && onEdit) || (canCopy && onDuplicate)) ? (
+        showNarrowListHistory || (!archived && ((canManage && onEdit) || (canCopy && onDuplicate))) ? (
           <>
-            {canManage && onEdit ? (
+            {showNarrowListHistory && onOpenHistory ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="console-icon-pill size-7 rounded-full desk:hidden"
+                aria-label={t("automation.run.history")}
+                title={t("automation.run.history")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenHistory();
+                }}
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
+            {!archived && canManage && onEdit ? (
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -222,7 +238,7 @@ export function AutomationCard({
                 <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             ) : null}
-            {canCopy && onDuplicate ? (
+            {!archived && canCopy && onDuplicate ? (
               <Button
                 size="icon-xs"
                 variant="ghost"

@@ -65,7 +65,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const [revision, setRevision] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [duplicating, setDuplicating] = useState(false);
@@ -83,6 +83,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
 
   useEffect(() => {
     setExpandedStepIds(new Set());
+    setEditingWorkflow(null);
   }, [workflowId]);
 
   useEffect(() => {
@@ -272,7 +273,7 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
                           {t("common.duplicate")}
                         </Button>
                       ) : null}
-                      <Button onClick={() => setEditing(true)}>
+                      <Button onClick={() => setEditingWorkflow(current)}>
                         <Pencil className="ic" aria-hidden="true" />
                         {t("common.edit")}
                       </Button>
@@ -396,16 +397,16 @@ export function AutomationDetailPage({ workflowId }: { workflowId: string }) {
       </PageScaffold>
 
       <AutomationEditorSheet
-        open={editing}
-        workflow={current}
-        groupId={current.work_group_id}
-        onClose={() => setEditing(false)}
+        open={Boolean(editingWorkflow)}
+        workflow={editingWorkflow}
+        groupId={editingWorkflow?.work_group_id ?? current.work_group_id}
+        onClose={() => setEditingWorkflow(null)}
         onSaved={(saved) => {
-          setEditing(false);
+          setEditingWorkflow(null);
           setWorkflow(saved);
         }}
         onDeleted={() => {
-          setEditing(false);
+          setEditingWorkflow(null);
           navigate("automations");
         }}
       />
