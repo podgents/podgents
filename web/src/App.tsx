@@ -61,6 +61,7 @@ import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { UnreadProvider } from "@/providers/unread";
 import { NotificationProvider } from "@/providers/notifications";
 import { BotDockProvider } from "@/providers/botDock";
+import { TopicDrawerProvider } from "@/providers/topicDrawer";
 
 /**
  * Provider nesting: preferences → i18n → toast → session → router.
@@ -288,24 +289,26 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
           stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
           enabled
         >
-          <OnboardingProvider userId={session.user?.id ?? null} route={route}>
-            <AppFrame
-              active={navKeyForRoute(route)}
-              crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
-              routeKey={routeKey(route)}
-              mobileHeader={
-                route.name !== "topics" &&
-                route.name !== "run" &&
-                route.name !== "topic-plaza" &&
-                route.name !== "bot"
-              }
-              desktopHeader={route.name !== "console"}
-              desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
-            >
-              {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
-            </AppFrame>
-            <PageGuideOverlay />
-          </OnboardingProvider>
+          <TopicDrawerProvider scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}>
+            <OnboardingProvider userId={session.user?.id ?? null} route={route}>
+              <AppFrame
+                active={navKeyForRoute(route)}
+                crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
+                routeKey={routeKey(route)}
+                mobileHeader={
+                  route.name !== "topics" &&
+                  route.name !== "run" &&
+                  route.name !== "topic-plaza" &&
+                  route.name !== "bot"
+                }
+                desktopHeader={route.name !== "console"}
+                desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
+              >
+                {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
+              </AppFrame>
+              <PageGuideOverlay />
+            </OnboardingProvider>
+          </TopicDrawerProvider>
         </BotDockProvider>
       </UnreadProvider>
     </NotificationProvider>

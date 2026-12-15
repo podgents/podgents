@@ -206,4 +206,48 @@ describe("StageWindowController attribution and open-topic routing", () => {
     expect(controller.status().visible).toBe(false);
     expect(controller.status().mode).toBe("hidden");
   });
+
+  it("reports zero active sessions when only idle background browser or virtual desktop sessions remain", () => {
+    const controller = new StageWindowController({
+      platform: "darwin",
+      locale: () => "zh-CN",
+      initialEnabled: true,
+      initialPresentation: "embedded",
+      initialDesktopCursorOverlay: false,
+      agentDesktopBinary: "/bin/true",
+      agentDesktopHome: "/tmp",
+      getScreenRecordingState: async () => "granted",
+      requestScreenRecordingPermission: async () => undefined,
+      onSavePreferences: () => undefined,
+      onDesktopCursorOverlayChange: () => undefined,
+      onStatusChange: () => undefined,
+    });
+
+    controller.updateSnapshot({
+      sessions: [
+        {
+          id: "browser:bot-1",
+          kind: "browser",
+          sessionName: "bot-1",
+          title: "mail.podgents.com",
+          url: "https://mail.podgents.com",
+          streamPort: 62000,
+          topicId: "topic-home",
+          agentId: "bot-1",
+          agentName: "OpsBot",
+          updatedAt: Date.now(),
+          active: false,
+        },
+      ],
+      hasActiveSessions: false,
+      lastActivityAt: 0,
+    });
+
+    const status = controller.status();
+    expect(status.sessionCount).toBe(0);
+    expect(status.activeSessionTopicId).toBeUndefined();
+    expect(status.activeSessionAgentId).toBeUndefined();
+    expect(status.sessions).toHaveLength(1);
+    expect(status.sessions[0]?.active).toBe(false);
+  });
 });

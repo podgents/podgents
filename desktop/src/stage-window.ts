@@ -298,7 +298,9 @@ export class StageWindowController {
 
   /** Returns the public status snapshot exposed to the main window shell and settings UI. */
   status(): DesktopLiveStageStatus {
+    const activeSessions = this.snapshot.sessions.filter((item) => item.active);
     const selected = this.selectedSession();
+    const selectedActive = selected?.active ? selected : (activeSessions[0] ?? null);
     const sessions: StageSessionSummary[] = this.snapshot.sessions.map((item) => ({
       id: item.id,
       kind: item.kind,
@@ -321,19 +323,19 @@ export class StageWindowController {
       updatedAt: item.updatedAt,
     }));
     const fgActive = this.foreground?.kind === "pending" || this.foreground?.kind === "active" ? this.foreground : null;
-    const activeTitle = fgActive ? fgActive.appName : selected?.title;
-    const activeKind: StageSessionKind | undefined = selected?.kind ?? (fgActive ? "desktop" : undefined);
-    const activeTopicId = fgActive?.topicId || selected?.topicId;
-    const activeTopicTitle = fgActive?.topicTitle || selected?.topicTitle;
-    const activeAgentId = fgActive?.agentId || selected?.agentId;
-    const activeAgentName = fgActive?.agentName || selected?.agentName;
+    const activeTitle = fgActive ? fgActive.appName : selectedActive?.title;
+    const activeKind: StageSessionKind | undefined = selectedActive?.kind ?? (fgActive ? "desktop" : undefined);
+    const activeTopicId = fgActive?.topicId || selectedActive?.topicId;
+    const activeTopicTitle = fgActive?.topicTitle || selectedActive?.topicTitle;
+    const activeAgentId = fgActive?.agentId || selectedActive?.agentId;
+    const activeAgentName = fgActive?.agentName || selectedActive?.agentName;
 
     return {
       enabled: this.enabled,
       visible: this.mode !== "hidden",
       mode: this.mode,
       presentation: this.presentation,
-      sessionCount: this.snapshot.sessions.length,
+      sessionCount: activeSessions.length,
       ...(activeTitle ? { activeSessionTitle: activeTitle } : {}),
       ...(activeKind ? { activeSessionKind: activeKind } : {}),
       ...(activeTopicId ? { activeSessionTopicId: activeTopicId } : {}),
@@ -557,11 +559,12 @@ export class StageWindowController {
     const hadSessions = this.snapshot.hasActiveSessions;
     this.snapshot = next;
 
-    if (
-      !this.selectedSessionId ||
-      !next.sessions.some((item) => item.id === this.selectedSessionId)
-    ) {
-      this.selectedSessionId = next.sessions[0]?.id ?? null;
+    const currentSelected = this.selectedSessionId
+      ? next.sessions.find((item) => item.id === this.selectedSessionId)
+      : undefined;
+    if (!currentSelected || (!currentSelected.active && next.hasActiveSessions)) {
+      this.selectedSessionId =
+        next.sessions.find((item) => item.active)?.id ?? next.sessions[0]?.id ?? null;
     }
 
     if (next.hasActiveSessions) {
