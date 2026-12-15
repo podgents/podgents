@@ -65,6 +65,7 @@ const (
 	Kilo        Tool = "kilo"
 	Goose       Tool = "goose"
 	CommandCode Tool = "command-code"
+	MistralVibe Tool = "mistral-vibe"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -570,9 +571,64 @@ func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool
 	case CommandCode:
 		output, err := d.Run(probeCtx, path, "status", "--json")
 		return parseCommandCodeAuth(output, err)
+	case MistralVibe:
+		return d.probeMistralVibeAuth(probeCtx, path)
 	default:
 		return nil, "auth_status_unsupported"
 	}
+}
+
+// probeMistralVibeAuth queries `vibe-acp` via ACP initialize + `_auth/status` to determine login readiness.
+func (d *Detector) probeMistralVibeAuth(ctx context.Context, path string) (*bool, string) {
+	if d.RunRPC == nil {
+		return nil, "auth_status_unavailable"
+	}
+	timeout := min(d.probeTimeout(), acpDiscoveryTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"podgents-daemon","version":"1"},"clientCapabilities":{}}}`
+	authReq := `{"jsonrpc":"2.0","id":2,"method":"_auth/status","params":{}}`
+	output, err := d.RunRPC(probeCtx, path, nil, []string{initReq, authReq}, []string{"1", "2"})
+	return parseMistralVibeAuth(output, err)
+}
+
+// parseMistralVibeAuth decodes the `_auth/status` ACP response frame (id=2).
+func parseMistralVibeAuth(output string, err error) (*bool, string) {
+	trimmed := strings.TrimSpace(output)
+	if err != nil && trimmed == "" {
+		return nil, "auth_status_unavailable"
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var frame struct {
+			ID     json.RawMessage `json:"id"`
+			Error  json.RawMessage `json:"error"`
+			Result struct {
+				Authenticated *bool  `json:"authenticated"`
+				ConfigError   string `json:"configError"`
+			} `json:"result"`
+		}
+		if jsonErr := json.Unmarshal([]byte(line), &frame); jsonErr != nil {
+			continue
+		}
+		if normalizeRPCID(frame.ID) != "2" {
+			continue
+		}
+		if len(frame.Error) > 0 && strings.TrimSpace(string(frame.Error)) != "null" {
+			return nil, "auth_status_unreadable"
+		}
+		if frame.Result.Authenticated == nil {
+			return nil, "auth_status_unreadable"
+		}
+		if !*frame.Result.Authenticated && strings.TrimSpace(frame.Result.ConfigError) != "" {
+			return nil, "auth_status_unreadable"
+		}
+		return frame.Result.Authenticated, ""
+	}
+	return nil, "auth_status_unreadable"
 }
 
 // parseCommandCodeAuth reads login readiness from `command-code status --json`, falling back to text matching.
@@ -751,7 +807,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode, MistralVibe:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -764,6 +820,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
 		case CommandCode:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
+		case MistralVibe:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "vibe-acp 的 model / thinking 配置会改写用户全局默认配置，暂不支持动态切模型"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -774,7 +832,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		usageCap := Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 usage 通知（工具不报时为缺失）"}
 		if tool == Cline {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
-		} else if tool == Antigravity || tool == CommandCode {
+		} else if tool == Antigravity || tool == CommandCode || tool == MistralVibe {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
@@ -791,6 +849,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 goose skills；项目 .agents/skills、全局 ~/.agents/skills"}
 		case CommandCode:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
+		case MistralVibe:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 mistral-vibe skills；项目 .vibe/skills、全局 ~/.vibe/skills"}
 		}
 		return []Capability{
 			appendCap,
