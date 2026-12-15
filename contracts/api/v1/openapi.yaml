@@ -1147,6 +1147,34 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/WorkspaceSearchResponse" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/triage:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    get:
+      tags: [workspace]
+      operationId: listWorkspaceTriage
+      summary: 统一待办分诊收件箱（聚合待审批提权、Bot 人工接管、未答复交互卡片、触发中告警与待处理失败）
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [all, elevation, takeover, interaction, alert, failure]
+          description: 按分类筛选返回列表，counts 仍保留全量分类计数。
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100 }
+          description: 返回条数上限。
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 1000 }
+          description: 分页偏移量，用于超限续取。
+      responses:
+        "200":
+          description: 当前成员可见且待处理的分诊项列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TriageResponse" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/repos:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -13638,6 +13666,60 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/SearchResultItem" }
+
+    TriageCounts:
+      type: object
+      required: [elevation, takeover, interaction, alert, failure]
+      properties:
+        elevation: { type: integer }
+        takeover: { type: integer }
+        interaction: { type: integer }
+        alert: { type: integer }
+        failure: { type: integer }
+
+    TriageItem:
+      type: object
+      required: [id, kind, severity, title, link, can_act, created_at]
+      properties:
+        id: { type: string }
+        kind:
+          type: string
+          enum: [elevation, takeover, interaction, alert, failure]
+        severity:
+          type: string
+          enum: [critical, high, medium, low]
+        title: { type: string }
+        subtitle: { type: string }
+        topic_id: { type: string }
+        topic_title: { type: string }
+        agent_id: { type: string }
+        agent_name: { type: string }
+        agent_avatar: { type: string }
+        link: { type: string }
+        can_act: { type: boolean }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        elevation: { type: object }
+        takeover: { type: object }
+        interaction: { type: object }
+        alert: { type: object }
+        failure: { type: object }
+
+    TriageResponse:
+      type: object
+      required: [total, counts, items, has_more]
+      properties:
+        total: { type: integer }
+        counts: { $ref: "#/components/schemas/TriageCounts" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/TriageItem" }
+        has_more: { type: boolean }
+        unavailable_kinds:
+          type: array
+          items:
+            type: string
+            enum: [elevation, takeover, interaction, alert, failure]
 
     BotSummary:
       type: object

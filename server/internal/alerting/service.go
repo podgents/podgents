@@ -1052,9 +1052,14 @@ func (s *Service) PreviewRule(ctx context.Context, workspaceID string, in RuleIn
 	}
 }
 
-// ListEvents returns alert events filtered by state, severity, scope, rule, or keyword.
-func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter EventFilter) ([]Event, error) {
-	now := s.now()
+const maxTriageAlertLimit = 1000
+
+const activeSilencePredicate = `(e.silenced_by_id IS NOT NULL AND EXISTS (
+	SELECT 1 FROM alert_silences sl
+	WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= $2 AND sl.ends_at > $2
+))`
+
+func buildEventFilterConditions(workspaceID string, now time.Time, filter EventFilter) ([]string, []any, error) {
 	args := []any{workspaceID, now}
 	conds := []string{"e.workspace_id = $1"}
 
@@ -1078,14 +1083,14 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 	}
 	if sid := strings.TrimSpace(filter.ScopeID); sid != "" {
 		if _, err := uuid.Parse(sid); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "scope_id"})
+			return nil, nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "scope_id"})
 		}
 		args = append(args, sid)
 		conds = append(conds, fmt.Sprintf("e.scope_id = $%d", len(args)))
 	}
 	if rid := strings.TrimSpace(filter.RuleID); rid != "" {
 		if _, err := uuid.Parse(rid); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "rule_id"})
+			return nil, nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "rule_id"})
 		}
 		args = append(args, rid)
 		conds = append(conds, fmt.Sprintf("e.rule_id = $%d", len(args)))
@@ -1094,15 +1099,76 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		args = append(args, filter.AllowedAppIDs)
 		conds = append(conds, fmt.Sprintf("(e.scope_kind = 'app' AND e.scope_id::text = ANY($%d::text[]))", len(args)))
 	}
+	if filter.ExcludeSilenced {
+		conds = append(conds, "NOT "+activeSilencePredicate)
+	}
 	for _, token := range strings.Fields(filter.Query) {
 		args = append(args, "%"+token+"%")
 		idx := len(args)
 		conds = append(conds, fmt.Sprintf("(e.rule_name ILIKE $%d OR e.target_name ILIKE $%d OR e.metric_name ILIKE $%d OR e.id::text ILIKE $%d)", idx, idx, idx, idx))
 	}
+	return conds, args, nil
+}
+
+// ListEvents returns alert events filtered by state, severity, scope, rule, or keyword.
+func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter EventFilter) ([]Event, error) {
+	now := s.now()
+	conds, args, err := buildEventFilterConditions(workspaceID, now, filter)
+	if err != nil {
+		return nil, err
+	}
 	limit := filter.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	return s.queryEvents(ctx, conds, args, limit)
+}
+
+// ListTriageEvents returns unsilenced firing alert events matching filter along with the exact
+// post-filter count before applying limit. Passing filter.Limit <= 0 returns only the exact count.
+func (s *Service) ListTriageEvents(ctx context.Context, workspaceID string, filter EventFilter) ([]Event, int, error) {
+	now := s.now()
+	filter.Status = StateFiring
+	filter.ExcludeSilenced = true
+	conds, args, err := buildEventFilterConditions(workspaceID, now, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	limit := filter.Limit
+	if limit > maxTriageAlertLimit {
+		limit = maxTriageAlertLimit
+	}
+	if limit <= 0 {
+		total, countErr := s.countEvents(ctx, conds, args)
+		return nil, total, countErr
+	}
+
+	events, queryErr := s.queryEvents(ctx, conds, args, limit)
+	if queryErr != nil {
+		return nil, 0, queryErr
+	}
+	if len(events) < limit {
+		return events, len(events), nil
+	}
+	total, countErr := s.countEvents(ctx, conds, args)
+	if countErr != nil {
+		return nil, 0, countErr
+	}
+	return events, total, nil
+}
+
+func (s *Service) countEvents(ctx context.Context, conds []string, args []any) (int, error) {
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM alert_events e WHERE `+strings.Join(conds, " AND "), args...).Scan(&total); err != nil {
+		return 0, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return total, nil
+}
+
+func (s *Service) queryEvents(ctx context.Context, conds []string, baseArgs []any, limit int) ([]Event, error) {
+	args := make([]any, len(baseArgs), len(baseArgs)+1)
+	copy(args, baseArgs)
 	args = append(args, limit)
 
 	rows, err := s.pool.Query(ctx, `
@@ -1114,10 +1180,7 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		       e.resolved_at, coalesce(e.resolved_by::text, ''), coalesce(ur.display_name, ''), e.resolve_reason,
 		       e.closed_at, coalesce(e.closed_by::text, ''), coalesce(uc.display_name, ''), e.close_note,
 		       e.last_notified_at, e.notify_count, coalesce(e.silenced_by_id::text, ''),
-		       (e.silenced_by_id IS NOT NULL AND EXISTS (
-		           SELECT 1 FROM alert_silences sl
-		           WHERE sl.id = e.silenced_by_id AND sl.expired_early_at IS NULL AND sl.starts_at <= $2 AND sl.ends_at > $2
-		       )),
+		       `+activeSilencePredicate+`,
 		       e.created_at, e.updated_at
 		FROM alert_events e
 		LEFT JOIN users ua ON ua.id = e.acked_by
@@ -1125,8 +1188,9 @@ func (s *Service) ListEvents(ctx context.Context, workspaceID string, filter Eve
 		LEFT JOIN users uc ON uc.id = e.closed_by
 		WHERE `+strings.Join(conds, " AND ")+`
 		ORDER BY CASE e.state WHEN 'firing' THEN 0 WHEN 'acknowledged' THEN 1 WHEN 'resolved' THEN 2 ELSE 3 END,
-		         CASE e.severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
-		         e.started_at DESC
+		         CASE e.severity WHEN 'critical' THEN 0 WHEN 'info' THEN 2 ELSE 1 END,
+		         e.started_at DESC,
+		         e.id::text ASC
 		LIMIT $`+fmt.Sprintf("%d", len(args)), args...)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)

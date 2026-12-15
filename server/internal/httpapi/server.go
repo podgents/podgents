@@ -358,6 +358,7 @@ func (s *Server) Routes() http.Handler {
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/files/{file_id}/content", point(v1.PermFileDownload), s.handleDownloadFile)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/search", point(v1.PermTopicMessage), s.handleWorkspaceSearch)
+			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/triage", human(), s.handleListTriage)
 
 			s.route(scoped(), http.MethodGet, "/workspaces/{workspace_id}/repos", point(v1.PermRepoRead), s.handleListRepositories)
 

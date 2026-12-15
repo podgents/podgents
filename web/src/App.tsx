@@ -62,6 +62,7 @@ import { UnreadProvider } from "@/providers/unread";
 import { NotificationProvider } from "@/providers/notifications";
 import { BotDockProvider } from "@/providers/botDock";
 import { TopicDrawerProvider } from "@/providers/topicDrawer";
+import { TriageProvider } from "@/providers/triage";
 
 /**
  * Provider nesting: preferences → i18n → toast → session → router.
@@ -290,6 +291,12 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
           enabled
         >
           <TopicDrawerProvider scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}>
+            <TriageProvider
+              config={session.config}
+              scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
+              stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
+              enabled
+            >
             <OnboardingProvider userId={session.user?.id ?? null} route={route}>
               <AppFrame
                 active={navKeyForRoute(route)}
@@ -308,6 +315,7 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
               </AppFrame>
               <PageGuideOverlay />
             </OnboardingProvider>
+            </TriageProvider>
           </TopicDrawerProvider>
         </BotDockProvider>
       </UnreadProvider>
