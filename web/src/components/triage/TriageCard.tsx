@@ -43,10 +43,11 @@ import { PERMISSION_ITEMS } from "@/lib/permissions";
 import type { ChecklistBlock, ConfirmBlock, FormBlock } from "@/lib/richBlocks";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
-import type { TriageItem } from "@/lib/triage";
+import { dismissTriageFailure, type TriageItem } from "@/lib/triage";
 import { useFormat } from "@/lib/useFormat";
 import { runWorkflow } from "@/lib/workflows";
 import { useOptionalBotDock } from "@/providers/botDock";
+import { useOptionalTriage } from "@/providers/triage";
 
 const BLOCKED_REASON_KEYS: Record<string, MessageKey> = {
   expired: "elev.blocked.expired",
@@ -88,6 +89,7 @@ export function TriageCard({
   const { t } = useI18n();
   const format = useFormat();
   const session = useSession();
+  const triage = useOptionalTriage();
   const { toast } = useToast();
   const botDock = useOptionalBotDock();
 
@@ -95,7 +97,8 @@ export function TriageCard({
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState("");
 
-  const workspaceId = session.workspace?.id ?? "";
+  const actionConfig = triage?.config ?? session.config;
+  const workspaceId = actionConfig.workspaceId ?? session.workspace?.id ?? "";
   const workspaceIdRef = useRef(workspaceId);
   workspaceIdRef.current = workspaceId;
   const currentUserId = session.user?.id ?? null;
@@ -615,6 +618,7 @@ export function TriageCard({
   const fail = item.failure;
   const isAutomation = fail?.source === "automation";
   const reasonLine = fail?.failure_detail || fail?.failure_reason || item.subtitle || "";
+  const canDismiss = Boolean(fail?.run_id && (isAutomation ? fail.workflow_id : fail.failure_version));
 
   return (
     <article
@@ -672,6 +676,30 @@ export function TriageCard({
 
       {item.can_act && fail ? (
         <div className="flex items-center justify-end gap-1.5 border-t border-line-soft pt-2.5">
+          {canDismiss ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={Boolean(busyAction)}
+              onClick={() =>
+                void runAction(
+                  "dismiss",
+                  async () => {
+                    await dismissTriageFailure(actionConfig, {
+                      source: fail.source,
+                      run_id: fail.run_id!,
+                      workflow_id: fail.workflow_id,
+                      failure_version: fail.failure_version,
+                    });
+                  },
+                  "triage.toast.failureDismissed",
+                )
+              }
+            >
+              {busyAction === "dismiss" ? <MosaicSpinner size={13} /> : <X className="h-3.5 w-3.5" aria-hidden="true" />}
+              {t("triage.action.dismiss")}
+            </Button>
+          ) : null}
           {isAutomation && fail.workflow_id ? (
             <Button
               size="sm"
@@ -681,7 +709,7 @@ export function TriageCard({
                 void runAction(
                   "rerun",
                   async () => {
-                    await runWorkflow(session.config, workspaceId, fail.workflow_id!);
+                    await runWorkflow(actionConfig, workspaceId, fail.workflow_id!);
                   },
                   "triage.toast.workflowRerun",
                 )
@@ -699,7 +727,7 @@ export function TriageCard({
                 void runAction(
                   "retry",
                   async () => {
-                    await retryRun(session.config, fail.run_id!);
+                    await retryRun(actionConfig, fail.run_id!);
                   },
                   "triage.toast.runRetried",
                 )

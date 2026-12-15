@@ -902,3 +902,296 @@ func TestTriagePaginationSilencedOverflowAndPartialFailure(t *testing.T) {
 		t.Fatalf("healthy collectors should still return exact counts during partial failure, got %+v", partial.Counts)
 	}
 }
+
+// TestTriageDismissFailures verifies dismissing both automation and agent run failures,
+// permission and visibility boundaries, idempotency, conflict on non-failed runs,
+// and resurfacing when a newer failure occurs.
+func TestTriageDismissFailures(t *testing.T) {
+	env := newTriageTestEnv(t, "podgents_triage_dismiss_it")
+	ctx := context.Background()
+
+	ownerToken, ownerID := env.registerUser("triage-dismiss-owner@example.dev", "Owner")
+	memberToken, _ := env.registerUser("triage-dismiss-member@example.dev", "Member")
+	restrictedToken, restrictedID := env.registerUser("triage-dismiss-restricted@example.dev", "Restricted")
+
+	wsID := env.createWorkspace(ownerToken, "Dismiss WS")
+	base := "/api/v1/workspaces/" + wsID
+	env.invite(ownerToken, wsID, "triage-dismiss-member@example.dev", "member", memberToken)
+	env.invite(ownerToken, wsID, "triage-dismiss-restricted@example.dev", "member", restrictedToken)
+
+	customRoleResp := env.request(http.MethodPost, base+"/roles", ownerToken, map[string]any{
+		"name":              "App Viewer Only",
+		"permission_points": []string{string(v1.PermAppRead)},
+	})
+	expectStatus(t, customRoleResp, http.StatusCreated, "create viewer role")
+	assignResp := env.request(http.MethodPut, base+"/members/"+restrictedID+"/role", ownerToken, map[string]any{
+		"role":    "member",
+		"role_id": str(customRoleResp.body, "id"),
+	})
+	expectStatus(t, assignResp, http.StatusOK, "assign viewer role")
+
+	machineID := env.seedMachine(wsID)
+	agentID := env.createAgent(ownerToken, wsID, machineID, "Dismiss Bot", "public")
+
+	// Seed an automation with a failed run owned by owner.
+	wfResp := env.request(http.MethodPost, base+"/automations", ownerToken, map[string]any{
+		"name":    "Daily Product Sync",
+		"enabled": true,
+		"trigger": map[string]any{"kind": "manual"},
+		"steps":   []map[string]any{{"kind": "condition", "condition": "true"}},
+	})
+	expectStatus(t, wfResp, http.StatusCreated, "create automation")
+	wfID := str(wfResp.body, "id")
+	wfRunID := uuid.NewString()
+	now := time.Now().UTC()
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger, error, created_by, created_at, finished_at)
+		VALUES ($1, $2, $3, 'failed', 'schedule', 'control_plane_restarted', $4, $5, $5)`,
+		wfRunID, wsID, wfID, ownerID, now); err != nil {
+		t.Fatalf("seed failed workflow run: %v", err)
+	}
+
+	// Seed failed runs in a public topic and a private topic.
+	pubTopicResp := env.request(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title":         "Public Topic",
+		"visibility":    "public",
+		"mode":          "free",
+		"first_message": map[string]any{"body": "start"},
+		"participants":  []map[string]any{{"kind": "agent", "id": agentID}},
+	})
+	expectStatus(t, pubTopicResp, http.StatusCreated, "create public topic")
+	pubTopicID := str(pubTopicResp.body, "id")
+
+	privTopicResp := env.request(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title":         "Private Topic",
+		"visibility":    "private",
+		"mode":          "free",
+		"first_message": map[string]any{"body": "secret"},
+		"participants":  []map[string]any{{"kind": "agent", "id": agentID}},
+	})
+	expectStatus(t, privTopicResp, http.StatusCreated, "create private topic")
+	privTopicID := str(privTopicResp.body, "id")
+
+	pubRunID := uuid.NewString()
+	privRunID := uuid.NewString()
+	succeededRunID := uuid.NewString()
+	for _, seed := range []struct {
+		runID, topicID, state, outcome string
+		ts                             time.Time
+	}{
+		{pubRunID, pubTopicID, "failed", "failed", now},
+		{privRunID, privTopicID, "failed", "failed", now},
+		{succeededRunID, pubTopicID, "succeeded", "replied", now.Add(-time.Minute)},
+	} {
+		roundID := uuid.NewString()
+		workID := uuid.NewString()
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO topic_rounds (id, workspace_id, topic_id, mode, state, opened_at, ended_at)
+			VALUES ($1, $2, $3, 'free', 'ended', $4, $4)`,
+			roundID, wsID, seed.topicID, seed.ts); err != nil {
+			t.Fatalf("seed round: %v", err)
+		}
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO topic_work_items (
+				id, workspace_id, topic_id, round_id, agent_id, source_event_key,
+				triggers, input_watermark, origin_user_id, state, outcome, created_at, completed_at
+			) VALUES ($1, $2, $3, $4, $5, $6, ARRAY['mention'], 1, $7, 'completed', $8, $9, $9)`,
+			workID, wsID, seed.topicID, roundID, agentID, "seed:"+workID, ownerID, seed.outcome, seed.ts); err != nil {
+			t.Fatalf("seed work item: %v", err)
+		}
+		if _, err := env.pool.Exec(ctx, `
+			INSERT INTO runs (
+				id, workspace_id, topic_id, round_id, agent_id, machine_id, work_item_id,
+				correlation_id, trigger, input_watermark, origin_user_id, config_version,
+				state, attempt_count, failure_stage, failure_reason, failure_detail, retryable,
+				created_at, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5, $6, $7,
+				$8, 'mention', 1, $9, 1,
+				$10, 1, 'execute', 'executor_error', 'exit code 1', true,
+				$11, $11
+			)`,
+			seed.runID, wsID, seed.topicID, roundID, agentID, machineID, workID, "corr-"+seed.runID, ownerID, seed.state, seed.ts); err != nil {
+			t.Fatalf("seed run %s: %v", seed.runID, err)
+		}
+	}
+
+	// Capture initial failure_version for pubRunID from triage before any dismissal.
+	initialOwnerTriage := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	pubRunItem, ok := hasTriageItem(initialOwnerTriage.Items, "failure:run:"+pubRunID)
+	if !ok {
+		t.Fatal("owner should see public failed run item")
+	}
+	pubRunFailure, _ := pubRunItem["failure"].(map[string]any)
+	pubRunVersion, _ := pubRunFailure["failure_version"].(string)
+	if pubRunVersion == "" {
+		t.Fatalf("expected non-empty failure_version on run failure item, got %+v", pubRunFailure)
+	}
+
+	// Non-creator member sees can_act=false on owner's automation failure and gets 403 when trying to dismiss it.
+	memberTriage := env.fetchTriage(memberToken, wsID, "kind=failure")
+	autoItem, ok := hasTriageItem(memberTriage.Items, "failure:automation:"+wfRunID)
+	if !ok {
+		t.Fatal("member with automation permission should see failed automation item")
+	}
+	if autoItem["can_act"] != false {
+		t.Fatalf("non-creator member should have can_act=false on automation failure, got %v", autoItem["can_act"])
+	}
+	nonMgrDismiss := env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":      "automation",
+		"workflow_id": wfID,
+		"run_id":      wfRunID,
+	})
+	expectStatus(t, nonMgrDismiss, http.StatusForbidden, "non-manager dismiss automation failure")
+
+	// Omitting failure_version for a run failure returns 400 invalid_argument.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source": "run",
+		"run_id": pubRunID,
+	}), http.StatusBadRequest, "dismiss run without failure_version")
+
+	// Non-participant member cannot dismiss private topic run failure (404 hides existence).
+	privRunDismiss := env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":          "run",
+		"run_id":          privRunID,
+		"failure_version": "1:0",
+	})
+	expectStatus(t, privRunDismiss, http.StatusNotFound, "member dismiss private topic run failure")
+
+	// Restricted user without permissions gets 403 on both sources.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", restrictedToken, map[string]any{
+		"source":      "automation",
+		"workflow_id": wfID,
+		"run_id":      wfRunID,
+	}), http.StatusForbidden, "restricted dismiss automation")
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", restrictedToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
+	}), http.StatusForbidden, "restricted dismiss run")
+
+	// Dismissing a succeeded run returns 409 conflict.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source":          "run",
+		"run_id":          succeededRunID,
+		"failure_version": "1:0",
+	}), http.StatusConflict, "dismiss succeeded run")
+
+	// Owner dismisses the automation failure; item disappears while run status stays failed.
+	dismissAuto := env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source":      "automation",
+		"workflow_id": wfID,
+		"run_id":      wfRunID,
+	})
+	expectStatus(t, dismissAuto, http.StatusOK, "dismiss automation failure")
+
+	// Repeated dismissal is idempotent.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source":      "automation",
+		"workflow_id": wfID,
+		"run_id":      wfRunID,
+	}), http.StatusOK, "idempotent dismiss automation failure")
+
+	var wfStatus string
+	if err := env.pool.QueryRow(ctx, `SELECT status FROM workflow_runs WHERE id = $1`, wfRunID).Scan(&wfStatus); err != nil {
+		t.Fatalf("query workflow run status: %v", err)
+	}
+	if wfStatus != workflow.StatusFailed {
+		t.Fatalf("workflow run status after dismiss = %q, want %q", wfStatus, workflow.StatusFailed)
+	}
+
+	// Owner dismisses the public failed run; repeated call with the same failure_version is idempotent.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
+	}), http.StatusOK, "dismiss public run failure")
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
+	}), http.StatusOK, "idempotent dismiss public run failure")
+
+	afterDismiss := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	if _, stillThere := hasTriageItem(afterDismiss.Items, "failure:automation:"+wfRunID); stillThere {
+		t.Fatal("dismissed automation failure should be cleared from triage")
+	}
+	if _, stillThere := hasTriageItem(afterDismiss.Items, "failure:run:"+pubRunID); stillThere {
+		t.Fatal("dismissed public run failure should be cleared from triage")
+	}
+	if afterDismiss.Counts.Failure != 1 {
+		t.Fatalf("remaining failure count = %d, want 1 (only private failed run)", afterDismiss.Counts.Failure)
+	}
+
+	// A newer failed execution on the same automation resurfaces in triage.
+	wfRun2ID := uuid.NewString()
+	later := now.Add(time.Minute)
+	if _, err := env.pool.Exec(ctx, `
+		INSERT INTO workflow_runs (id, workspace_id, workflow_id, status, trigger, error, created_by, created_at, finished_at)
+		VALUES ($1, $2, $3, 'failed', 'schedule', 'run_timed_out', $4, $5, $5)`,
+		wfRun2ID, wsID, wfID, ownerID, later); err != nil {
+		t.Fatalf("seed second failed workflow run: %v", err)
+	}
+	resurfaced := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	if _, ok := hasTriageItem(resurfaced.Items, "failure:automation:"+wfRun2ID); !ok {
+		t.Fatal("newer failed run on previously dismissed automation should resurface in triage")
+	}
+
+	// Retrying a previously dismissed failed run clears its dismissal marker so a subsequent failure resurfaces,
+	// and a stale card holding the old failure_version must not dismiss the newer failure.
+	retryResp := env.request(http.MethodPost, base+"/runs/"+pubRunID+"/retry", ownerToken, nil)
+	expectStatus(t, retryResp, http.StatusOK, "retry dismissed run")
+	var dismissedAt *time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT triage_dismissed_at FROM runs WHERE id = $1`, pubRunID).Scan(&dismissedAt); err != nil {
+		t.Fatalf("check run triage_dismissed_at after retry: %v", err)
+	}
+	if dismissedAt != nil {
+		t.Fatalf("retrying a run should clear triage_dismissed_at, got %v", dismissedAt)
+	}
+
+	// Simulate the retried run failing again on attempt 2.
+	secondFailAt := now.Add(2 * time.Minute)
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE runs
+		SET state = 'failed', attempt_count = 2, failure_detail = 'second attempt failed', updated_at = $2
+		WHERE id = $1`, pubRunID, secondFailAt); err != nil {
+		t.Fatalf("fail retried run again: %v", err)
+	}
+
+	// Stale dismiss with the first failure's version must fail with 409 stale_failure_version and leave the new failure visible.
+	staleDismiss := env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
+	})
+	expectStatus(t, staleDismiss, http.StatusConflict, "stale card cannot dismiss newer failure")
+	if errObj, _ := staleDismiss.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if details["reason"] != "stale_failure_version" {
+			t.Fatalf("stale dismiss reason = %v, want stale_failure_version", details["reason"])
+		}
+	}
+
+	afterStale := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	newPubRunItem, ok := hasTriageItem(afterStale.Items, "failure:run:"+pubRunID)
+	if !ok {
+		t.Fatal("newer failure after retry must remain in triage after stale dismiss rejection")
+	}
+	newPubRunFailure, _ := newPubRunItem["failure"].(map[string]any)
+	newPubRunVersion, _ := newPubRunFailure["failure_version"].(string)
+	if newPubRunVersion == "" || newPubRunVersion == pubRunVersion {
+		t.Fatalf("new failure_version = %q, want a new value distinct from %q", newPubRunVersion, pubRunVersion)
+	}
+
+	// Dismissing with the refreshed failure_version succeeds and clears the newer failure.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": newPubRunVersion,
+	}), http.StatusOK, "dismiss newer failure with refreshed failure_version")
+
+	afterFreshDismiss := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	if _, stillThere := hasTriageItem(afterFreshDismiss.Items, "failure:run:"+pubRunID); stillThere {
+		t.Fatal("newer failure should be cleared after dismissing with matching failure_version")
+	}
+}

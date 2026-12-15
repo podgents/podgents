@@ -1175,6 +1175,33 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/TriageResponse" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/triage/failures/dismiss:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    post:
+      tags: [workspace]
+      operationId: dismissWorkspaceTriageFailure
+      summary: 忽略待处理中的失败项（自动化失败或智能体运行失败）
+      description: |
+        在不修改底层运行执行状态的前提下，将该失败记录从空间待处理分诊收件箱中移除；操作幂等。
+        当 `source` 为 `run` 时必须传入 `failure_version`（来自 `GET /triage`），用于防止旧卡片误忽略重试后产生的新失败。
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DismissTriageFailureRequest" }
+      responses:
+        "200":
+          description: 失败项已忽略
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DismissTriageFailureResponse" }
+        "409":
+          description: 目标运行不处于失败状态（run_not_failed），或携带的 failure_version 已过期（stale_failure_version）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/repos:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -13703,7 +13730,50 @@ components:
         takeover: { type: object }
         interaction: { type: object }
         alert: { type: object }
-        failure: { type: object }
+        failure: { $ref: "#/components/schemas/TriageFailure" }
+
+    TriageFailure:
+      type: object
+      required: [source]
+      properties:
+        source:
+          type: string
+          enum: [run, automation]
+        run_id: { type: string }
+        workflow_id: { type: string }
+        workflow_name: { type: string }
+        state: { type: string }
+        failure_stage: { type: string }
+        failure_reason: { type: string }
+        failure_detail: { type: string }
+        failure_version:
+          type: string
+          description: 标识运行本次失败实例的版本令牌，忽略 `source=run` 失败项时需原样回传。
+        retryable: { type: boolean }
+        attempt_count: { type: integer }
+        trigger: { type: string }
+
+    DismissTriageFailureRequest:
+      type: object
+      required: [source, run_id]
+      properties:
+        source:
+          type: string
+          enum: [run, automation]
+        run_id: { type: string, format: uuid }
+        workflow_id:
+          type: string
+          format: uuid
+          description: 当 `source=automation` 时必填。
+        failure_version:
+          type: string
+          description: 当 `source=run` 时必填，须与当前失败实例的版本令牌一致。
+
+    DismissTriageFailureResponse:
+      type: object
+      required: [dismissed]
+      properties:
+        dismissed: { type: boolean }
 
     TriageResponse:
       type: object

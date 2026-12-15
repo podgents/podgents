@@ -62,6 +62,7 @@ func (s *Service) Retry(ctx context.Context, workspaceID, runID, actorUserID str
 		       result_outcome = '', result_message_id = NULL, current_attempt_id = NULL,
 		       target_slot_id = '', attempted_slot_ids = '{}',
 		       next_attempt_at = NULL, cancel_requested_at = NULL, cancel_requested_by = NULL,
+		       triage_dismissed_at = NULL, triage_dismissed_by = NULL,
 		       updated_at = $3
 		WHERE workspace_id = $1 AND id = $2 AND state IN ('failed', 'unknown')`,
 		workspaceID, run.ID, now); err != nil {

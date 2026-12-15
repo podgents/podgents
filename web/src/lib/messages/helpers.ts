@@ -103,6 +103,7 @@ const ERROR_REASON_KEYS: Record<string, MessageKey> = {
   "conflict.vdesktop_pool_capacity_exhausted": "error.reason.conflict.vdesktop_pool_capacity_exhausted",
   "unavailable.vdesktop_host_offline": "error.reason.unavailable.vdesktop_host_offline",
   "conflict.integration_app_already_exists": "error.reason.conflict.integration_app_already_exists",
+  "conflict.stale_failure_version": "triage.error.staleFailureVersion",
 };
 
 export function errorReasonKey(code: string, reason: unknown): MessageKey | null {
