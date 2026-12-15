@@ -15,7 +15,7 @@
 | 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 已验证 | 0.175.0 | 2026-12-09 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.177.4 | 2026-12-15 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | 已验证 | 1.10.0 | 2026-12-12 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
@@ -25,7 +25,7 @@
 | OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
-| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.30 | 2026-12-13 | 厂商 CLI |
+| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.31 | 2026-12-15 | 厂商 CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |
