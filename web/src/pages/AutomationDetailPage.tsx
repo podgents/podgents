@@ -33,6 +33,7 @@ const STATUS_TONE: Record<WorkflowRunStatus, "ok" | "err" | "run" | "neutral" | 
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "neutral",
 };
@@ -41,6 +42,7 @@ const STATUS_DOT: Record<WorkflowRunStatus, "ok" | "err" | "run" | "idle" | "war
   succeeded: "ok",
   failed: "err",
   running: "run",
+  waiting: "warn",
   queued: "warn",
   cancelled: "idle",
 };

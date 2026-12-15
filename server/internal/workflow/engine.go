@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -41,6 +43,7 @@ type execution struct {
 	topicID      string
 	lastAgent    string
 	leaseToken   string
+	gate         *GateResult
 	stepSeq      int
 	last         string
 	outputs      []string
@@ -76,12 +79,27 @@ func (s *Service) execute(runID, workflowID, workspaceID string) {
 	}
 	leaseToken := s.newLeaseToken()
 	claimCtx, claimCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	tag, err := s.pool.Exec(claimCtx, `UPDATE workflow_runs
-		SET status = 'running', started_at = now(), detached_at = NULL,
+	// The slot is held now. End the gate's budget pause atomically with the
+	// lease claim so a crash or a competing worker cannot charge it twice.
+	tag, err := s.pool.Exec(claimCtx, `WITH claimed AS (
+		UPDATE workflow_runs
+		SET status = 'running', started_at = coalesce(started_at, now()), detached_at = NULL,
 		    lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
-		WHERE id = $1 AND status = 'queued'`, runID, leaseToken, s.opts.LeaseTTL.Seconds())
+		WHERE id = $1 AND status = 'queued' AND (started_at IS NULL) = $4
+		RETURNING id
+	), resumed AS (
+		UPDATE workflow_run_steps g SET finished_at = clock_timestamp()
+		FROM claimed WHERE g.run_id = claimed.id AND g.kind = 'human_gate'
+		  AND g.status = 'succeeded' AND g.finished_at IS NULL
+	)
+	SELECT id FROM claimed`, runID, leaseToken, s.opts.LeaseTTL.Seconds(), run.StartedAt == nil)
 	claimCancel()
 	if err != nil || tag.RowsAffected() == 0 {
+		return
+	}
+	// A submitted gate is queued again, but must replay its pinned history.
+	if run.StartedAt != nil {
+		s.resumeWithSlot(runID, workflowID, workspaceID, leaseToken)
 		return
 	}
 	s.runExecution(run, workflow, leaseToken, s.opts.RunTimeout, nil)
@@ -187,6 +205,9 @@ func (s *Service) runExecution(run Run, workflow Workflow, leaseToken string, bu
 	close(stopLease)
 	<-leaseDone
 
+	if errors.Is(err, errGateWaiting) {
+		return
+	}
 	if shuttingDown.Load() || s.isShuttingDown() || errors.Is(err, errShutdown) {
 		s.releaseLease(run.ID, leaseToken)
 		s.logger().Info("workflow_run_yielded_for_shutdown", "run_id", run.ID, "workflow_id", workflow.ID)
@@ -288,7 +309,7 @@ func (s *Service) loadRun(ctx context.Context, workspaceID, runID string) (Run, 
 	run, err := scanRun(s.pool.QueryRow(ctx, `
 		SELECT id::text, workspace_id::text, workflow_id::text, status, trigger,
 		       input, output, error, coalesce(topic_id::text, ''), coalesce(created_by::text, ''),
-		       definition_version, definition, created_at, started_at, finished_at
+		       definition_version, definition, created_at, CASE WHEN status = 'running' THEN `+budgetStart+` ELSE started_at END, finished_at
 		FROM workflow_runs WHERE workspace_id = $1 AND id = $2`, workspaceID, runID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, notFound()
@@ -355,6 +376,8 @@ func (ex *execution) executeStep(step Step, parentID string, iteration int) erro
 	switch step.Kind {
 	case StepAgent, StepHandoff:
 		return ex.executeDispatchStep(step, parentID, iteration)
+	case StepHumanGate:
+		return ex.executeGate(step, parentID, iteration)
 	case StepCondition:
 		return ex.executeConditionStep(step, parentID, iteration)
 	case StepLoop:
@@ -621,7 +644,7 @@ func (ex *execution) finishStep(id, status, output, message string) {
 // because the budget expired while an agent is still working, the control plane is shutting
 // down, or the lease was lost.
 func (ex *execution) failStep(recordID, output string, err error) {
-	if errors.Is(err, errDetached) || errors.Is(err, errShutdown) || errors.Is(err, errLostLease) {
+	if errors.Is(err, errGateWaiting) || errors.Is(err, errDetached) || errors.Is(err, errShutdown) || errors.Is(err, errLostLease) {
 		return
 	}
 	if ex.service.isShuttingDown() || (ex.lostLease != nil && ex.lostLease.Load()) {
@@ -850,23 +873,7 @@ func (ex *execution) ensureTopic(step Step, recordID string) (string, error) {
 	if target == "" {
 		return "", fmt.Errorf("workflow: agent step has no agent")
 	}
-	input := topic.CreateInput{
-		Title:                  truncateRunes("自动化 · "+ex.workflow.Name, 80),
-		Visibility:             "private",
-		Mode:                   "directed",
-		Owner:                  &topic.ParticipantInput{Kind: "user", ID: owner},
-		SuppressWorkflowEvents: true,
-		Hidden:                 ex.workflow.HideTopic,
-	}
-	if ex.workflow.WorkGroupID != "" {
-		input.GroupID = ex.workflow.WorkGroupID
-	} else {
-		// Every agent used by the recipe joins the run topic once, so later steps can mention
-		// a different agent without a second topic or a participant update mid-run.
-		for _, agentID := range recipeAgentIDs(ex.workflow.Steps) {
-			input.Participants = append(input.Participants, topic.ParticipantInput{Kind: "agent", ID: agentID})
-		}
-	}
+	input := ex.runTopicInput()
 	var workID string
 	input.FirstMessage = ex.stepMessage(ex.renderInstruction(step.Instruction), target, recordID, ex.linkDispatch(recordID, &workID))
 	created, err := ex.service.topics.CreateWithActor(ex.ctx, ex.workflow.WorkspaceID,
@@ -877,6 +884,25 @@ func (ex *execution) ensureTopic(step Step, recordID string) (string, error) {
 	ex.topicID = created.ID
 	ex.lastAgent = target
 	return workID, nil
+}
+
+func (ex *execution) runTopicInput() topic.CreateInput {
+	input := topic.CreateInput{
+		Title:                  truncateRunes("自动化 · "+ex.workflow.Name, 80),
+		Visibility:             "private",
+		Mode:                   "directed",
+		Owner:                  &topic.ParticipantInput{Kind: "user", ID: ex.actorID},
+		SuppressWorkflowEvents: true,
+		Hidden:                 ex.workflow.HideTopic,
+	}
+	if ex.workflow.WorkGroupID != "" {
+		input.GroupID = ex.workflow.WorkGroupID
+	} else {
+		for _, agentID := range recipeAgentIDs(ex.workflow.Steps) {
+			input.Participants = append(input.Participants, topic.ParticipantInput{Kind: "agent", ID: agentID})
+		}
+	}
+	return input
 }
 
 func recipeAgentIDs(steps []Step) []string {
@@ -936,6 +962,15 @@ func (ex *execution) stepMessage(body, target, recordID string, link topic.Autom
 	}
 }
 
+// Limit only the rendered handoff, including its ellipsis. The full previous
+// result stays available to conditions, other steps and the run trace.
+func handoffNote(rendered string) string {
+	if utf8.RuneCountInString(rendered) <= maxHandoffNote {
+		return rendered
+	}
+	return truncateRunes(rendered, maxHandoffNote-1)
+}
+
 // handoffStep evaluates the group's routing rules and waits for the resulting
 // work item, including any further handoffs in the same chain.
 func (ex *execution) handoffStep(step Step, note, recordID string) (string, error) {
@@ -952,7 +987,7 @@ func (ex *execution) handoffStep(step Step, note, recordID string) (string, erro
 	result, err := ex.service.topics.Handoff(ex.ctx, ex.workflow.WorkspaceID,
 		topic.UserActor(ex.actorID), topic.HandoffInput{
 			TopicID: ex.topicID, FromAgentID: ex.lastAgent, ToAgentID: step.AgentID,
-			Outcome: step.Outcome, Note: note, SourceRunID: sourceRun,
+			Outcome: step.Outcome, Note: handoffNote(note), SourceRunID: sourceRun,
 			AutomationRunID: ex.run.ID,
 			DedupeKey:       ex.dispatchKey(recordID),
 			LinkAutomation:  ex.linkDispatch(recordID, nil),
@@ -1165,13 +1200,33 @@ const (
 )
 
 func (ex *execution) contextText() string {
+	// Prefer recent output after an approval, so a long earlier response
+	// cannot crowd the decision out of the helper model's context.
+	if ex.gate != nil {
+		return strings.Join(recentOutputs(ex.outputs), contextSeparator)
+	}
 	return truncateRunes(strings.Join(ex.outputs, contextSeparator), contextLimit)
+}
+
+func recentOutputs(outputs []string) []string {
+	var recent []string
+	remaining := contextLimit
+	for i := len(outputs) - 1; i >= 0 && remaining > 0; i-- {
+		output := truncateRunes(outputs[i], remaining)
+		recent = append(recent, output)
+		remaining -= utf8.RuneCountInString(output) + len(contextSeparator)
+	}
+	slices.Reverse(recent)
+	return recent
 }
 
 // evaluate asks the helper model for a yes/no decision. When the helper model is disabled or
 // fails, a small local rule set handles quoted substring, empty and success phrases; anything
 // else is reported as unavailable instead of silently choosing a branch.
 func (ex *execution) evaluate(condition string) (bool, error) {
+	if strings.HasPrefix(condition, "gate.") {
+		return ex.gate.matches(condition)
+	}
 	contextText := ex.contextText()
 	if ex.service.llm != nil && ex.service.llm.Enabled() {
 		answer, err := ex.service.llm.GenerateText(ex.ctx,

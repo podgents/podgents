@@ -116,6 +116,9 @@ type shadowWalk struct {
 	path         []ShadowStep
 	context      string
 	sources      []shadowSource
+	outputs      []string
+	outputSteps  []int
+	gate         *GateResult
 	groupChanged bool
 }
 
@@ -257,6 +260,28 @@ func (w *shadowWalk) visit(step Step, key shadowKey, depth int, output string, r
 	var digest [32]byte
 	decision := recorded
 	switch step.Kind {
+	case StepHumanGate:
+		// A recorded response is evidence only for the exact same card.
+		row.Input, _ = step.Gate["title"].(string)
+		card, err := json.Marshal(step.Gate)
+		if err != nil {
+			return false, errMissingSample
+		}
+		digest = sha256.Sum256(card)
+		if !w.historical {
+			row.Changed = found && (w.groupChanged || digest != old.context)
+			if !found || row.Changed {
+				stop = errMissingSample
+				break
+			}
+			output, row.Source = old.output, "sample"
+		}
+		var answer GateResult
+		if json.Unmarshal([]byte(output), &answer) != nil || answer.Decision == "" {
+			return false, errMissingSample
+		}
+		w.gate = &answer
+		w.addOutput(output)
 	case StepAgent, StepHandoff:
 		row.Input, row.Target, row.AgentID, row.Outcome = step.Instruction, step.Target, step.AgentID, step.Outcome
 		if step.Kind == StepHandoff {
@@ -272,28 +297,22 @@ func (w *shadowWalk) visit(step Step, key shadowKey, depth int, output string, r
 			}
 		}
 		row.Excerpt = truncateRunes(output, 140)
-		if output != "" && utf8.RuneCountInString(w.context) <= contextLimit {
-			if w.context != "" {
-				w.context += contextSeparator
-			}
-			start := utf8.RuneCountInString(w.context)
-			if start < contextLimit {
-				w.sources = append(w.sources, shadowSource{
-					start: start, end: min(start+utf8.RuneCountInString(output), contextLimit), step: len(w.path) + 1,
-				})
-			}
-			w.context = truncateRunes(w.context+output, contextLimit)
-		}
+		w.addOutput(output)
 	case StepLoop, StepCondition:
 		row.Input, row.MaxIterations = step.Condition, step.MaxIterations
 		digest = sha256.Sum256([]byte(w.context))
 		local, known, evidence := explainLocalDecision(step.Condition, w.context)
+		gatePredicate := strings.HasPrefix(step.Condition, "gate.")
+		if gatePredicate {
+			match, err := w.gate.matches(step.Condition)
+			local, known, evidence = match, err == nil, decisionEvidence{}
+		}
 		if !w.historical {
 			row.Changed = found && (row.Input != old.step.Input || row.MaxIterations != old.step.MaxIterations)
 			switch {
 			case step.Kind == StepLoop && step.Condition == "":
 				decision, row.Source = true, "fixed"
-			case found && row.Input == old.step.Input && digest == old.context:
+			case !gatePredicate && found && row.Input == old.step.Input && digest == old.context:
 				decision = *old.step.Decision
 			case known:
 				decision, row.Source = local, "local"
@@ -321,6 +340,42 @@ func (w *shadowWalk) visit(step Step, key shadowKey, depth int, output string, r
 	}
 	w.path = append(w.path, row)
 	return decision, stop
+}
+
+// Match the live context window and keep evidence linked to the original step.
+func (w *shadowWalk) addOutput(output string) {
+	if output == "" {
+		return
+	}
+	w.outputs = append(w.outputs, output)
+	w.outputSteps = append(w.outputSteps, len(w.path)+1)
+	if w.gate == nil {
+		w.appendSource(output, len(w.path)+1)
+		return
+	}
+	recent := recentOutputs(w.outputs)
+	w.context = strings.Join(recent, contextSeparator)
+	w.sources = w.sources[:0]
+	offset, start := len(w.outputs)-len(recent), 0
+	for i, part := range recent {
+		end := start + utf8.RuneCountInString(part)
+		w.sources = append(w.sources, shadowSource{start: start, end: end, step: w.outputSteps[offset+i]})
+		start = end + len(contextSeparator)
+	}
+}
+
+func (w *shadowWalk) appendSource(output string, position int) {
+	if utf8.RuneCountInString(w.context) > contextLimit {
+		return
+	}
+	if w.context != "" {
+		w.context += contextSeparator
+	}
+	start := utf8.RuneCountInString(w.context)
+	if start < contextLimit {
+		w.sources = append(w.sources, shadowSource{start: start, end: min(start+utf8.RuneCountInString(output), contextLimit), step: position})
+	}
+	w.context = truncateRunes(w.context+output, contextLimit)
 }
 
 // Locate the matching fragment in the same bounded, case-insensitive context

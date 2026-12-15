@@ -15,6 +15,7 @@ import {
   Sparkles,
   Trash2,
   UserRound,
+  UserCheck,
   type LucideIcon,
 } from "lucide-react";
 
@@ -42,6 +43,7 @@ export const STEP_TONES: Record<WorkflowStepKind, { color: string; icon: LucideI
   condition: { color: "var(--ink-2)", icon: GitBranch },
   loop: { color: "var(--ink-2)", icon: Repeat2 },
   break: { color: "var(--ink-2)", icon: CircleStop },
+  human_gate: { color: "var(--amber)", icon: UserCheck },
   handoff: { color: "var(--ink-2)", icon: ArrowRightLeft },
 };
 
@@ -257,7 +259,7 @@ export function StepFlow(props: StepFlowProps) {
     setDropTarget,
   };
 
-  const starterKinds: WorkflowStepKind[] = ["agent", "condition", "loop"];
+  const starterKinds: WorkflowStepKind[] = ["agent", "human_gate", "condition", "loop"];
 
   return (
     <div
@@ -783,9 +785,9 @@ function FlowStepNode({
         ? step.condition?.trim() || t("automation.step.condition")
         : step.kind === "loop"
           ? step.condition?.trim() || t("automation.step.loop")
-          : step.kind === "handoff"
-            ? t("automation.step.handoff")
-            : t("automation.step.break"),
+          : step.kind === "human_gate"
+            ? step.gate?.title.trim() || t("automation.step.human_gate")
+            : t(`automation.step.${step.kind}`),
   );
 
   const hoverToolbar = !ctx.readOnly ? (
@@ -1110,7 +1112,7 @@ function FlowStepNode({
                 text ? "font-medium text-ink" : "text-ink-4",
               )}
             >
-              {text || t("automation.step.condition")}
+              {text === "gate.approved" ? t("automation.gate.approved") : text || t("automation.step.condition")}
             </p>
           </div>
 
@@ -1430,6 +1432,16 @@ function FlowStepNode({
     );
 
   const renderCardBody = () => {
+    if (step.kind === "human_gate") {
+      return (
+        <div className="min-w-0 flex-1">
+          <b className="block text-body font-semibold text-ink">{t("automation.step.human_gate")}</b>
+          <p className="m-0 mt-0.5 line-clamp-2 break-words text-small text-ink-2">
+            {step.gate?.title || t("automation.gate.question")}
+          </p>
+        </div>
+      );
+    }
     if (step.kind === "agent") {
       const targetLabel = ctx.groupScoped
         ? step.target === "fixed"
@@ -1734,6 +1746,7 @@ export function AddStepMenu({
 
   const options: { kind: WorkflowStepKind; title: string; hint: string; enabled: boolean }[] = [
     { kind: "agent", title: t("automation.step.agent"), hint: t("automation.step.agentHint"), enabled: true },
+    { kind: "human_gate", title: t("automation.step.human_gate"), hint: t("automation.step.human_gateHint"), enabled: true },
     {
       kind: "handoff",
       title: t("automation.step.handoff"),

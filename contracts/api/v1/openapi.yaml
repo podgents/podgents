@@ -3313,7 +3313,7 @@ paths:
       tags: [topic]
       operationId: submitMessageInteraction
       summary: 提交消息交互块
-      description: 提交表单、风险确认卡或交互式清单，记录提交结果并自动发送用户回执唤醒提问智能体。
+      description: 提交表单、风险确认卡或交互式清单，记录结果并发送用户回执。自动化人工审批仅接受交互式用户会话；首次有效提交使原运行重新排队，不唤醒话题智能体。
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -10984,13 +10984,28 @@ components:
       required: [id, kind]
       properties:
         id: { type: string }
-        kind: { type: string, enum: [agent, condition, loop, break, handoff] }
+        kind: { type: string, enum: [agent, condition, loop, break, handoff, human_gate] }
+        gate:
+          type: object
+          description: 人工审批（human_gate）必填。使用话题 confirm 或 form 交互块，挂起期间释放执行槽位。form 必须提供 fields。
+          required: [type, title]
+          properties:
+            id: { type: string, description: 省略时自动生成 }
+            type: { type: string, enum: [confirm, form] }
+            title: { type: string, maxLength: 160 }
+            description: { type: string }
+            respondent: { type: string, enum: [owner, anyone], default: owner }
+            confirm_label: { type: string }
+            cancel_label: { type: string }
+            fields: { type: array, minItems: 1, maxItems: 15, items: { type: object, required: [name, label, type], additionalProperties: true } }
+          additionalProperties: true
+          example: { type: confirm, title: 是否批准发布？ }
         agent_id: { type: string, description: 固定目标或 choose 目标；按群规则时可省略 }
         target: { type: string, enum: [first, fixed, rule], description: 工作群内 Agent 步骤的执行者来源；handoff 步骤固定按规则 }
         outcome: { type: string, maxLength: 40, description: 交接结论 }
         note: { type: string, maxLength: 2000, description: 交接说明或规则判断上下文 }
         instruction: { type: string, maxLength: 8000 }
-        condition: { type: string, maxLength: 2000, description: 自然语言条件或循环继续条件 }
+        condition: { type: string, maxLength: 2000, description: 自然语言或精确判断最近的人工结果（gate.approved、gate.decision == cancelled、gate.values.env == staging） }
         max_iterations: { type: integer, minimum: 1, maximum: 50 }
         true_steps: { type: array, items: { $ref: "#/components/schemas/AutomationStep" } }
         false_steps: { type: array, items: { $ref: "#/components/schemas/AutomationStep" } }
@@ -11017,7 +11032,7 @@ components:
         steps: { type: array, items: { $ref: "#/components/schemas/AutomationStep" } }
         next_run_at: { type: string, format: date-time }
         last_run_at: { type: string, format: date-time }
-        last_run_status: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+        last_run_status: { type: string, enum: [queued, running, waiting, succeeded, failed, cancelled] }
         run_count: { type: integer }
         created_by: { type: string }
         created_at: { type: string, format: date-time }
@@ -11049,7 +11064,7 @@ components:
       required: [step_id, kind, source]
       properties:
         step_id: { type: string }
-        kind: { type: string, enum: [agent, handoff, condition, loop, break] }
+        kind: { type: string, enum: [agent, handoff, condition, loop, break, human_gate] }
         rounds: { type: array, items: { type: integer } }
         input: { type: string }
         target: { type: string }
@@ -11070,8 +11085,22 @@ components:
         id: { type: string }
         step_id: { type: string }
         parent_step_id: { type: string }
-        kind: { type: string, enum: [agent, condition, loop, break, handoff] }
-        status: { type: string, enum: [running, succeeded, failed, skipped] }
+        kind: { type: string, enum: [agent, condition, loop, break, handoff, human_gate] }
+        status: { type: string, enum: [running, waiting, succeeded, failed, skipped] }
+        message_id: { type: string, description: 人工审批卡片所在消息 }
+        block_id: { type: string, description: 通过 submitMessageInteraction 提交此块 }
+        result:
+          type: object
+          description: 已提交的人工结果，同时以 JSON 写入 output，供后续步骤使用 {{previous}} 引用。
+          required: [message_id, block_id, actor_id, kind, decision]
+          properties:
+            message_id: { type: string }
+            block_id: { type: string }
+            actor_id: { type: string }
+            kind: { type: string, enum: [confirm, form] }
+            decision: { type: string, enum: [confirmed, cancelled, submitted] }
+            note: { type: string }
+            values: { type: object, additionalProperties: true }
         decision_id: { type: string, description: 交接步骤命中的路由决策 }
         iteration: { type: integer }
         input: { type: string }
@@ -11087,7 +11116,7 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         workflow_id: { type: string }
-        status: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+        status: { type: string, enum: [queued, running, waiting, succeeded, failed, cancelled] }
         trigger: { type: string, enum: [manual, schedule, event, handoff] }
         topic_id: { type: string, description: 运行落入的话题；定时流程首次创建后写入 }
         definition_version: { type: integer, description: 排队时固定的流程版本 }

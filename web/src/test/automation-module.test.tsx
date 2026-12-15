@@ -5,7 +5,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
 import type { Agent, WorkGroup } from "@/lib/catalog";
-import { updateWorkflow, type Workflow } from "@/lib/workflows";
+import { createWorkflow, updateWorkflow, type Workflow } from "@/lib/workflows";
 
 const WORKFLOWS: Workflow[] = [
   {
@@ -274,6 +274,25 @@ describe("自动化模块", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: "保存" }));
     expect(await within(sheet).findByRole("alert")).toHaveTextContent("每一步智能体任务都要写清楚要做什么");
     expect(within(sheet).getByLabelText("任务描述")).toBeTruthy();
+  });
+
+  it("人工审批校验问题并保存审批卡片", async () => {
+    const create = vi.mocked(createWorkflow);
+    create.mockClear();
+    wrap(<AutomationsPage id="new" />);
+    const sheet = within(await screen.findByRole("dialog"));
+    fireEvent.change(sheet.getByRole("textbox", { name: "名称" }), { target: { value: "上线确认" } });
+    fireEvent.click(sheet.getByRole("button", { name: /人工审批/ }));
+    fireEvent.click(sheet.getByRole("button", { name: "保存" }));
+    expect(create).not.toHaveBeenCalled();
+    fireEvent.change(sheet.getByLabelText("需要确认什么？"), { target: { value: "是否发布？" } });
+    fireEvent.click(sheet.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]?.[2].steps).toEqual([
+      expect.objectContaining({ kind: "human_gate", gate: expect.objectContaining({
+        type: "confirm", title: "是否发布？", respondent: "owner",
+      }) }),
+    ]);
   });
 
   it("新建空流程时可通过快捷入口一步添加并进入编辑", async () => {

@@ -9,6 +9,37 @@ func recorded(step Step, round int, output string) RunStep {
 	return RunStep{StepID: step.ID, Kind: step.Kind, Status: StatusSucceeded, Iteration: round, Output: output}
 }
 
+func TestShadowHumanApproval(t *testing.T) {
+	card := approval("review")
+	branch := Step{ID: "check", Kind: StepCondition, Condition: "gate.approved"}
+	pinned := runDefinition{Steps: []Step{card, branch}}
+	run := Run{Steps: []RunStep{recorded(card, 0, `{"decision":"cancelled","note":"confirmed"}`), recorded(branch, 0, "false")}}
+	branch.Condition = "gate.decision == cancelled"
+	got, err := compareShadow(run, pinned, Workflow{Steps: []Step{card, branch}})
+	if err != nil || got.Stopped != "" || got.FirstDivergence != 2 || got.After[0].Source != "sample" || !*got.After[1].Decision {
+		t.Fatal(got, err)
+	}
+	edited := approval("review")
+	edited.Gate["title"] = "Another release?"
+	got, err = compareShadow(run, pinned, Workflow{Steps: []Step{edited, branch}})
+	if err != nil || got.Stopped != "missing_sample" || len(got.After) != 1 || !got.After[0].Changed {
+		t.Fatal(got, err)
+	}
+}
+
+func TestShadowApprovalKeepsRecentEvidence(t *testing.T) {
+	task := Step{ID: "prepare", Kind: StepAgent}
+	card := approval("review")
+	branch := Step{ID: "check", Kind: StepCondition, Condition: "gate.approved"}
+	pinned := runDefinition{Steps: []Step{task, card, branch}}
+	run := Run{Steps: []RunStep{recorded(task, 0, strings.Repeat("旧", contextLimit)), recorded(card, 0, `{"decision":"confirmed","note":"今晚发布"}`), recorded(branch, 0, "true")}}
+	branch.Condition = "包含「今晚发布」"
+	got, err := compareShadow(run, pinned, Workflow{Steps: []Step{task, card, branch}})
+	if err != nil || got.Stopped != "" || got.After[2].EvidenceStep != 2 || !*got.After[2].Decision {
+		t.Fatal(got, err)
+	}
+}
+
 func TestShadowEvidenceAndDivergence(t *testing.T) {
 	a := Step{ID: "a", Kind: StepAgent, Instruction: "check"}
 	b := Step{ID: "b", Kind: StepHandoff, Note: "report"}

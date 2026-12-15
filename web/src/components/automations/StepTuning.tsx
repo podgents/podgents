@@ -14,6 +14,7 @@ import {
   UserRound,
 } from "lucide-react";
 
+import { GateEditor } from "./GateEditor";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { AddStepMenu, STEP_TONES, stepSummaryText } from "@/components/automations/StepFlow";
 import { TriggerEditorBody, triggerIcon } from "@/components/automations/TriggerPopover";
@@ -422,6 +423,10 @@ export function StepTuning({
           </>
         ) : null}
 
+        {step.kind === "human_gate" && step.gate ? (
+          <GateEditor gate={step.gate} disabled={disabled} onChange={(gate) => onChange({ gate })} />
+        ) : null}
+
         {step.kind === "handoff" ? (
           <>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -475,9 +480,15 @@ export function StepTuning({
         {step.kind === "condition" ? (
           <>
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={`step-condition-${step.id}`} className="text-tiny font-medium text-ink-3">
-                {t("automation.step.conditionLabel")}
-              </label>
+              <div className="flex items-center justify-between">
+                <label htmlFor={`step-condition-${step.id}`} className="text-tiny font-medium text-ink-3">
+                  {t("automation.step.conditionLabel")}
+                </label>
+                <button type="button" className="text-tiny text-brand-600 hover:underline" disabled={disabled}
+                  onClick={() => onChange({ condition: "gate.approved" })}>
+                  {t("automation.gate.approved")}
+                </button>
+              </div>
               <Textarea
                 ref={primaryFieldRef}
                 id={`step-condition-${step.id}`}

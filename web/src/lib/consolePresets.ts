@@ -247,6 +247,7 @@ export function buildFocusPresetWidgets(
           wf.enabled ||
           wf.last_run_status === "failed" ||
           wf.last_run_status === "running" ||
+          wf.last_run_status === "waiting" ||
           wf.last_run_status === "queued"
         );
       }
@@ -257,7 +258,7 @@ export function buildFocusPresetWidgets(
       const runScore =
         wf.last_run_status === "failed"
           ? 10000
-          : wf.last_run_status === "running"
+          : wf.last_run_status === "running" || wf.last_run_status === "waiting"
             ? 8000
             : wf.last_run_status === "queued"
               ? 6000

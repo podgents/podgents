@@ -229,6 +229,24 @@ func TestAutomationFieldUpdateKeepsUnmentionedFields(t *testing.T) {
 	}
 }
 
+func TestAutomationHumanGateStepsFile(t *testing.T) {
+	rec, config := recipeServer(t, storedRecipe)
+	path := filepath.Join(t.TempDir(), "steps.json")
+	data := []byte(`[{"kind":"human_gate","gate":{"type":"confirm","title":"Ship?","respondent":"owner"}},{"kind":"condition","condition":"gate.approved"}]`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := runCapture(t, []string{"automation", "update", "auto-1", "--steps-file", path, "--workspace", "ws-1", "--config", config, "--output", "json"})
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	steps := lastRequest(t, rec).Body["steps"].([]any)
+	gate := steps[0].(map[string]any)
+	if gate["kind"] != "human_gate" || gate["gate"].(map[string]any)["respondent"] != "owner" || steps[1].(map[string]any)["condition"] != "gate.approved" {
+		t.Fatal(steps)
+	}
+}
+
 // TestAutomationFieldUpdateChangesTriggerAndSteps checks the schedule flags switch the trigger mode
 // and that a step file replaces only the step tree.
 func TestAutomationFieldUpdateChangesTriggerAndSteps(t *testing.T) {
