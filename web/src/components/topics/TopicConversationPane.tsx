@@ -705,7 +705,7 @@ export function TopicConversationPane({
     if (!topic) return;
     try {
       await updateTopic(config, topic.id, { status }, topic.version);
-      conversation.actions.sync("delta");
+      await conversation.actions.sync("delta");
       onTopicMutated?.();
     } catch (error) {
       const failure = error instanceof ApiFailure ? error : null;

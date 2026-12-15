@@ -66,8 +66,8 @@ export function TopicDrawer() {
 
 function TopicDrawerHost({ drawer, topicId }: { drawer: TopicDrawerValue; topicId: string }) {
   const { t } = useI18n();
-  const { open, stageRequest, closeTopic, selectTopic } = drawer;
-  const [sidePanelExpanded, setSidePanelExpanded] = useState(Boolean(stageRequest));
+  const { open, defaultDetailOpen, stageRequest, closeTopic, selectTopic, notifyTopicMutated } = drawer;
+  const [sidePanelExpanded, setSidePanelExpanded] = useState(Boolean(stageRequest || defaultDetailOpen));
   const [topicTitle, setTopicTitle] = useState<string>("");
 
   useEffect(() => {
@@ -76,10 +76,10 @@ function TopicDrawerHost({ drawer, topicId }: { drawer: TopicDrawerValue; topicI
       setTopicTitle("");
       return;
     }
-    if (stageRequest) {
+    if (stageRequest || defaultDetailOpen) {
       setSidePanelExpanded(true);
     }
-  }, [open, stageRequest]);
+  }, [open, stageRequest, defaultDetailOpen]);
 
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) closeTopic(); }}>
@@ -105,10 +105,12 @@ function TopicDrawerHost({ drawer, topicId }: { drawer: TopicDrawerValue; topicI
           <Suspense fallback={<TopicDrawerFallback title={topicTitle || t("nav.topics")} onClose={closeTopic} />}>
             <TopicDrawerContent
               topicId={topicId}
+              defaultDetailOpen={defaultDetailOpen}
               stageRequest={stageRequest}
               onClose={closeTopic}
               onSelectTopic={selectTopic}
               onSidePanelChange={setSidePanelExpanded}
+              onTopicMutated={notifyTopicMutated}
               onTopicTitleChange={setTopicTitle}
             />
           </Suspense>
@@ -120,17 +122,21 @@ function TopicDrawerHost({ drawer, topicId }: { drawer: TopicDrawerValue; topicI
 
 function TopicDrawerContent({
   topicId,
+  defaultDetailOpen,
   stageRequest,
   onClose,
   onSelectTopic,
   onSidePanelChange,
+  onTopicMutated,
   onTopicTitleChange,
 }: {
   topicId: string;
+  defaultDetailOpen: boolean;
   stageRequest: TopicDrawerStageRequest | null;
   onClose: () => void;
   onSelectTopic: (topicId: string) => void;
   onSidePanelChange: (open: boolean) => void;
+  onTopicMutated: (topicId: string) => void;
   onTopicTitleChange: (title: string) => void;
 }) {
   const { t } = useI18n();
@@ -216,6 +222,10 @@ function TopicDrawerContent({
     [onTopicTitleChange],
   );
 
+  const handleTopicMutated = useCallback(() => {
+    onTopicMutated(topicId);
+  }, [onTopicMutated, topicId]);
+
   return (
     <>
       <TopicConversationPane
@@ -232,6 +242,7 @@ function TopicDrawerContent({
         projects={projects}
         projectName={(id) => projectNames.get(id)}
         canManageTopic={canManageTopic}
+        defaultDetailOpen={defaultDetailOpen}
         stageRequest={stageRequest}
         onSidePanelChange={onSidePanelChange}
         onExpandFullPage={handleExpandFullPage}
@@ -241,6 +252,7 @@ function TopicDrawerContent({
         onPreviewAttachment={handlePreviewAttachment}
         onDownloadAttachment={(attachment) => void handleDownloadAttachment(attachment)}
         onReloadMachines={machinesState.reload}
+        onTopicMutated={handleTopicMutated}
         onConversationLoaded={handleConversationLoaded}
       />
 

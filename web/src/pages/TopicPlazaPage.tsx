@@ -15,7 +15,6 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { memberName } from "@/components/settings/shared";
 import { PlazaCard, type PlazaMemberMeta } from "@/components/topics/PlazaCard";
-import { PlazaPeekSheet } from "@/components/topics/PlazaPeekSheet";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -43,6 +42,7 @@ import {
   type PlazaFilterState,
   type PlazaScope,
 } from "@/lib/topicPlaza";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 
 const PLAZA_PAGE_SIZE = 200;
@@ -59,6 +59,8 @@ export function TopicPlazaPage() {
   const { t } = useI18n();
   const session = useSession();
   const { toast } = useToast();
+  const topicDrawer = useOptionalTopicDrawer();
+  const activeDrawerTopicId = topicDrawer?.open ? topicDrawer.topicId : null;
   const metaState = useMeta(session.config);
   const stream = useEventStream(
     session.config,
@@ -77,7 +79,6 @@ export function TopicPlazaPage() {
   const streamCursorRef = useRef(0);
 
   const [cancelledOpen, setCancelledOpen] = useState(false);
-  const [peekTopicId, setPeekTopicId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropLane, setDropLane] = useState<TopicStatus | null>(null);
   const [landedId, setLandedId] = useState<string | null>(null);
@@ -201,7 +202,6 @@ export function TopicPlazaPage() {
     () => new Map((agentsState.data ?? []).map((agent) => [agent.id, agent])),
     [agentsState.data],
   );
-  const agentLookup = useCallback((agentId: string) => agentMap.get(agentId)?.name, [agentMap]);
   const agentAvatarLookup = useCallback((agentId: string) => agentMap.get(agentId)?.avatar, [agentMap]);
 
   const projectOptions = useMemo(() => {
@@ -233,9 +233,9 @@ export function TopicPlazaPage() {
     [currentUserId, agentsState.data],
   );
 
-  const peekTopic = useMemo(
-    () => (peekTopicId ? topics.find((item) => item.id === peekTopicId) ?? null : null),
-    [peekTopicId, topics],
+  useEffect(
+    () => topicDrawer?.subscribeTopicMutated(() => { void reload(); }),
+    [topicDrawer, reload],
   );
 
   const moveTopicStatus = useCallback(
@@ -331,7 +331,7 @@ export function TopicPlazaPage() {
   const cancelledTopics = grouped.cancelled;
 
   const openFullTopic = (id: string) => {
-    setPeekTopicId(null);
+    topicDrawer?.closeTopic();
     navigate(`topics/${id}`);
   };
 
@@ -598,7 +598,7 @@ export function TopicPlazaPage() {
                             key={topic.id}
                             topic={topic}
                             index={index}
-                            selected={peekTopicId === topic.id}
+                            selected={activeDrawerTopicId === topic.id}
                             manageable={canManage(topic)}
                             dragging={draggingId === topic.id}
                             landed={landedId === topic.id}
@@ -607,7 +607,7 @@ export function TopicPlazaPage() {
                             projectLabel={topic.project_id ? projectName(topic.project_id) : undefined}
                             memberLookup={memberLookup}
                             agentAvatarLookup={agentAvatarLookup}
-                            onPeek={(item) => setPeekTopicId(item.id)}
+                            onPeek={(item) => topicDrawer?.openTopic(item.id)}
                             onOpen={openFullTopic}
                             onStatusChange={(item, next) => void moveTopicStatus(item, next)}
                             onDragStart={handleDragStart}
@@ -666,7 +666,7 @@ export function TopicPlazaPage() {
                         key={topic.id}
                         topic={topic}
                         index={index}
-                        selected={peekTopicId === topic.id}
+                        selected={activeDrawerTopicId === topic.id}
                         manageable={canManage(topic)}
                         dragging={draggingId === topic.id}
                         landed={landedId === topic.id}
@@ -675,7 +675,7 @@ export function TopicPlazaPage() {
                         projectLabel={topic.project_id ? projectName(topic.project_id) : undefined}
                         memberLookup={memberLookup}
                         agentAvatarLookup={agentAvatarLookup}
-                        onPeek={(item) => setPeekTopicId(item.id)}
+                        onPeek={(item) => topicDrawer?.openTopic(item.id)}
                         onOpen={openFullTopic}
                         onStatusChange={(item, next) => void moveTopicStatus(item, next)}
                         onDragStart={handleDragStart}
@@ -706,22 +706,6 @@ export function TopicPlazaPage() {
           </div>
         </main>
       )}
-
-      <PlazaPeekSheet
-        topic={peekTopic}
-        config={session.config}
-        currentUserId={currentUserId}
-        canManage={peekTopic ? canManage(peekTopic) : false}
-        canReply={Boolean(peekTopic && session.can("collab.topic.message"))}
-        projectLabel={peekTopic?.project_id ? projectName(peekTopic.project_id) : undefined}
-        memberLookup={memberLookup}
-        agentLookup={agentLookup}
-        agentAvatarLookup={agentAvatarLookup}
-        onClose={() => setPeekTopicId(null)}
-        onOpenFull={openFullTopic}
-        onStatusChange={(item, next) => void moveTopicStatus(item, next)}
-        onReplied={() => void reload()}
-      />
     </div>
   );
 }

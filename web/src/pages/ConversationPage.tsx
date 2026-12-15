@@ -317,7 +317,6 @@ export function ConversationPage({
           config={session.config}
           stream={stream}
           currentUserId={currentUserId}
-          currentUserName={session.user?.display_name ?? null}
           agents={agentsState.data ?? []}
           members={members}
           machines={machinesState.data ?? []}
@@ -343,7 +342,6 @@ export function ConversationPage({
             replaceHash(`topics/${created.id}`);
           }}
           onOpenRun={(tId, rId) => navigate(`topics/${tId}/runs/${rId}`)}
-          onReloadMachines={machinesState.reload}
           onSetPinned={setTopicPinned}
           onSetArchived={setTopicArchived}
           onPreviewAttachment={openPreview}

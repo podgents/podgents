@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { TopicDrawer } from "@/components/shell/TopicDrawer";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { ToastProvider } from "@/components/ui/toast";
 import type { Message, Topic } from "@/lib/conversation";
@@ -23,6 +24,7 @@ import {
 } from "@/lib/topicLayout";
 import { ConversationPage } from "@/pages/ConversationPage";
 import { PreferencesProvider } from "@/providers/preferences";
+import { TopicDrawerProvider } from "@/providers/topicDrawer";
 import { UnreadProvider } from "@/providers/unread";
 import { typeInto } from "./editor";
 
@@ -202,15 +204,19 @@ vi.mock("@/hooks/useMembers", () => ({
   }),
 }));
 
-vi.mock("@/lib/session", () => ({
-  useSession: () => ({
+vi.mock("@/lib/session", () => {
+  const session = {
     status: "authenticated",
     user: { id: "u1", display_name: "陈鹏", email: "u1@example.com" },
     workspace: { id: "w1", name: "PodGents", role: "admin" },
     config: { baseUrl: "", workspaceId: "w1", token: "tok" },
     can: () => true,
-  }),
-}));
+  };
+  return {
+    useSession: () => session,
+    useOptionalSession: () => session,
+  };
+});
 
 function Harness() {
   const route = useRoute();
@@ -225,12 +231,15 @@ function Harness() {
             stallTimeoutMs={null}
             enabled={false}
           >
-            <SidebarProvider>
-              <ConversationPage
-                topicId={route.name === "topics" ? route.id : null}
-                creating={route.name === "topics" ? Boolean(route.creating) : false}
-              />
-            </SidebarProvider>
+            <TopicDrawerProvider scope="w1|u1">
+              <SidebarProvider>
+                <ConversationPage
+                  topicId={route.name === "topics" ? route.id : null}
+                  creating={route.name === "topics" ? Boolean(route.creating) : false}
+                />
+                <TopicDrawer />
+              </SidebarProvider>
+            </TopicDrawerProvider>
           </UnreadProvider>
         </ToastProvider>
       </I18nProvider>
@@ -876,8 +885,10 @@ describe("话题页离散网格视图与交互", () => {
 
     fireEvent.click(within(card1).getByRole("button", { name: "详情" }));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.querySelector(".chat-layout.no-rail")).toBeInTheDocument();
+    expect(dialog).toHaveAttribute("data-topic-drawer", "");
+    expect(dialog).toHaveAttribute("data-expanded", "true");
     expect(await within(dialog).findByRole("heading", { name: "集群网关限流改造", level: 1 })).toBeInTheDocument();
+    expect(dialog.querySelector(".chat-layout.no-rail")).toBeInTheDocument();
     expect(dialog.querySelector("[data-slot='topic-detail']")).toBeInTheDocument();
     expect(readTopicLayout("w1:u1")).toBe("cards");
 

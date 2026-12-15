@@ -9,7 +9,6 @@ import { ConsoleDesktopDock, type ZonePulseTone } from "@/components/console/Con
 import { WidgetGallerySheet } from "@/components/console/WidgetGallerySheet";
 import { clusterTone, machineTone } from "@/components/console/widgets/InfraWidgets";
 import { MonitoringPanelSheet } from "@/components/monitoring/MonitoringPanelSheet";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
 import { useWorkspaceAgentRuns } from "@/hooks/useAgentActivity";
 import { useAgents, useMachines, useProjects, useWorkGroups } from "@/hooks/useCatalog";
@@ -70,13 +69,11 @@ import { useSession } from "@/lib/session";
 import { resolveStatsRange, type StatsRangePreset } from "@/lib/stats";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
 import { useFormat } from "@/lib/useFormat";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import { useUnread } from "@/providers/unread";
 
 const NewTopicDialog = lazy(() =>
   import("@/components/topics/NewTopicDialog").then((module) => ({ default: module.NewTopicDialog })),
-);
-const TopicConversationPane = lazy(() =>
-  import("@/components/topics/TopicConversationPane").then((module) => ({ default: module.TopicConversationPane })),
 );
 const RunDetailDialog = lazy(() =>
   import("@/components/topics/RunDetailDialog").then((module) => ({ default: module.RunDetailDialog })),
@@ -100,6 +97,8 @@ export function ConsolePage() {
   const format = useFormat();
   const { toast } = useToast();
   const unread = useUnread();
+  const topicDrawer = useOptionalTopicDrawer();
+  const activeDrawerTopicId = topicDrawer?.open ? topicDrawer.topicId : null;
 
   const workspaceId = session.config.workspaceId ?? "";
   const userId = session.user?.id ?? "";
@@ -133,7 +132,6 @@ export function ConsolePage() {
   } | null>(null);
   const [deployTarget, setDeployTarget] = useState<{ app: App; environment: Environment } | null>(null);
   const [newTopicIntent, setNewTopicIntent] = useState<NewTopicIntent | null>(null);
-  const [topicSheet, setTopicSheet] = useState<{ id: string; detailOpen: boolean } | null>(null);
   const [runDialog, setRunDialog] = useState<{ topicId: string; runId: string } | null>(null);
   const [subtopicTarget, setSubtopicTarget] = useState<Topic | null>(null);
   const [previewState, setPreviewState] = useState<{
@@ -655,14 +653,23 @@ export function ConsolePage() {
       try {
         await updateTopic(session.config, item.id, { archived });
         topicsState.reload();
-        if (archived && topicSheet?.id === item.id) setTopicSheet(null);
+        if (archived && activeDrawerTopicId === item.id) topicDrawer?.closeTopic();
         toast({ message: t(archived ? "topics.archiveHint" : "topics.restoreHint") });
       } catch (error) {
         const failure = error instanceof ApiFailure ? error : null;
         toast({ message: localizeFailure(failure, "error.unknown"), tone: "error" });
       }
     },
-    [session.config, topicsState.reload, topicSheet?.id, toast, t, localizeFailure],
+    [session.config, topicsState.reload, activeDrawerTopicId, topicDrawer, toast, t, localizeFailure],
+  );
+
+  useEffect(
+    () =>
+      topicDrawer?.subscribeTopicMutated(() => {
+        topicsState.reload();
+        refreshThreads();
+      }),
+    [topicDrawer, topicsState.reload, refreshThreads],
   );
 
   const downloadAttachment = useCallback(
@@ -837,9 +844,9 @@ export function ConsolePage() {
       monitoringLabelFacets,
       members,
       stream,
-      activeTopicSheetId: topicSheet?.id ?? null,
+      activeTopicSheetId: activeDrawerTopicId,
       canManageTopic,
-      openTopicSheet: (id, detailOpen = false) => setTopicSheet({ id, detailOpen }),
+      openTopicSheet: (id, detailOpen = false) => topicDrawer?.openTopic(id, { detailOpen }),
       openRunDialog: (topicId, runId) => setRunDialog({ topicId, runId }),
       openSubtopicDialog: (topic) => setSubtopicTarget(topic),
       previewAttachment: (attachment, gallery) => setPreviewState({ attachment, gallery }),
@@ -886,7 +893,8 @@ export function ConsolePage() {
     statsSeries,
     stream,
     threads,
-    topicSheet?.id,
+    activeDrawerTopicId,
+    topicDrawer,
     topics,
     topicsState,
     workflows,
@@ -1108,53 +1116,6 @@ export function ConsolePage() {
         </Suspense>
       ) : null}
 
-      <Sheet open={Boolean(topicSheet)} onOpenChange={(open) => { if (!open) setTopicSheet(null); }}>
-        <SheetContent
-          side="right"
-          showClose={false}
-          className="tc-sheet-content flex w-[min(95vw,1120px)] max-w-none flex-col gap-0 overflow-hidden border-l border-line bg-surface p-0"
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>
-              {dataValue.topicsById.get(topicSheet?.id ?? "")?.title ?? t("chat.detail")}
-            </SheetTitle>
-            <SheetDescription>{t("topics.rail.description")}</SheetDescription>
-          </SheetHeader>
-          {topicSheet ? (
-            <Suspense fallback={null}>
-              <TopicConversationPane
-                embedded
-                config={session.config}
-                topicId={topicSheet.id}
-                stream={stream}
-                currentUserId={session.user?.id ?? null}
-                currentUserName={session.user?.display_name ?? null}
-                agents={agents}
-                members={members}
-                machines={machines}
-                groups={groups}
-                projects={projects}
-                projectName={(id) => dataValue.projectsById.get(id)?.name}
-                canManageTopic={canManageTopic}
-                defaultDetailOpen={topicSheet.detailOpen}
-                onClose={() => setTopicSheet(null)}
-                onSelectTopic={(nextId) =>
-                  setTopicSheet((curr) => (curr ? { ...curr, id: nextId } : { id: nextId, detailOpen: false }))
-                }
-                onOpenRun={(tId, rId) => setRunDialog({ topicId: tId, runId: rId })}
-                onPreviewAttachment={(attachment, gallery) => setPreviewState({ attachment, gallery })}
-                onDownloadAttachment={downloadAttachment}
-                onReloadMachines={machinesState.reload}
-                onTopicMutated={() => {
-                  topicsState.reload();
-                  refreshThreads();
-                }}
-              />
-            </Suspense>
-          ) : null}
-        </SheetContent>
-      </Sheet>
-
       {subtopicTarget ? (
         <Suspense fallback={null}>
           <SubtopicDialog
@@ -1167,7 +1128,7 @@ export function ConsolePage() {
             onCreated={(subtopic) => {
               setSubtopicTarget(null);
               topicsState.reload();
-              setTopicSheet({ id: subtopic.id, detailOpen: false });
+              topicDrawer?.openTopic(subtopic.id);
             }}
           />
         </Suspense>

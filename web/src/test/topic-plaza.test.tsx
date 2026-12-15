@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
+import { TopicDrawer } from "@/components/shell/TopicDrawer";
 import { TopicRailHarness } from "@/test/support/TopicRailHarness";
 import { ToastProvider } from "@/components/ui/toast";
 import type { Message, Topic } from "@/lib/conversation";
@@ -14,7 +15,9 @@ import {
 } from "@/lib/topicPlaza";
 import { TopicPlazaPage } from "@/pages/TopicPlazaPage";
 import { PreferencesProvider } from "@/providers/preferences";
+import { TopicDrawerProvider } from "@/providers/topicDrawer";
 import { UnreadProvider } from "@/providers/unread";
+import { typeInto } from "./editor";
 
 const mockListTopics = vi.fn();
 const mockGetTopic = vi.fn();
@@ -32,6 +35,10 @@ vi.mock("@/lib/conversation", async (importOriginal) => {
     listMessages: (...args: unknown[]) => mockListMessages(...args),
     updateTopic: (...args: unknown[]) => mockUpdateTopic(...args),
     postMessage: (...args: unknown[]) => mockPostMessage(...args),
+    listTopicWorkItems: vi.fn(async () => []),
+    listTopicRuns: vi.fn(async () => []),
+    listTopicResources: vi.fn(async () => []),
+    listOperations: vi.fn(async () => []),
   };
 });
 
@@ -65,6 +72,8 @@ vi.mock("@/hooks/useCatalog", () => ({
     failure: null,
     reload: vi.fn(),
   }),
+  useMachines: () => ({ data: [], loading: false, failure: null, reload: vi.fn() }),
+  useWorkGroups: () => ({ data: [], loading: false, failure: null, reload: vi.fn() }),
   useProjects: () => ({
     data: [{ id: "p1", name: "核心工作台" }],
     loading: false,
@@ -84,15 +93,19 @@ vi.mock("@/hooks/useMembers", () => ({
   }),
 }));
 
-vi.mock("@/lib/session", () => ({
-  useSession: () => ({
+vi.mock("@/lib/session", () => {
+  const session = {
     status: "authenticated",
     user: { id: "u1", display_name: "陈鹏", email: "u1@example.com" },
     workspace: { id: "w1", name: "PodGents", role: "admin" },
     config: { baseUrl: "", workspaceId: "w1", token: "tok" },
     can: () => true,
-  }),
-}));
+  };
+  return {
+    useSession: () => session,
+    useOptionalSession: () => session,
+  };
+});
 
 function makeTopic(overrides: Partial<Topic> & { id: string; title: string }): Topic {
   return {
@@ -189,7 +202,10 @@ function renderPlaza() {
       <I18nProvider available={["zh-CN", "en"]} preferred="zh-CN">
         <ToastProvider>
           <UnreadProvider config={{ baseUrl: "", workspaceId: "w1", token: "tok" }} scope="w1|u1" currentTopicId={null} stallTimeoutMs={null} enabled={false}>
-            <TopicPlazaPage />
+            <TopicDrawerProvider scope="w1|u1">
+              <TopicPlazaPage />
+              <TopicDrawer />
+            </TopicDrawerProvider>
           </UnreadProvider>
         </ToastProvider>
       </I18nProvider>
@@ -273,8 +289,27 @@ describe("TopicRail entry to Topic Plaza", () => {
 describe("TopicPlazaPage Kanban board", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    const topicStore = new Map(SAMPLE_TOPICS.map((item) => [item.id, { ...item }]));
+    const messageStore = new Map<string, Message[]>([
+      [
+        "t-other-public",
+        [
+          {
+            id: "m1",
+            topic_id: "t-other-public",
+            state: "processed",
+            sequence: 1,
+            author_kind: "user",
+            author_id: "u2",
+            body_format: "markdown",
+            body: "我们需要把高频抖动告警自动收敛",
+            created_at: "2026-11-27T05:30:00Z",
+          } satisfies Message,
+        ],
+      ],
+    ]);
     mockListTopics.mockImplementation((_config: unknown, query: { visibility?: string; participant_id?: string }) => {
-      let items = SAMPLE_TOPICS;
+      let items = [...topicStore.values()];
       if (query?.visibility === "public") {
         items = items.filter((item) => item.visibility === "public");
       }
@@ -286,44 +321,41 @@ describe("TopicPlazaPage Kanban board", () => {
       return Promise.resolve({ items, has_more: false });
     });
     mockGetTopic.mockImplementation((_config: unknown, id: string) => {
-      const found = SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0];
+      const found = topicStore.get(id) ?? SAMPLE_TOPICS[0];
       return Promise.resolve(found);
     });
-    mockListMessages.mockResolvedValue({
-      items: [
-        {
-          id: "m1",
-          topic_id: "t-other-public",
-          state: "processed",
-          sequence: 1,
-          author_kind: "user",
-          author_id: "u2",
-          body_format: "markdown",
-          body: "我们需要把高频抖动告警自动收敛",
-          created_at: "2026-11-27T05:30:00Z",
-        } satisfies Message,
-      ],
-      after_sequence: 0,
-      has_more: false,
-    });
+    mockListMessages.mockImplementation((_config: unknown, id: string) =>
+      Promise.resolve({
+        items: messageStore.get(id) ?? [],
+        after_sequence: 0,
+        has_more: false,
+      }),
+    );
     mockUpdateTopic.mockImplementation(
       (_config: unknown, id: string, patch: { status?: Topic["status"] }, ifMatch?: number) => {
-        const base = SAMPLE_TOPICS.find((item) => item.id === id) ?? SAMPLE_TOPICS[0]!;
+        const base = topicStore.get(id) ?? SAMPLE_TOPICS[0]!;
         const nextVersion = (ifMatch ?? base.version) + 1;
-        return Promise.resolve({ ...base, ...patch, version: nextVersion });
+        const updated = { ...base, ...patch, version: nextVersion };
+        topicStore.set(id, updated);
+        return Promise.resolve(updated);
       },
     );
-    mockPostMessage.mockResolvedValue({
-      id: "m2",
-      topic_id: "t-other-public",
-      state: "delivered",
-      sequence: 2,
-      author_kind: "user",
-      author_id: "u1",
-      body_format: "markdown",
-      body: "我来一起看看规则",
-      created_at: "2026-11-27T06:20:00Z",
-    } satisfies Message);
+    mockPostMessage.mockImplementation((_config: unknown, id: string, body: { body?: string }) => {
+      const existing = messageStore.get(id) ?? [];
+      const created: Message = {
+        id: `m-${existing.length + 1}`,
+        topic_id: id,
+        state: "delivered",
+        sequence: existing.length + 1,
+        author_kind: "user",
+        author_id: "u1",
+        body_format: "markdown",
+        body: body.body ?? "",
+        created_at: "2026-11-27T06:20:00Z",
+      };
+      messageStore.set(id, [...existing, created]);
+      return Promise.resolve(created);
+    });
   });
 
   it("shows workspace public topics in Kanban lanes and expands the cancelled rail", async () => {
@@ -372,14 +404,18 @@ describe("TopicPlazaPage Kanban board", () => {
     expect(await screen.findByText("旧版 Webhook 迁移方案")).toBeInTheDocument();
   });
 
-  it("uses the latest topic version across consecutive status updates inside the Quick Peek drawer", async () => {
+  it("uses the latest topic version across consecutive status updates inside the unified topic drawer", async () => {
     renderPlaza();
     const myCard = (await screen.findByText("重构部署流水线日志")).closest("article") as HTMLElement;
     fireEvent.click(myCard);
 
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAttribute("data-topic-drawer", "");
+    expect(await within(dialog).findByRole("heading", { name: "重构部署流水线日志", level: 1 })).toBeInTheDocument();
+
+    const header = dialog.querySelector(".chat-head") as HTMLElement;
     // First status change in the drawer uses version 1.
-    const firstTrigger = within(dialog).getByRole("button", { name: /待处理/ });
+    const firstTrigger = within(header).getByRole("button", { name: "状态 待处理" });
     firstTrigger.focus();
     fireEvent.keyDown(firstTrigger, { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "进行中" }));
@@ -388,7 +424,7 @@ describe("TopicPlazaPage Kanban board", () => {
     });
 
     // Second consecutive status change uses the incremented version 2 rather than the stale detail snapshot.
-    const secondTrigger = within(dialog).getByRole("button", { name: /进行中/ });
+    const secondTrigger = await within(header).findByRole("button", { name: "状态 进行中" });
     secondTrigger.focus();
     fireEvent.keyDown(secondTrigger, { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "已完成" }));
@@ -427,15 +463,18 @@ describe("TopicPlazaPage Kanban board", () => {
     expect(within(doneLane).getByText("重构部署流水线日志")).toBeInTheDocument();
   });
 
-  it("opens the Quick Peek drawer on card click and supports quick reply to join a public topic", async () => {
+  it("opens the unified topic drawer on card click, supports replying, and expands to the full topic page", async () => {
     renderPlaza();
     const otherCard = (await screen.findByText("多集群告警降噪策略")).closest("article") as HTMLElement;
     fireEvent.click(otherCard);
 
-    expect(await screen.findByText("我们需要把高频抖动告警自动收敛")).toBeInTheDocument();
-    const input = screen.getByPlaceholderText("说点什么并加入讨论…");
-    fireEvent.change(input, { target: { value: "我来一起看看规则" } });
-    fireEvent.submit(input.closest("form") as HTMLFormElement);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAttribute("data-topic-drawer", "");
+    expect(await within(dialog).findByText("我们需要把高频抖动告警自动收敛")).toBeInTheDocument();
+
+    const textbox = within(dialog).getByRole("textbox");
+    typeInto(textbox, "我来一起看看规则");
+    fireEvent.click(within(dialog).getByRole("button", { name: "发送" }));
 
     await waitFor(() => {
       expect(mockPostMessage).toHaveBeenCalledWith(
@@ -444,9 +483,9 @@ describe("TopicPlazaPage Kanban board", () => {
         expect.objectContaining({ body: "我来一起看看规则" }),
       );
     });
-    expect(await screen.findByText("我来一起看看规则")).toBeInTheDocument();
+    expect(await within(dialog).findByText("我来一起看看规则")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "参与话题" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "在完整话题页打开" }));
     expect(mockNavigate).toHaveBeenCalledWith("topics/t-other-public");
   });
 });
