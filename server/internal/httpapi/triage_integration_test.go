@@ -1016,6 +1016,18 @@ func TestTriageDismissFailures(t *testing.T) {
 		}
 	}
 
+	// Capture initial failure_version for pubRunID from triage before any dismissal.
+	initialOwnerTriage := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	pubRunItem, ok := hasTriageItem(initialOwnerTriage.Items, "failure:run:"+pubRunID)
+	if !ok {
+		t.Fatal("owner should see public failed run item")
+	}
+	pubRunFailure, _ := pubRunItem["failure"].(map[string]any)
+	pubRunVersion, _ := pubRunFailure["failure_version"].(string)
+	if pubRunVersion == "" {
+		t.Fatalf("expected non-empty failure_version on run failure item, got %+v", pubRunFailure)
+	}
+
 	// Non-creator member sees can_act=false on owner's automation failure and gets 403 when trying to dismiss it.
 	memberTriage := env.fetchTriage(memberToken, wsID, "kind=failure")
 	autoItem, ok := hasTriageItem(memberTriage.Items, "failure:automation:"+wfRunID)
@@ -1032,10 +1044,17 @@ func TestTriageDismissFailures(t *testing.T) {
 	})
 	expectStatus(t, nonMgrDismiss, http.StatusForbidden, "non-manager dismiss automation failure")
 
+	// Omitting failure_version for a run failure returns 400 invalid_argument.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
+		"source": "run",
+		"run_id": pubRunID,
+	}), http.StatusBadRequest, "dismiss run without failure_version")
+
 	// Non-participant member cannot dismiss private topic run failure (404 hides existence).
 	privRunDismiss := env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
-		"source": "run",
-		"run_id": privRunID,
+		"source":          "run",
+		"run_id":          privRunID,
+		"failure_version": "1:0",
 	})
 	expectStatus(t, privRunDismiss, http.StatusNotFound, "member dismiss private topic run failure")
 
@@ -1046,14 +1065,16 @@ func TestTriageDismissFailures(t *testing.T) {
 		"run_id":      wfRunID,
 	}), http.StatusForbidden, "restricted dismiss automation")
 	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", restrictedToken, map[string]any{
-		"source": "run",
-		"run_id": pubRunID,
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
 	}), http.StatusForbidden, "restricted dismiss run")
 
 	// Dismissing a succeeded run returns 409 conflict.
 	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
-		"source": "run",
-		"run_id": succeededRunID,
+		"source":          "run",
+		"run_id":          succeededRunID,
+		"failure_version": "1:0",
 	}), http.StatusConflict, "dismiss succeeded run")
 
 	// Owner dismisses the automation failure; item disappears while run status stays failed.
@@ -1079,14 +1100,16 @@ func TestTriageDismissFailures(t *testing.T) {
 		t.Fatalf("workflow run status after dismiss = %q, want %q", wfStatus, workflow.StatusFailed)
 	}
 
-	// Owner dismisses the public failed run; repeated call is idempotent.
+	// Owner dismisses the public failed run; repeated call with the same failure_version is idempotent.
 	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
-		"source": "run",
-		"run_id": pubRunID,
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
 	}), http.StatusOK, "dismiss public run failure")
 	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", ownerToken, map[string]any{
-		"source": "run",
-		"run_id": pubRunID,
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
 	}), http.StatusOK, "idempotent dismiss public run failure")
 
 	afterDismiss := env.fetchTriage(ownerToken, wsID, "kind=failure")
@@ -1114,7 +1137,8 @@ func TestTriageDismissFailures(t *testing.T) {
 		t.Fatal("newer failed run on previously dismissed automation should resurface in triage")
 	}
 
-	// Retrying a previously dismissed failed run clears its dismissal marker so a subsequent failure resurfaces.
+	// Retrying a previously dismissed failed run clears its dismissal marker so a subsequent failure resurfaces,
+	// and a stale card holding the old failure_version must not dismiss the newer failure.
 	retryResp := env.request(http.MethodPost, base+"/runs/"+pubRunID+"/retry", ownerToken, nil)
 	expectStatus(t, retryResp, http.StatusOK, "retry dismissed run")
 	var dismissedAt *time.Time
@@ -1123,5 +1147,51 @@ func TestTriageDismissFailures(t *testing.T) {
 	}
 	if dismissedAt != nil {
 		t.Fatalf("retrying a run should clear triage_dismissed_at, got %v", dismissedAt)
+	}
+
+	// Simulate the retried run failing again on attempt 2.
+	secondFailAt := now.Add(2 * time.Minute)
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE runs
+		SET state = 'failed', attempt_count = 2, failure_detail = 'second attempt failed', updated_at = $2
+		WHERE id = $1`, pubRunID, secondFailAt); err != nil {
+		t.Fatalf("fail retried run again: %v", err)
+	}
+
+	// Stale dismiss with the first failure's version must fail with 409 stale_failure_version and leave the new failure visible.
+	staleDismiss := env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": pubRunVersion,
+	})
+	expectStatus(t, staleDismiss, http.StatusConflict, "stale card cannot dismiss newer failure")
+	if errObj, _ := staleDismiss.body["error"].(map[string]any); errObj != nil {
+		details, _ := errObj["details"].(map[string]any)
+		if details["reason"] != "stale_failure_version" {
+			t.Fatalf("stale dismiss reason = %v, want stale_failure_version", details["reason"])
+		}
+	}
+
+	afterStale := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	newPubRunItem, ok := hasTriageItem(afterStale.Items, "failure:run:"+pubRunID)
+	if !ok {
+		t.Fatal("newer failure after retry must remain in triage after stale dismiss rejection")
+	}
+	newPubRunFailure, _ := newPubRunItem["failure"].(map[string]any)
+	newPubRunVersion, _ := newPubRunFailure["failure_version"].(string)
+	if newPubRunVersion == "" || newPubRunVersion == pubRunVersion {
+		t.Fatalf("new failure_version = %q, want a new value distinct from %q", newPubRunVersion, pubRunVersion)
+	}
+
+	// Dismissing with the refreshed failure_version succeeds and clears the newer failure.
+	expectStatus(t, env.request(http.MethodPost, base+"/triage/failures/dismiss", memberToken, map[string]any{
+		"source":          "run",
+		"run_id":          pubRunID,
+		"failure_version": newPubRunVersion,
+	}), http.StatusOK, "dismiss newer failure with refreshed failure_version")
+
+	afterFreshDismiss := env.fetchTriage(ownerToken, wsID, "kind=failure")
+	if _, stillThere := hasTriageItem(afterFreshDismiss.Items, "failure:run:"+pubRunID); stillThere {
+		t.Fatal("newer failure should be cleared after dismissing with matching failure_version")
 	}
 }

@@ -618,7 +618,7 @@ export function TriageCard({
   const fail = item.failure;
   const isAutomation = fail?.source === "automation";
   const reasonLine = fail?.failure_detail || fail?.failure_reason || item.subtitle || "";
-  const canDismiss = Boolean(fail?.run_id && (!isAutomation || fail.workflow_id));
+  const canDismiss = Boolean(fail?.run_id && (isAutomation ? fail.workflow_id : fail.failure_version));
 
   return (
     <article
@@ -689,6 +689,7 @@ export function TriageCard({
                       source: fail.source,
                       run_id: fail.run_id!,
                       workflow_id: fail.workflow_id,
+                      failure_version: fail.failure_version,
                     });
                   },
                   "triage.toast.failureDismissed",

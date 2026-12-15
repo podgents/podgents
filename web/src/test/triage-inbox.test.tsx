@@ -200,6 +200,7 @@ function sampleItems(): TriageItem[] {
         state: "failed",
         failure_reason: "executor_error",
         failure_detail: "exit code 1",
+        failure_version: "1:1765699440000000",
         retryable: true,
         attempt_count: 1,
       },
@@ -761,6 +762,69 @@ describe("Unified inbox triage integration", () => {
     expect(dismissRequests[1]).toEqual({
       source: "run",
       run_id: "run-9",
+      failure_version: "1:1765699440000000",
     });
+  });
+
+  it("refreshes the card instead of clearing it when dismissing a stale run failure returns 409", async () => {
+    const [, , , , baseRunFail] = sampleItems();
+    const newerRunFail: TriageItem = {
+      ...baseRunFail!,
+      subtitle: "exit code 2 (retry failed)",
+      failure: {
+        ...baseRunFail!.failure!,
+        failure_detail: "exit code 2 (retry failed)",
+        failure_version: "2:1765699500000000",
+        attempt_count: 2,
+      },
+    };
+
+    let currentItem = baseRunFail!;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/events/stream") || url.includes("/notifications/stream")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes("/notifications")) {
+        return emptyNotificationsResponse();
+      }
+      if (url.includes("/triage/failures/dismiss")) {
+        currentItem = newerRunFail;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: "conflict",
+              message_key: "error.conflict",
+              retryable: false,
+              schema_version: "v1",
+              details: { reason: "stale_failure_version", run_id: "run-9" },
+            },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/triage")) {
+        const res: TriageResponse = {
+          total: 1,
+          counts: { elevation: 0, takeover: 0, interaction: 0, alert: 0, failure: 1 },
+          items: [currentItem],
+          has_more: false,
+        };
+        return new Response(JSON.stringify(res), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    render(<InboxHarness />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 needing you/i }));
+
+    const card = (await screen.findByText("exit code 1")).closest("article") as HTMLElement;
+    const dismissBtn = Array.from(card.querySelectorAll("button")).find((btn) =>
+      /Dismiss/i.test(btn.textContent ?? ""),
+    );
+    expect(dismissBtn).toBeTruthy();
+    fireEvent.click(dismissBtn!);
+
+    expect(await screen.findByText("exit code 2 (retry failed)")).toBeInTheDocument();
   });
 });

@@ -2,6 +2,8 @@ package run
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,22 +11,28 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
+// FailureVersion returns an opaque version token identifying a specific failure occurrence on a run.
+func FailureVersion(attemptCount int, updatedAt time.Time) string {
+	return fmt.Sprintf("%d:%d", attemptCount, updatedAt.UTC().UnixMicro())
+}
+
 // PendingFailedRun summarizes an unresolved failed or unverified agent run on an active topic.
 type PendingFailedRun struct {
-	ID            string    `json:"id"`
-	TopicID       string    `json:"topic_id"`
-	TopicTitle    string    `json:"topic_title"`
-	AgentID       string    `json:"agent_id"`
-	AgentName     string    `json:"agent_name"`
-	AgentAvatar   string    `json:"agent_avatar,omitempty"`
-	State         string    `json:"state"`
-	FailureStage  string    `json:"failure_stage,omitempty"`
-	FailureReason string    `json:"failure_reason,omitempty"`
-	FailureDetail string    `json:"failure_detail,omitempty"`
-	Retryable     bool      `json:"retryable"`
-	AttemptCount  int       `json:"attempt_count"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID             string    `json:"id"`
+	TopicID        string    `json:"topic_id"`
+	TopicTitle     string    `json:"topic_title"`
+	AgentID        string    `json:"agent_id"`
+	AgentName      string    `json:"agent_name"`
+	AgentAvatar    string    `json:"agent_avatar,omitempty"`
+	State          string    `json:"state"`
+	FailureStage   string    `json:"failure_stage,omitempty"`
+	FailureReason  string    `json:"failure_reason,omitempty"`
+	FailureDetail  string    `json:"failure_detail,omitempty"`
+	FailureVersion string    `json:"failure_version,omitempty"`
+	Retryable      bool      `json:"retryable"`
+	AttemptCount   int       `json:"attempt_count"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 const (
@@ -120,6 +128,7 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 		}
 		item.CreatedAt = item.CreatedAt.UTC()
 		item.UpdatedAt = item.UpdatedAt.UTC()
+		item.FailureVersion = FailureVersion(item.AttemptCount, item.UpdatedAt)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -128,9 +137,14 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 	return out, total, nil
 }
 
-// DismissFailedRun marks a failed or unknown-outcome agent run as dismissed from the triage inbox
-// without altering its execution state or timestamps.
-func (s *Service) DismissFailedRun(ctx context.Context, workspaceID, runID, actorUserID string) error {
+// DismissFailedRun marks a specific failed or unknown-outcome agent run occurrence as dismissed
+// from the triage inbox without altering its execution state or timestamps.
+// Callers must pass expectedFailureVersion so a stale card cannot dismiss a newer failure after retry.
+func (s *Service) DismissFailedRun(ctx context.Context, workspaceID, runID, expectedFailureVersion, actorUserID string) error {
+	expectedFailureVersion = strings.TrimSpace(expectedFailureVersion)
+	if expectedFailureVersion == "" {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "failure_version"})
+	}
 	visible, err := s.loadRun(ctx, s.pool, workspaceID, runID, false)
 	if err != nil {
 		return err
@@ -155,6 +169,9 @@ func (s *Service) DismissFailedRun(ctx context.Context, workspaceID, runID, acto
 	}
 	if locked.State != string(v1.RunFailed) && locked.State != string(v1.RunUnknown) {
 		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "run_not_failed", "run_id": locked.ID})
+	}
+	if FailureVersion(locked.AttemptCount, locked.UpdatedAt) != expectedFailureVersion {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "stale_failure_version", "run_id": locked.ID})
 	}
 
 	now := s.now().UTC()

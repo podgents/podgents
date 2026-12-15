@@ -58,6 +58,7 @@ export interface TriageFailure {
   failure_stage?: string;
   failure_reason?: string;
   failure_detail?: string;
+  failure_version?: string;
   retryable?: boolean;
   attempt_count?: number;
   trigger?: string;
@@ -134,6 +135,7 @@ export interface DismissTriageFailureInput {
   source: "run" | "automation";
   run_id: string;
   workflow_id?: string;
+  failure_version?: string;
 }
 
 /** Dismisses a pending failed agent run or automation run from the triage inbox. */
