@@ -463,7 +463,62 @@ describe("TopicPlazaPage Kanban board", () => {
     expect(within(doneLane).getByText("重构部署流水线日志")).toBeInTheDocument();
   });
 
-  it("opens the unified topic drawer on card click, supports replying, and expands to the full topic page", async () => {
+  it("blocks duplicate status updates across header and detail while delta sync is still pending", async () => {
+    let releaseSync: (() => void) | null = null;
+    let getCount = 0;
+    const baseImpl = mockGetTopic.getMockImplementation()!;
+    mockGetTopic.mockImplementation(async (cfg: unknown, id: string) => {
+      getCount += 1;
+      if (id === "t-todo" && getCount === 2) {
+        await new Promise<void>((resolve) => {
+          releaseSync = resolve;
+        });
+      }
+      return baseImpl(cfg, id);
+    });
+
+    renderPlaza();
+    const myCard = (await screen.findByText("重构部署流水线日志")).closest("article") as HTMLElement;
+    fireEvent.click(myCard);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("heading", { name: "重构部署流水线日志", level: 1 })).toBeInTheDocument();
+    const header = dialog.querySelector(".chat-head") as HTMLElement;
+    const detail = dialog.querySelector("[data-slot='topic-detail']") as HTMLElement;
+
+    const headerTrigger = within(header).getByRole("button", { name: "状态 待处理" });
+    const detailTrigger = within(detail).getByRole("button", { name: "状态 待处理" });
+    headerTrigger.focus();
+    fireEvent.keyDown(headerTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "进行中" }));
+
+    // While delta sync is still pending, both triggers are disabled so no stale-version second write can fire.
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenCalledTimes(1);
+      expect(headerTrigger).toBeDisabled();
+      expect(detailTrigger).toBeDisabled();
+    });
+    fireEvent.click(headerTrigger);
+    fireEvent.click(detailTrigger);
+    expect(mockUpdateTopic).toHaveBeenCalledTimes(1);
+
+    // Once delta sync completes, both triggers re-enable and the next update sends version 2.
+    releaseSync!();
+    const updatedHeaderTrigger = await within(header).findByRole("button", { name: "状态 进行中" });
+    await waitFor(() => {
+      expect(updatedHeaderTrigger).not.toBeDisabled();
+      expect(within(detail).getByRole("button", { name: "状态 进行中" })).not.toBeDisabled();
+    });
+
+    updatedHeaderTrigger.focus();
+    fireEvent.keyDown(updatedHeaderTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "已完成" }));
+    await waitFor(() => {
+      expect(mockUpdateTopic).toHaveBeenNthCalledWith(2, expect.anything(), "t-todo", { status: "done" }, 2);
+    });
+  });
+
+  it("opens the unified topic drawer on card click, renders read-only status when unmanaged, supports replying, and expands to the split topic page", async () => {
     renderPlaza();
     const otherCard = (await screen.findByText("多集群告警降噪策略")).closest("article") as HTMLElement;
     fireEvent.click(otherCard);
@@ -471,6 +526,15 @@ describe("TopicPlazaPage Kanban board", () => {
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveAttribute("data-topic-drawer", "");
     expect(await within(dialog).findByText("我们需要把高频抖动告警自动收敛")).toBeInTheDocument();
+
+    // Non-participants see read-only status in both header and detail rather than clickable status menus.
+    expect(within(dialog).queryByRole("button", { name: /^状态/ })).toBeNull();
+    const headerStatus = dialog.querySelector(".chat-head .chat-status");
+    const detailStatus = dialog.querySelector("[data-slot='topic-detail'] .detail-chip.is-status");
+    expect(headerStatus?.tagName).toBe("SPAN");
+    expect(headerStatus).toHaveTextContent("进行中");
+    expect(detailStatus?.tagName).toBe("SPAN");
+    expect(detailStatus).toHaveTextContent("进行中");
 
     const textbox = within(dialog).getByRole("textbox");
     typeInto(textbox, "我来一起看看规则");
@@ -486,6 +550,6 @@ describe("TopicPlazaPage Kanban board", () => {
     expect(await within(dialog).findByText("我来一起看看规则")).toBeInTheDocument();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "在完整话题页打开" }));
-    expect(mockNavigate).toHaveBeenCalledWith("topics/t-other-public");
+    expect(mockNavigate).toHaveBeenCalledWith("topics/t-other-public?view=split");
   });
 });

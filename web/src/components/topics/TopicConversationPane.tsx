@@ -701,8 +701,12 @@ export function TopicConversationPane({
     }
   };
 
+  const [statusUpdating, setStatusUpdating] = useState(false);
+  const statusUpdatingRef = useRef(false);
   const changeStatus = async (status: TopicStatus) => {
-    if (!topic) return;
+    if (!topic || statusUpdatingRef.current) return;
+    statusUpdatingRef.current = true;
+    setStatusUpdating(true);
     try {
       await updateTopic(config, topic.id, { status }, topic.version);
       await conversation.actions.sync("delta");
@@ -710,6 +714,9 @@ export function TopicConversationPane({
     } catch (error) {
       const failure = error instanceof ApiFailure ? error : null;
       toast({ message: localizeFailure(failure, "error.unknown") });
+    } finally {
+      statusUpdatingRef.current = false;
+      setStatusUpdating(false);
     }
   };
 
@@ -1662,29 +1669,42 @@ export function TopicConversationPane({
                 )}
                 {topic || !embedded ? <span aria-hidden="true" className="chat-row-break" /> : null}
                 {topic ? (
-                  <TopicStatusMenu
-                    status={topic.status}
-                    onSelect={(status) => void changeStatus(status)}
-                    trigger={({ open }) => (
-                      <button
-                        type="button"
-                        aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
-                        aria-expanded={open}
-                        className={cn(
-                          badgeVariants({ variant: "outline" }),
-                          "chat-status group/status inline-flex h-7 cursor-pointer gap-1 rounded-full border-transparent bg-transparent px-1.5 text-mini font-medium text-ink-2 transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring hover:border-line hover:bg-surface-2 hover:text-ink desk:gap-1.5 desk:px-2.5",
-                          open && "border-line bg-surface-2 text-ink",
-                        )}
-                      >
-                        <TopicStatusIcon status={topic.status} />
-                        <span className="hidden desk:inline">{t(`topic.status.${topic.status}`)}</span>
-                        <ChevronDown
-                          className="hidden h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180 desk:inline"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    )}
-                  />
+                  canManage ? (
+                    <TopicStatusMenu
+                      status={topic.status}
+                      onSelect={(status) => void changeStatus(status)}
+                      trigger={({ open }) => (
+                        <button
+                          type="button"
+                          aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                          aria-expanded={open}
+                          disabled={statusUpdating}
+                          className={cn(
+                            badgeVariants({ variant: "outline" }),
+                            "chat-status group/status inline-flex h-7 cursor-pointer gap-1 rounded-full border-transparent bg-transparent px-1.5 text-mini font-medium text-ink-2 transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-ring hover:border-line hover:bg-surface-2 hover:text-ink disabled:pointer-events-none disabled:opacity-60 desk:gap-1.5 desk:px-2.5",
+                            open && "border-line bg-surface-2 text-ink",
+                          )}
+                        >
+                          <TopicStatusIcon status={topic.status} />
+                          <span className="hidden desk:inline">{t(`topic.status.${topic.status}`)}</span>
+                          <ChevronDown
+                            className="hidden h-3 w-3 flex-none text-ink-4 transition-transform duration-150 group-data-[state=open]/status:rotate-180 desk:inline"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      )}
+                    />
+                  ) : (
+                    <span
+                      className={cn(
+                        badgeVariants({ variant: "outline" }),
+                        "chat-status inline-flex h-7 gap-1 rounded-full border-transparent bg-transparent px-1.5 text-mini font-medium text-ink-2 desk:gap-1.5 desk:px-2.5",
+                      )}
+                    >
+                      <TopicStatusIcon status={topic.status} />
+                      <span className="hidden desk:inline">{t(`topic.status.${topic.status}`)}</span>
+                    </span>
+                  )
                 ) : null}
                 {topic ? (
                   <div className="presence">
@@ -2157,6 +2177,7 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            statusBusy={statusUpdating}
             decisions={topicDecisions}
             onCreateDecision={openCreateDecision}
             onEditDecision={openEditDecision}
@@ -2341,6 +2362,7 @@ export function TopicConversationPane({
             runHistory={runHistory}
             onOpenRun={(id) => onOpenRun(topic.id, id)}
             projectName={topic.project_id ? projectName(topic.project_id) : undefined}
+            statusBusy={statusUpdating}
             decisions={topicDecisions}
             onCreateDecision={() => {
               setDrawerOpen(false);

@@ -36,10 +36,12 @@ export function ConversationPage({
   topicId,
   runId = null,
   creating = false,
+  forcedLayout,
 }: {
   topicId: string | null;
   runId?: string | null;
   creating?: boolean;
+  forcedLayout?: TopicLayoutMode;
 }) {
   const { t } = useI18n();
   const session = useSession();
@@ -53,11 +55,12 @@ export function ConversationPage({
   // Filter conditions are shared by both rail instances; the running filter also narrows the server list.
   const [topicFilters, setTopicFilters] = useState<TopicFilters>(EMPTY_TOPIC_FILTERS);
   const layoutScope = `${session.config.workspaceId ?? ""}:${session.user?.id ?? ""}`;
-  const [layout, setLayout] = useState<TopicLayoutMode>(() => readTopicLayout(layoutScope));
+  const [preferredLayout, setPreferredLayout] = useState<TopicLayoutMode>(() => readTopicLayout(layoutScope));
+  const layout: TopicLayoutMode = forcedLayout ?? preferredLayout;
   // Tracks whether the current layout mounted via the View Transition API so CSS entrance fades do not double-run.
   const [layoutTransitioned, setLayoutTransitioned] = useState(false);
   useEffect(() => {
-    setLayout(readTopicLayout(layoutScope));
+    setPreferredLayout(readTopicLayout(layoutScope));
     setLayoutTransitioned(false);
   }, [layoutScope]);
   const changeLayout = useCallback(
@@ -65,8 +68,11 @@ export function ConversationPage({
       if (next === layout) return;
       const commit = (usedViewTransition: boolean) => {
         setLayoutTransitioned(usedViewTransition);
-        setLayout(next);
+        setPreferredLayout(next);
         writeTopicLayout(layoutScope, next);
+        if (forcedLayout && forcedLayout !== next) {
+          replaceHash(topicId ? `topics/${topicId}` : "topics");
+        }
       };
       const reduced =
         typeof document !== "undefined" &&
@@ -83,7 +89,7 @@ export function ConversationPage({
         commit(false);
       }
     },
-    [layout, layoutScope],
+    [layout, layoutScope, forcedLayout, topicId],
   );
 
   const activeSplitTopicId = layout === "split" ? topicId : null;
@@ -209,10 +215,13 @@ export function ConversationPage({
     [lastTopicScope, topicList.topics],
   );
 
-  const openTopic = useCallback((id: string) => {
-    setLocalCreating(false);
-    navigate(`topics/${id}`);
-  }, []);
+  const openTopic = useCallback(
+    (id: string) => {
+      setLocalCreating(false);
+      navigate(forcedLayout === "split" ? `topics/${id}?view=split` : `topics/${id}`);
+    },
+    [forcedLayout],
+  );
 
   const openNewTopic = useCallback(() => {
     setKeepUnselected(false);

@@ -210,7 +210,7 @@ function TopicDrawerContent({
   const handleExpandFullPage = useCallback(
     (id: string) => {
       onClose();
-      navigate(`topics/${id}`);
+      navigate(`topics/${id}?view=split`);
     },
     [onClose],
   );

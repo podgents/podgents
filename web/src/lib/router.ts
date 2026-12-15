@@ -47,7 +47,7 @@ export type Route =
   | { name: "new-workspace" }
   | { name: "welcome" }
   | { name: "console" }
-  | { name: "topics"; id: string | null; creating?: boolean }
+  | { name: "topics"; id: string | null; creating?: boolean; layout?: "split" }
   /** Workspace-wide topic Kanban board (`#/topics/plaza`). */
   | { name: "topic-plaza" }
   /** Single run detail (`#/topics/{topicId}/runs/{runId}`), opened as a dialog above the conversation. */
@@ -213,7 +213,11 @@ export function parseRoute(location: string): Route {
       if (tail === "new") return { name: "topics", id: null, creating: true };
       if (tail === "plaza") return { name: "topic-plaza" };
       if (tail && rest[0] === "runs" && rest[1]) return { name: "run", topicId: tail, runId: rest[1] };
-      return { name: "topics", id: tail || null };
+      return {
+        name: "topics",
+        id: tail || null,
+        ...(query.get("view") === "split" ? { layout: "split" as const } : {}),
+      };
     case "agents":
     case "agent":
       if (!tail) return { name: "agents" };

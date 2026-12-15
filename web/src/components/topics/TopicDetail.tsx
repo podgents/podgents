@@ -146,23 +146,30 @@ export function TopicDetail({
     <aside data-slot="topic-detail" className={cn("detail", className)} aria-label={t("chat.detail")}>
       <section className="detail-sec detail-who">
         <div className="detail-chips">
-          <TopicStatusMenu
-            status={topic.status}
-            onSelect={onStatusChange}
-            trigger={({ open }) => (
-              <button
-                type="button"
-                aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
-                aria-expanded={open}
-                disabled={statusBusy}
-                className="detail-chip is-status"
-              >
-                <TopicStatusIcon status={topic.status} />
-                <span>{t(`topic.status.${topic.status}`)}</span>
-                <ChevronDown className="chev" aria-hidden="true" />
-              </button>
-            )}
-          />
+          {canEdit ? (
+            <TopicStatusMenu
+              status={topic.status}
+              onSelect={onStatusChange}
+              trigger={({ open }) => (
+                <button
+                  type="button"
+                  aria-label={`${t("detail.status")} ${t(`topic.status.${topic.status}`)}`}
+                  aria-expanded={open}
+                  disabled={statusBusy}
+                  className="detail-chip is-status"
+                >
+                  <TopicStatusIcon status={topic.status} />
+                  <span>{t(`topic.status.${topic.status}`)}</span>
+                  <ChevronDown className="chev" aria-hidden="true" />
+                </button>
+              )}
+            />
+          ) : (
+            <span className="detail-chip is-status">
+              <TopicStatusIcon status={topic.status} />
+              <span>{t(`topic.status.${topic.status}`)}</span>
+            </span>
+          )}
 
           {canEdit && onOwnerChange ? (
             <Menu
