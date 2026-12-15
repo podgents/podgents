@@ -106,21 +106,25 @@ export default function ImagePreviewLightbox({
   }
 
   if (!ready) {
-    if (!showLoading) return null;
     return (
       <LightboxDialog
         onClose={onClose}
-        className="grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80"
+        autoFocus={showLoading}
+        className={showLoading ? "grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80" : undefined}
       >
-        <MosaicSpinner size={26} />
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("common.close")}
-          className="absolute right-3 top-3 grid size-10 place-items-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          <X className="ic" aria-hidden="true" />
-        </button>
+        {showLoading ? (
+          <>
+            <MosaicSpinner size={26} />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="absolute right-3 top-3 grid size-10 place-items-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            >
+              <X className="ic" aria-hidden="true" />
+            </button>
+          </>
+        ) : null}
       </LightboxDialog>
     );
   }
