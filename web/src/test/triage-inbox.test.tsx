@@ -666,4 +666,101 @@ describe("Unified inbox triage integration", () => {
     expect(stillThere).not.toBeNull();
     expect(stillThere?.value).toBe("entering MFA code");
   });
+
+  it("dismisses automation and agent run failures in place from the triage inbox", async () => {
+    const [, , , , runFail] = sampleItems();
+    const autoFail: TriageItem = {
+      id: "failure:automation:wf-run-1",
+      kind: "failure",
+      severity: "medium",
+      title: "Daily Product Sync",
+      subtitle: "control_plane_restarted",
+      link: "automations/wf-1",
+      can_act: true,
+      created_at: "2026-12-14T08:05:00Z",
+      failure: {
+        source: "automation",
+        run_id: "wf-run-1",
+        workflow_id: "wf-1",
+        workflow_name: "Daily Product Sync",
+        state: "failed",
+        failure_detail: "control_plane_restarted",
+        trigger: "schedule",
+      },
+    };
+
+    let activeItems: TriageItem[] = [autoFail, runFail!];
+    const dismissRequests: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/events/stream") || url.includes("/notifications/stream")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.includes("/notifications")) {
+        return emptyNotificationsResponse();
+      }
+      if (url.includes("/triage/failures/dismiss")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        dismissRequests.push(body);
+        activeItems = activeItems.filter((item) => item.failure?.run_id !== body.run_id);
+        return new Response(JSON.stringify({ dismissed: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/triage")) {
+        const res: TriageResponse = {
+          total: activeItems.length,
+          counts: { elevation: 0, takeover: 0, interaction: 0, alert: 0, failure: activeItems.length },
+          items: activeItems,
+          has_more: false,
+        };
+        return new Response(JSON.stringify(res), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    render(<InboxHarness />);
+    fireEvent.click(await screen.findByRole("button", { name: /2 needing you/i }));
+
+    const autoCard = (await screen.findByText("Daily Product Sync")).closest("article") as HTMLElement;
+    expect(autoCard).toBeTruthy();
+    expect(autoCard.textContent).toContain("Re-run");
+    expect(autoCard.textContent).toContain("Dismiss");
+
+    const autoDismissBtn = Array.from(autoCard.querySelectorAll("button")).find((btn) =>
+      /Dismiss/i.test(btn.textContent ?? ""),
+    );
+    expect(autoDismissBtn).toBeTruthy();
+    fireEvent.click(autoDismissBtn!);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Daily Product Sync")).not.toBeInTheDocument();
+    });
+    expect(dismissRequests[0]).toEqual({
+      source: "automation",
+      run_id: "wf-run-1",
+      workflow_id: "wf-1",
+    });
+
+    const runCard = (await screen.findByText("QA Runner")).closest("article") as HTMLElement;
+    expect(runCard).toBeTruthy();
+    expect(runCard.textContent).toContain("Retry");
+    expect(runCard.textContent).toContain("Dismiss");
+
+    const runDismissBtn = Array.from(runCard.querySelectorAll("button")).find((btn) =>
+      /Dismiss/i.test(btn.textContent ?? ""),
+    );
+    expect(runDismissBtn).toBeTruthy();
+    fireEvent.click(runDismissBtn!);
+
+    await waitFor(() => {
+      expect(screen.queryByText("QA Runner")).not.toBeInTheDocument();
+    });
+    expect(dismissRequests[1]).toEqual({
+      source: "run",
+      run_id: "run-9",
+    });
+  });
 });

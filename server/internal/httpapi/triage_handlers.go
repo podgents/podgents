@@ -578,7 +578,7 @@ func triageWorkflowFailureItem(item workflow.PendingFailedRun) triageItem {
 		Title:     firstNonEmpty(item.WorkflowName, item.WorkflowID),
 		Subtitle:  item.Error,
 		Link:      "automations/" + item.WorkflowID,
-		CanAct:    true,
+		CanAct:    item.CanManage,
 		CreatedAt: formatTimeUTC(item.FinishedAt),
 		Failure: &triageFailureDetail{
 			Source:        "automation",
@@ -593,6 +593,76 @@ func triageWorkflowFailureItem(item workflow.PendingFailedRun) triageItem {
 		sortKindRank: 5,
 		sortTime:     item.FinishedAt,
 	}
+}
+
+type dismissTriageFailureRequest struct {
+	Source     string `json:"source"`
+	RunID      string `json:"run_id"`
+	WorkflowID string `json:"workflow_id,omitempty"`
+}
+
+// handleDismissTriageFailure clears a pending failed agent run or automation run from the triage inbox
+// without triggering a retry or mutating the underlying execution history.
+func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Request) {
+	principal, ok := principalFrom(r.Context())
+	if !ok {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrUnauthorized, nil))
+		return
+	}
+	workspaceID := pathParam(r, "workspace_id")
+
+	var body dismissTriageFailureRequest
+	if err := decodeBody(r, &body); err != nil {
+		s.failErr(w, r, err)
+		return
+	}
+	source := strings.ToLower(strings.TrimSpace(body.Source))
+	runID := strings.TrimSpace(body.RunID)
+	workflowID := strings.TrimSpace(body.WorkflowID)
+
+	if runID == "" {
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "run_id"}))
+		return
+	}
+
+	switch source {
+	case "automation":
+		if s.Workflows == nil {
+			s.failErr(w, r, s.serviceUnavailable())
+			return
+		}
+		if err := s.authorize(r, v1.PermAutomationManage, ""); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+		if workflowID == "" {
+			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workflow_id"}))
+			return
+		}
+		if err := s.Workflows.DismissFailedRun(r.Context(), workspaceID, workflowID, runID, principal.UserID); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	case "run":
+		if s.Runs == nil {
+			s.failErr(w, r, s.serviceUnavailable())
+			return
+		}
+		if err := s.authorize(r, v1.PermTopicMessage, ""); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+		if err := s.Runs.DismissFailedRun(r.Context(), workspaceID, runID, principal.UserID); err != nil {
+			s.failErr(w, r, err)
+			return
+		}
+	default:
+		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "source"}))
+		return
+	}
+
+	setCorrelationHeaders(w, r)
+	writeJSON(w, http.StatusOK, map[string]any{"dismissed": true})
 }
 
 func interactionBlockTitle(block topic.MessageBlock, fallback string) string {

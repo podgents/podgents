@@ -38,6 +38,7 @@ const pendingFailedRunsCTE = `
 				r.id, r.topic_id, r.agent_id, r.state,
 				r.failure_stage, r.failure_reason, r.failure_detail,
 				r.retryable, r.attempt_count, r.created_at, r.updated_at,
+				r.triage_dismissed_at,
 				t.title AS topic_title
 			FROM runs r
 			INNER JOIN topics t ON t.workspace_id = r.workspace_id AND t.id = r.topic_id
@@ -78,6 +79,7 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 			SELECT COUNT(*)::int
 			FROM latest_runs lr
 			WHERE lr.state IN ('failed', 'unknown')
+			  AND lr.triage_dismissed_at IS NULL
 			  AND lr.updated_at >= $3`, workspaceID, viewerID, since).Scan(&total); err != nil {
 			return nil, 0, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
@@ -94,6 +96,7 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 		FROM latest_runs lr
 		LEFT JOIN agents a ON a.workspace_id = $1 AND a.id = lr.agent_id
 		WHERE lr.state IN ('failed', 'unknown')
+		  AND lr.triage_dismissed_at IS NULL
 		  AND lr.updated_at >= $3
 		ORDER BY lr.updated_at DESC, lr.id::text ASC
 		LIMIT $4`, workspaceID, viewerID, since, limit)
@@ -123,4 +126,48 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 		return nil, 0, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return out, total, nil
+}
+
+// DismissFailedRun marks a failed or unknown-outcome agent run as dismissed from the triage inbox
+// without altering its execution state or timestamps.
+func (s *Service) DismissFailedRun(ctx context.Context, workspaceID, runID, actorUserID string) error {
+	visible, err := s.loadRun(ctx, s.pool, workspaceID, runID, false)
+	if err != nil {
+		return err
+	}
+	canView, err := s.topics.CanViewTopic(ctx, workspaceID, visible.TopicID, actorUserID)
+	if err != nil {
+		return err
+	}
+	if !canView {
+		return notFound()
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return unavailable()
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	locked, err := s.loadRun(ctx, tx, workspaceID, runID, true)
+	if err != nil {
+		return err
+	}
+	if locked.State != string(v1.RunFailed) && locked.State != string(v1.RunUnknown) {
+		return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "run_not_failed", "run_id": locked.ID})
+	}
+
+	now := s.now().UTC()
+	if _, err := tx.Exec(ctx, `
+		UPDATE runs
+		SET triage_dismissed_at = coalesce(triage_dismissed_at, $3),
+		    triage_dismissed_by = coalesce(triage_dismissed_by, nullif($4, '')::uuid)
+		WHERE workspace_id = $1 AND id = $2 AND state IN ('failed', 'unknown')`,
+		workspaceID, locked.ID, now, actorUserID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return nil
 }
