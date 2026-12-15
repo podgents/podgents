@@ -210,6 +210,8 @@ describe("运行记录", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
 
       expect(screen.getByText("B 自动化最新结果。")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /已完成/ })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /失败/ })).toBeNull();
       expect(screen.queryByText("workflow: run timed out")).toBeNull();
     } finally {
       listMock.mockResolvedValue([FAILED, SUCCEEDED]);
