@@ -12,7 +12,16 @@ import type { MessageAttachment } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { useReducedMotion } from "@/providers/preferences";
 import { imageAttachmentsOf, useAttachmentUrls } from "./AttachmentPreview";
+import { LightboxDialog } from "./LightboxDialog";
 import { PreviewModal } from "./PreviewModal";
+
+const LIGHTBOX_NO_SCROLL = { disabled: true } as const;
+const LIGHTBOX_CONTROLLER = { closeOnEscape: false } as const;
+const LIGHTBOX_PORTAL_CONTAINER = {
+  role: "presentation",
+  "aria-modal": undefined,
+  "aria-label": undefined,
+} as const;
 
 export interface ImagePreviewLightboxProps {
   attachment: MessageAttachment;
@@ -65,6 +74,7 @@ export default function ImagePreviewLightbox({
   );
   const [current, setCurrent] = useState<number | null>(null);
   const [showLoading, setShowLoading] = useState(false);
+  const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
   const activeIndex = current ?? startIndex;
   const currentAttachment = visible[activeIndex] ?? attachment;
   const onView = useCallback(({ index }: { index: number }) => setCurrent(index), []);
@@ -73,6 +83,10 @@ export default function ImagePreviewLightbox({
   const plugins = useMemo(() => (single ? [Zoom] : [Zoom, Counter]), [single]);
   // A one-image gallery has nowhere to page, so the arrows and the counter would only add noise.
   const render = useMemo(() => (single ? { buttonPrev: () => null, buttonNext: () => null } : undefined), [single]);
+  const portal = useMemo(
+    () => (portalRoot ? { root: portalRoot, container: LIGHTBOX_PORTAL_CONTAINER } : undefined),
+    [portalRoot],
+  );
 
   useEffect(() => {
     if (ready || clickedFailed) {
@@ -83,15 +97,6 @@ export default function ImagePreviewLightbox({
     return () => window.clearTimeout(timer);
   }, [ready, clickedFailed]);
 
-  useEffect(() => {
-    if (ready || clickedFailed || !showLoading) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [ready, clickedFailed, showLoading, onClose]);
-
   if (clickedFailed) {
     return (
       <PreviewModal attachment={attachment} onClose={onClose} onDownload={onDownload}>
@@ -101,24 +106,26 @@ export default function ImagePreviewLightbox({
   }
 
   if (!ready) {
-    if (!showLoading) return null;
     return (
-      <div
-        className="fixed inset-0 z-[9999] grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("chat.viewer.lightbox")}
+      <LightboxDialog
+        onClose={onClose}
+        autoFocus={showLoading}
+        className={showLoading ? "grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80" : undefined}
       >
-        <MosaicSpinner size={26} />
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t("common.close")}
-          className="absolute right-3 top-3 grid size-10 place-items-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-        >
-          <X className="ic" aria-hidden="true" />
-        </button>
-      </div>
+        {showLoading ? (
+          <>
+            <MosaicSpinner size={26} />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="absolute right-3 top-3 grid size-10 place-items-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+            >
+              <X className="ic" aria-hidden="true" />
+            </button>
+          </>
+        ) : null}
+      </LightboxDialog>
     );
   }
 
@@ -136,33 +143,41 @@ export default function ImagePreviewLightbox({
   );
 
   return (
-    <Lightbox
-      open
-      close={onClose}
-      index={startIndex}
-      slides={slides}
-      plugins={plugins}
-      render={render}
-      className="attachment-lightbox"
-      labels={{
-        Previous: t("chat.viewer.previous"),
-        Next: t("chat.viewer.next"),
-        Close: t("common.close"),
-        Lightbox: t("chat.viewer.lightbox"),
-        Slide: t("chat.viewer.slide"),
-        "Photo gallery": t("chat.viewer.gallery"),
-        "{index} of {total}": t("chat.viewer.imageIndex", { index: "{index}", total: "{total}" }),
-        "Zoom in": t("chat.viewer.zoomIn"),
-        "Zoom out": t("chat.viewer.zoomOut"),
-      }}
-      toolbar={{ buttons: [downloadButton, "close"] }}
-      carousel={{ finite: single, padding: "16px", spacing: "24px", imageFit: "contain" }}
-      animation={
-        reducedMotion
-          ? { fade: 0, swipe: 0, navigation: 0 }
-          : { fade: 220, swipe: 320, navigation: 240 }
-      }
-      on={handlers}
-    />
+    <LightboxDialog onClose={onClose} autoFocus={false}>
+      <div ref={setPortalRoot} className="h-full w-full" />
+      {portal ? (
+        <Lightbox
+          open
+          close={onClose}
+          index={startIndex}
+          slides={slides}
+          plugins={plugins}
+          render={render}
+          className="attachment-lightbox"
+          portal={portal}
+          noScroll={LIGHTBOX_NO_SCROLL}
+          controller={LIGHTBOX_CONTROLLER}
+          labels={{
+            Previous: t("chat.viewer.previous"),
+            Next: t("chat.viewer.next"),
+            Close: t("common.close"),
+            Lightbox: t("chat.viewer.lightbox"),
+            Slide: t("chat.viewer.slide"),
+            "Photo gallery": t("chat.viewer.gallery"),
+            "{index} of {total}": t("chat.viewer.imageIndex", { index: "{index}", total: "{total}" }),
+            "Zoom in": t("chat.viewer.zoomIn"),
+            "Zoom out": t("chat.viewer.zoomOut"),
+          }}
+          toolbar={{ buttons: [downloadButton, "close"] }}
+          carousel={{ finite: single, padding: "16px", spacing: "24px", imageFit: "contain" }}
+          animation={
+            reducedMotion
+              ? { fade: 0, swipe: 0, navigation: 0 }
+              : { fade: 220, swipe: 320, navigation: 240 }
+          }
+          on={handlers}
+        />
+      ) : null}
+    </LightboxDialog>
   );
 }

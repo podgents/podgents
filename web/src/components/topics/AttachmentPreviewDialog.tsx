@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { RotateCcw, X } from "lucide-react";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -16,6 +16,7 @@ import {
   useAttachmentText,
   useAttachmentUrl,
 } from "./AttachmentPreview";
+import { LightboxDialog } from "./LightboxDialog";
 import { Markdown } from "./Markdown";
 import { PreviewModal } from "./PreviewModal";
 
@@ -69,21 +70,10 @@ export function AttachmentPreviewDialog({
 function ViewerLoading({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
 
-  // A chunk that never arrives must not trap the page: the overlay is closable like the viewer.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
-
   return (
-    <div
-      className="fixed inset-0 z-[9999] grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("chat.viewer.lightbox")}
+    <LightboxDialog
+      onClose={onClose}
+      className="grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80"
     >
       <MosaicSpinner size={26} />
       <button
@@ -94,7 +84,7 @@ function ViewerLoading({ onClose }: { onClose: () => void }) {
       >
         <X className="ic" aria-hidden="true" />
       </button>
-    </div>
+    </LightboxDialog>
   );
 }
 
