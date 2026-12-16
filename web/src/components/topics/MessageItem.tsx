@@ -243,7 +243,10 @@ export function MessageItem({
           ) : null}
         </MessageHeader>
 
-        <MessageCard variant={mine ? "mine" : isAgent ? "agent" : "user"}>
+        <MessageCard
+          variant={mine ? "mine" : isAgent ? "agent" : "user"}
+          className={cn(!failure && message.blocks && message.blocks.length > 0 && "w-full")}
+        >
           {failure ? (
             <div className="flex flex-col gap-1 rounded-xl border border-line-soft bg-surface-2 px-3.5 py-2.5">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-small text-ink-2">

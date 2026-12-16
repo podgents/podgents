@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import { MessageBlocks } from "@/components/topics/MessageBlocks";
+import { MessageItem } from "@/components/topics/MessageItem";
 import { Markdown } from "@/components/topics/Markdown";
+import { buildDirectory } from "@/components/topics/directory";
 import { ToastProvider } from "@/components/ui/toast";
 import type { Message } from "@/lib/conversation";
 import { I18nProvider } from "@/lib/i18n";
@@ -433,5 +435,39 @@ describe("Confirm, Actions, DataViz, and Engineering blocks", () => {
     const kvCard = container.querySelector('[data-rich-block="key_value"]');
     expect(kvCard).toHaveClass("rich-block-container");
     expect(kvCard?.querySelector("dl")).toHaveClass("grid-cols-1");
+  });
+
+  it("expands human message bubbles to full available width when rendering container-queried blocks", () => {
+    const directory = buildDirectory(null, [], []);
+    const humanBlockMsg = makeRichMessage(
+      [
+        {
+          id: "kv_human",
+          type: "key_value",
+          items: [{ label: "Env", value: "prod" }],
+        },
+      ],
+      {
+        author_kind: "user",
+        author_id: "user-1",
+        body: "",
+      },
+    );
+
+    const { container } = render(
+      <Wrapper>
+        <MessageItem
+          message={humanBlockMsg}
+          directory={directory}
+          currentUserId="user-1"
+          runs={[]}
+          onDownload={vi.fn()}
+        />
+      </Wrapper>,
+    );
+
+    const card = container.querySelector('[data-slot="message-card"]');
+    expect(card).toHaveClass("w-full");
+    expect(card).not.toHaveClass("w-fit");
   });
 });
