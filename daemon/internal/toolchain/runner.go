@@ -705,16 +705,18 @@ func (r *Run) markTurnCompleted() bool {
 }
 
 type runState struct {
-	session      string
-	result       strings.Builder
-	usage        Usage
-	stderr       strings.Builder
-	toolNames    map[string]string
-	toolStarted  map[string]bool
-	toolFinished map[string]bool
-	stepUsages   map[int]Usage
-	jsonBuf      strings.Builder
-	failure      string
+	session       string
+	result        strings.Builder
+	usage         Usage
+	stderr        strings.Builder
+	toolNames     map[string]string
+	toolStarted   map[string]bool
+	toolFinished  map[string]bool
+	planToolCalls map[string]bool
+	lastPlanKey   string
+	stepUsages    map[int]Usage
+	jsonBuf       strings.Builder
+	failure       string
 	// completed records that the turn-completed event was sent; duplicate
 	// completion signals are not forwarded.
 	completed              bool
@@ -729,11 +731,59 @@ type runState struct {
 
 func newRunState() *runState {
 	return &runState{
-		toolNames:    map[string]string{},
-		toolStarted:  map[string]bool{},
-		toolFinished: map[string]bool{},
-		stepUsages:   map[int]Usage{},
+		toolNames:     map[string]string{},
+		toolStarted:   map[string]bool{},
+		toolFinished:  map[string]bool{},
+		planToolCalls: map[string]bool{},
+		stepUsages:    map[int]Usage{},
 	}
+}
+
+func (r *Run) markPlanToolCall(id string) {
+	if r == nil || id == "" {
+		return
+	}
+	r.mu.Lock()
+	if r.state != nil {
+		if r.state.planToolCalls == nil {
+			r.state.planToolCalls = map[string]bool{}
+		}
+		r.state.planToolCalls[id] = true
+	}
+	r.mu.Unlock()
+}
+
+func (r *Run) isPlanToolCall(id string) bool {
+	if r == nil || id == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == nil {
+		return false
+	}
+	return r.state.planToolCalls[id]
+}
+
+// recordPlan deduplicates consecutive identical plan snapshots for the same run.
+func (r *Run) recordPlan(plan *Plan) bool {
+	key := planDigest(plan)
+	if key == "" {
+		return false
+	}
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == nil {
+		return true
+	}
+	if r.state.lastPlanKey == key {
+		return false
+	}
+	r.state.lastPlanKey = key
+	return true
 }
 
 func (r *Run) markToolStarted(id string) bool {

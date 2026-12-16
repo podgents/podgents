@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, CircleStop, Clock, History, Square, TriangleAlert } from "lucide-react";
 
+import { RunPlanView } from "@/components/ai-elements/plan";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { Tool, ToolBlock, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
@@ -21,7 +22,18 @@ import { formatDuration, formatTokens, usageTotal } from "@/lib/conversationForm
 import { isActiveRun, type Run, type RunState } from "@/lib/conversation";
 import { cn } from "@/lib/cn";
 import type { Directory } from "./directory";
-import { buildRunSteps, groupRunSteps, linePreview, parseToolIdleMarker, stepDurationMs, splitToolText, toolStepSilentMs, type ProcessBlock } from "./runLogSteps";
+import {
+  buildRunSteps,
+  groupRunSteps,
+  latestRunPlan,
+  linePreview,
+  parseToolIdleMarker,
+  planProgress,
+  stepDurationMs,
+  splitToolText,
+  toolStepSilentMs,
+  type ProcessBlock,
+} from "./runLogSteps";
 import { toolState } from "./stepState";
 import { toolIcon } from "./toolIcon";
 import { useRunLog, type RunLogView } from "./useRunLog";
@@ -122,7 +134,14 @@ export function RunActivity({
     enabled: Boolean(config) && (active || open),
     tailLimit: 120,
   });
-  const steps = useMemo(() => groupRunSteps(buildRunSteps(log.chunks)), [log.chunks]);
+  // Chunks arriving from useRunLog are already redacted once on ingestion.
+  const rawSteps = useMemo(() => buildRunSteps(log.chunks), [log.chunks]);
+  const latestPlan = useMemo(() => latestRunPlan(rawSteps), [rawSteps]);
+  const steps = useMemo(() => groupRunSteps(rawSteps), [rawSteps]);
+  const processSteps = useMemo(
+    () => steps.filter((block): block is Exclude<ProcessBlock, { kind: "plan" }> => block.kind !== "plan"),
+    [steps],
+  );
   const thresholdMs = resolveToolStallThresholdMs(stallThresholdMs);
   const latestChunkMs = useMemo(() => {
     let latest = Number.NaN;
@@ -242,6 +261,15 @@ export function RunActivity({
           </Button>
         ) : null}
       </div>
+      {latestPlan && (active || open) ? (
+        <RunPlanView
+          plan={latestPlan}
+          active={active}
+          defaultOpen
+          variant="embedded"
+          className="border-t border-line-soft px-2.5 py-1.5"
+        />
+      ) : null}
       {!open && latestStalled ? (
         <ToolStallNotice
           minutes={latestStalled.minutes}
@@ -252,22 +280,22 @@ export function RunActivity({
         />
       ) : null}
       <CollapsibleContent className="min-w-0 overflow-hidden outline-none data-[state=open]:animate-none">
-        <div
-          className="flex min-w-0 flex-col gap-0.5 border-t border-line-soft px-2.5 py-2"
-          data-slot="run-process"
-        >
-          {open ? (
+        {open && (processSteps.length > 0 || !latestPlan || log.loading || Boolean(log.failure)) ? (
+          <div
+            className="flex min-w-0 flex-col gap-0.5 border-t border-line-soft px-2.5 py-2"
+            data-slot="run-process"
+          >
             <RunProcess
               log={log}
-              steps={steps}
+              steps={processSteps}
               active={active}
               stalledSteps={stalledSteps}
               onKeepWaiting={keepWaiting}
               onCancel={onStop}
               onOpenRun={onOpenRun}
             />
-          ) : null}
-        </div>
+          </div>
+        ) : null}
       </CollapsibleContent>
     </TraceCollapsible>
   );
@@ -301,6 +329,11 @@ function liveStep(blocks: readonly ProcessBlock[]): LiveLine | null {
   if (block.kind === "tool") {
     const { name, summary } = splitToolText(block.step.text, block.step.tool);
     return summary ? { key: block.key, name, text: summary } : { key: block.key, name };
+  }
+  if (block.kind === "plan") {
+    const { completed, total, activeStep } = planProgress(block.plan);
+    const text = activeStep ? activeStep.activeForm || activeStep.title : `${completed}/${total}`;
+    return text ? { key: block.key, text } : null;
   }
   const text = linePreview(block.step.text.replace(/^!\s*/, ""));
   return text ? { key: block.key, text } : null;
@@ -353,7 +386,7 @@ function RunProcess({
   onOpenRun,
 }: {
   log: RunLogView
-  steps: ProcessBlock[]
+  steps: Exclude<ProcessBlock, { kind: "plan" }>[]
   active: boolean
   stalledSteps: Map<string, { minutes: number; idleWait?: string }>
   onKeepWaiting: (stepKey: string) => void
@@ -436,7 +469,7 @@ function ProcessStep({
   onKeepWaiting,
   onCancel,
 }: {
-  block: ProcessBlock
+  block: Exclude<ProcessBlock, { kind: "plan" }>
   active: boolean
   latest: boolean
   stall?: { minutes: number; idleWait?: string }

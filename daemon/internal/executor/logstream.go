@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"time"
@@ -22,6 +23,9 @@ const (
 	logFlushInterval = 600 * time.Millisecond
 	// logChunkBytes is the per-chunk byte limit; larger content is split by line/byte.
 	logChunkBytes = 4000
+	// planLogMaxBytes caps serialized plan markers below logChunkBytes so a plan snapshot never splits across chunks.
+	planLogMaxBytes = 3800
+	planLogPrefix   = "!plan:"
 	// logMaxChunksPerAttempt is the hard per-attempt chunk cap (roughly several MB of text), only to stop
 	// runaway output; normal runs never reach it, and hitting it emits a single truncation notice.
 	logMaxChunksPerAttempt = 20000
@@ -63,7 +67,12 @@ func newRunLogger(client ControlPlane, logger *slog.Logger, lease *v1.RunLease, 
 
 // Add appends one log entry and splits it into chunks by the limit.
 func (l *runLogger) Add(stream, content string) {
-	content = strings.TrimRight(redactSecrets(content), "\n")
+	// Plan markers have each string field redacted before JSON marshaling; redacting the raw JSON
+	// string again could match a trailing keyword like "token:" across JSON quotes and break syntax.
+	if !(stream == v1.RunLogStreamSystem && strings.HasPrefix(strings.TrimSpace(content), planLogPrefix)) {
+		content = redactSecrets(content)
+	}
+	content = strings.TrimRight(content, "\n")
 	if strings.TrimSpace(content) == "" || l.truncated {
 		return
 	}
@@ -200,6 +209,11 @@ func logEntryFor(event Event) (stream, content string) {
 			return v1.RunLogStreamSystem, "!tool_idle"
 		}
 		return v1.RunLogStreamSystem, "!tool_idle:" + limit
+	case toolchain.EventPlanUpdated:
+		if encoded := encodePlanLog(event.Plan); encoded != "" {
+			return v1.RunLogStreamSystem, encoded
+		}
+		return "", ""
 	case toolchain.EventAssistantMessage:
 		return v1.RunLogStreamAssistant, event.Text
 	case toolchain.EventToolStarted:
@@ -229,6 +243,66 @@ func toolName(event Event) string {
 		return event.ToolName
 	}
 	return "tool"
+}
+
+// encodePlanLog redacts plan fields before serializing a compact single-line !plan: marker
+// so secret redaction never corrupts JSON syntax and the payload fits within one log chunk.
+func encodePlanLog(plan *toolchain.Plan) string {
+	if plan == nil || len(plan.Steps) == 0 {
+		return ""
+	}
+	sanitized := toolchain.Plan{
+		Explanation: strings.TrimSpace(redactSecrets(plan.Explanation)),
+		Steps:       make([]toolchain.PlanStep, 0, len(plan.Steps)),
+	}
+	for _, step := range plan.Steps {
+		title := strings.TrimSpace(redactSecrets(step.Title))
+		if title == "" {
+			continue
+		}
+		activeForm := strings.TrimSpace(redactSecrets(step.ActiveForm))
+		if activeForm == title {
+			activeForm = ""
+		}
+		sanitized.Steps = append(sanitized.Steps, toolchain.PlanStep{
+			Title:      title,
+			Status:     step.Status,
+			ActiveForm: activeForm,
+		})
+	}
+	if len(sanitized.Steps) == 0 {
+		return ""
+	}
+	marshal := func(p toolchain.Plan) (string, bool) {
+		data, err := json.Marshal(p)
+		if err != nil {
+			return "", false
+		}
+		out := planLogPrefix + string(data)
+		return out, len(out) <= planLogMaxBytes
+	}
+	if encoded, ok := marshal(sanitized); ok {
+		return encoded
+	}
+	// Drop explanation first, then shorten step text, then trim tail entries to guarantee one chunk.
+	sanitized.Explanation = ""
+	if encoded, ok := marshal(sanitized); ok {
+		return encoded
+	}
+	for i := range sanitized.Steps {
+		sanitized.Steps[i].Title = trim(sanitized.Steps[i].Title, 120)
+		sanitized.Steps[i].ActiveForm = ""
+	}
+	if encoded, ok := marshal(sanitized); ok {
+		return encoded
+	}
+	for len(sanitized.Steps) > 1 {
+		sanitized.Steps = sanitized.Steps[:len(sanitized.Steps)-1]
+		if encoded, ok := marshal(sanitized); ok {
+			return encoded
+		}
+	}
+	return ""
 }
 
 // indentLog sets tool results apart from the call line in the log for easier scanning.

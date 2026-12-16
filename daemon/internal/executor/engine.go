@@ -64,6 +64,8 @@ type Event struct {
 	Error        string
 	// ResultText is the readable, truncated tool result text, used only in the runtime log stream.
 	ResultText string
+	// Plan carries the normalized checklist snapshot reported by the runtime.
+	Plan *toolchain.Plan
 }
 
 // Session is a started tool session.
@@ -162,7 +164,7 @@ func (s *toolSession) Events() <-chan Event {
 	go func() {
 		defer close(out)
 		for item := range source {
-			event := Event{Kind: item.Kind, Text: item.Text, Error: item.Error}
+			event := Event{Kind: item.Kind, Text: item.Text, Error: item.Error, Plan: item.Plan}
 			if item.ToolCall != nil {
 				event.ToolCallID = item.ToolCall.ID
 				event.ToolName = item.ToolCall.Name

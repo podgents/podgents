@@ -1,18 +1,32 @@
 import type { RunLogChunk } from "@/lib/conversation";
+import { redactSecrets } from "@/lib/redact";
 
 /**
  * Runtime log timeline.
  *
  * Log chunks are the executor's per-event transcript: what the assistant said, which
- * tool it called (`→`), how it turned out (`←`), and errors (`!`). This folds them into
- * steps so the dialog reads like a trace of the run instead of one block of plain text:
- * a tool call and its result form one collapsible step, and errors become their own red
- * step.
+ * tool it called (`→`), how it turned out (`←`), plan checkpoints (`!plan:`), and errors (`!`).
+ * This folds them into steps so the dialog reads like a trace of the run instead of one block of
+ * plain text: a tool call and its result form one collapsible step, plan updates carry structured
+ * checklists, and errors become their own red step.
  *
  * Parsing relies only on the transcript format and does not change the contract. For the
  * format see daemon/internal/executor/logstream.go.
  */
-export type RunLogStepKind = "assistant" | "tool" | "note";
+export type RunLogStepKind = "assistant" | "tool" | "plan" | "note";
+
+export type PlanStepStatus = "pending" | "in_progress" | "completed" | "skipped" | "failed";
+
+export interface PlanStep {
+  title: string;
+  status: PlanStepStatus;
+  activeForm?: string;
+}
+
+export interface RunPlan {
+  explanation?: string;
+  steps: PlanStep[];
+}
 
 export interface RunLogStep {
   /** Stable key: the id of the step's first chunk. */
@@ -24,7 +38,7 @@ export interface RunLogStep {
   lastAt?: string;
   /** Closing time (when the tool result arrived); empty when there is no result or it is not a tool step. */
   endAt?: string;
-  /** Assistant body; for a tool step "tool: summary"; for a note step the raw text. */
+  /** Assistant body; for a tool step "tool: summary"; for a plan step a one-line summary; for a note step the raw text. */
   text: string;
   /** Tool steps only. */
   tool?: string;
@@ -32,7 +46,9 @@ export interface RunLogStep {
   status?: string;
   /** Tool result body (indentation stripped); may be empty. */
   result?: string;
-  /** Failure: tool failed, status is not success, or the note starts with `!`. */
+  /** Structured plan snapshot for `plan` steps. */
+  plan?: RunPlan;
+  /** Failure: tool failed, status is not success, plan contains a failed item, or the note starts with `!`. */
   failed: boolean;
   /** Tool explicitly declared itself idle waiting on background work (e.g. "24h0m0s"). */
   idleWait?: string;
@@ -41,6 +57,7 @@ export interface RunLogStep {
 }
 
 const TOOL_IDLE_PREFIX = "!tool_idle";
+const PLAN_PREFIX = "!plan:";
 
 /** Parses a structured tool idle log marker and returns the declared max wait (may be empty). */
 export function parseToolIdleMarker(text: string): string | undefined {
@@ -50,6 +67,119 @@ export function parseToolIdleMarker(text: string): string | undefined {
     return trimmed.slice(TOOL_IDLE_PREFIX.length + 1).trim();
   }
   return undefined;
+}
+
+function normalizePlanStepStatus(raw: unknown): PlanStepStatus {
+  const value = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  switch (value) {
+    case "completed":
+    case "complete":
+    case "done":
+    case "finished":
+    case "succeeded":
+      return "completed";
+    case "in_progress":
+    case "inprogress":
+    case "in-progress":
+    case "running":
+    case "active":
+    case "working":
+    case "doing":
+    case "started":
+      return "in_progress";
+    case "skipped":
+    case "skip":
+    case "cancelled":
+    case "canceled":
+      return "skipped";
+    case "failed":
+    case "error":
+    case "errored":
+    case "blocked":
+      return "failed";
+    default:
+      return "pending";
+  }
+}
+
+/** Parses a structured `!plan:` JSON chunk and redacts its user-visible text fields. */
+export function parsePlanMarker(text: string): RunPlan | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(PLAN_PREFIX)) return undefined;
+  const payload = trimmed.slice(PLAN_PREFIX.length).trim();
+  if (!payload) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const record = parsed as Record<string, unknown>;
+  const rawSteps = Array.isArray(record.steps) ? record.steps : [];
+  const steps: PlanStep[] = [];
+  for (const entry of rawSteps) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    const rawTitle = typeof item.title === "string" ? item.title : typeof item.content === "string" ? item.content : "";
+    const title = redactSecrets(rawTitle).trim();
+    if (!title) continue;
+    const rawActive =
+      typeof item.active_form === "string"
+        ? item.active_form
+        : typeof item.activeForm === "string"
+          ? item.activeForm
+          : "";
+    const activeForm = redactSecrets(rawActive).trim();
+    steps.push({
+      title,
+      status: normalizePlanStepStatus(item.status),
+      activeForm: activeForm && activeForm !== title ? activeForm : undefined,
+    });
+  }
+  if (steps.length === 0) return undefined;
+  const rawExplanation = typeof record.explanation === "string" ? redactSecrets(record.explanation).trim() : "";
+  return {
+    explanation: rawExplanation || undefined,
+    steps,
+  };
+}
+
+/**
+ * Redacts a log chunk before timeline parsing without corrupting `!plan:` JSON markers,
+ * whose fields are redacted individually after JSON decoding.
+ */
+export function redactRunLogChunk(chunk: RunLogChunk): RunLogChunk {
+  if (chunk.stream === "system" && (chunk.content ?? "").trimStart().startsWith(PLAN_PREFIX)) {
+    return chunk;
+  }
+  return { ...chunk, content: redactSecrets(chunk.content) };
+}
+
+/** Counts completed steps and finds the first in-progress item in a plan snapshot. */
+export function planProgress(plan: RunPlan): { completed: number; total: number; activeStep?: PlanStep } {
+  let completed = 0;
+  let activeStep: PlanStep | undefined;
+  for (const step of plan.steps) {
+    if (step.status === "completed") completed += 1;
+    if (!activeStep && step.status === "in_progress") activeStep = step;
+  }
+  return { completed, total: plan.steps.length, activeStep };
+}
+
+/** Returns the latest plan snapshot from a sequence of parsed run steps, if any. */
+export function latestRunPlan(steps: readonly RunLogStep[]): RunPlan | undefined {
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step?.kind === "plan" && step.plan) return step.plan;
+  }
+  return undefined;
+}
+
+function planSummaryText(plan: RunPlan): string {
+  const { completed, total, activeStep } = planProgress(plan);
+  const current = activeStep ? activeStep.activeForm || activeStep.title : plan.steps[0]?.title ?? "";
+  return current ? `${completed}/${total} · ${current}` : `${completed}/${total}`;
 }
 
 const TOOL_CALL = /^→\s*(.*)$/;
@@ -80,6 +210,7 @@ function lineCount(text: string): number {
 export type ProcessBlock =
   | { kind: "reasoning"; key: string; at: string; endAt?: string; text: string }
   | { kind: "tool"; key: string; step: RunLogStep }
+  | { kind: "plan"; key: string; step: RunLogStep; plan: RunPlan }
   | { kind: "note"; key: string; step: RunLogStep }
 
 export function groupRunSteps(steps: readonly RunLogStep[]): ProcessBlock[] {
@@ -103,7 +234,13 @@ export function groupRunSteps(steps: readonly RunLogStep[]): ProcessBlock[] {
       continue
     }
     close(step.at)
-    blocks.push(step.kind === "tool" ? { kind: "tool", key: step.key, step } : { kind: "note", key: step.key, step })
+    if (step.kind === "tool") {
+      blocks.push({ kind: "tool", key: step.key, step })
+    } else if (step.kind === "plan" && step.plan) {
+      blocks.push({ kind: "plan", key: step.key, step, plan: step.plan })
+    } else {
+      blocks.push({ kind: "note", key: step.key, step })
+    }
   }
   close()
   return blocks
@@ -257,6 +394,21 @@ export function buildRunSteps(chunks: readonly RunLogChunk[]): RunLogStep[] {
         }
         continue;
       }
+      if (trimmed.startsWith(PLAN_PREFIX)) {
+        const plan = parsePlanMarker(trimmed);
+        if (plan) {
+          steps.push({
+            key: `p${chunk.id}`,
+            kind: "plan",
+            at: chunk.created_at,
+            text: planSummaryText(plan),
+            plan,
+            failed: plan.steps.some((item) => item.status === "failed"),
+            lines: plan.steps.length,
+          });
+        }
+        continue;
+      }
       steps.push({
         key: `s${chunk.id}`,
         kind: "note",
@@ -317,8 +469,12 @@ function restOfResult(content: string): { text: string; hadBody: boolean } {
   return { text: body, hadBody: body.trim() !== "" };
 }
 
-/** Searchable text of a step: tool steps include the result so you can find by output. */
+/** Searchable text of a step: tool steps include the result and plan steps include every item. */
 export function stepHaystack(step: RunLogStep): string {
+  if (step.kind === "plan" && step.plan) {
+    const items = step.plan.steps.map((item) => `${item.title}\n${item.activeForm ?? ""}`).join("\n");
+    return `${step.text}\n${step.plan.explanation ?? ""}\n${items}`.toLowerCase();
+  }
   return `${step.text}\n${step.result ?? ""}`.toLowerCase();
 }
 
@@ -329,7 +485,27 @@ export function stepToText(step: RunLogStep): string {
     const head = `${step.failed ? "!" : "✓"} ${step.text}${status}`;
     return step.result ? `${head}\n${indent(step.result)}` : head;
   }
+  if (step.kind === "plan" && step.plan) {
+    const { completed, total } = planProgress(step.plan);
+    const lines = step.plan.steps.map((item) => `  [${planStatusMark(item.status)}] ${item.title}`);
+    return [`Plan (${completed}/${total})`, ...lines].join("\n");
+  }
   return step.text;
+}
+
+function planStatusMark(status: PlanStepStatus): string {
+  switch (status) {
+    case "completed":
+      return "x";
+    case "in_progress":
+      return "~";
+    case "skipped":
+      return "-";
+    case "failed":
+      return "!";
+    default:
+      return " ";
+  }
 }
 
 function indent(text: string): string {

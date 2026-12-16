@@ -114,6 +114,13 @@ func (cursorAdapter) parse(line string, run *Run) []Event {
 		switch ev.Subtype {
 		case "started":
 			toolName, input := extractCursorToolCallStart(ev)
+			if isPlanToolName(toolName) {
+				run.markPlanToolCall(callID)
+				if plan, ok := extractPlanFromToolArgs(toolName, input); ok && run.recordPlan(plan) {
+					return []Event{{At: now, Kind: EventPlanUpdated, RawType: "cursor.plan", Plan: plan}}
+				}
+				return nil
+			}
 			if callID != "" && toolName != "" {
 				run.noteToolName(callID, toolName)
 			}
@@ -128,7 +135,14 @@ func (cursorAdapter) parse(line string, run *Run) []Event {
 				},
 			}}
 		case "completed":
+			if run.isPlanToolCall(callID) {
+				return nil
+			}
 			toolName, output, isErr := extractCursorToolCallEnd(ev, run.toolName(callID))
+			if isPlanToolName(toolName) {
+				run.markPlanToolCall(callID)
+				return nil
+			}
 			status := "succeeded"
 			if isErr {
 				status = "failed"
@@ -154,6 +168,13 @@ func (cursorAdapter) parse(line string, run *Run) []Event {
 		if name == "" {
 			name = "tool"
 		}
+		if isPlanToolName(name) {
+			run.markPlanToolCall(callID)
+			if plan, ok := extractPlanFromToolArgs(name, ev.Input); ok && run.recordPlan(plan) {
+				return []Event{{At: now, Kind: EventPlanUpdated, RawType: "cursor.plan", Plan: plan}}
+			}
+			return nil
+		}
 		run.noteToolName(callID, name)
 		return []Event{{
 			At: now, Kind: EventToolStarted, RawType: "cursor.tool_use",
@@ -169,6 +190,9 @@ func (cursorAdapter) parse(line string, run *Run) []Event {
 		callID := ev.ToolUseID
 		if callID == "" {
 			callID = ev.ID
+		}
+		if run.isPlanToolCall(callID) {
+			return nil
 		}
 		status := "succeeded"
 		if ev.IsError || ev.Error != "" {

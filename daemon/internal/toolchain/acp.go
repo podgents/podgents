@@ -300,11 +300,15 @@ func parseACPRequestID(raw json.RawMessage) (int64, bool) {
 type acpUpdate struct {
 	SessionUpdate string          `json:"sessionUpdate"`
 	Content       json.RawMessage `json:"content"`
+	Entries       json.RawMessage `json:"entries"`
+	Steps         json.RawMessage `json:"steps"`
+	Explanation   string          `json:"explanation"`
 	ToolCallID    string          `json:"toolCallId"`
 	Name          string          `json:"name"`
 	Title         string          `json:"title"`
 	Kind          string          `json:"kind"`
 	Status        string          `json:"status"`
+	Args          map[string]any  `json:"args"`
 	RawInput      map[string]any  `json:"rawInput"`
 	RawOutput     json.RawMessage `json:"rawOutput"`
 	Usage         json.RawMessage `json:"usage"`
@@ -1011,21 +1015,57 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 		events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "acp.message", Text: text})
 	case "agent_thought_chunk":
 		events = append(events, Event{At: now, Kind: EventProgress, RawType: "acp.thought"})
+	case "plan", "plan_update":
+		plan, ok := extractPlanFromRaw(update.Entries, update.Explanation)
+		if !ok {
+			plan, ok = extractPlanFromRaw(update.Steps, update.Explanation)
+		}
+		if !ok {
+			plan, ok = extractPlanFromRaw(update.Content, update.Explanation)
+		}
+		if ok && run.recordPlan(plan) {
+			events = append(events, Event{
+				At: now, Kind: EventPlanUpdated, RawType: "acp." + update.SessionUpdate,
+				Plan: plan,
+			})
+		}
 	case "tool_call":
 		name := acpToolName(update, "")
+		input := acpToolInput(update)
+		if isPlanToolName(name) {
+			run.markPlanToolCall(update.ToolCallID)
+			if plan, ok := extractPlanFromToolArgs(name, input); ok && run.recordPlan(plan) {
+				events = append(events, Event{
+					At: now, Kind: EventPlanUpdated, RawType: "acp.plan_tool",
+					Plan: plan,
+				})
+			}
+			return events
+		}
 		run.noteToolName(update.ToolCallID, name)
 		summary := truncate(update.Title, 200)
 		if summary == "" {
-			summary = summarizeArgs(update.RawInput)
+			summary = summarizeArgs(input)
 		}
 		events = append(events, Event{
 			At: now, Kind: EventToolStarted, RawType: "acp.tool_call",
 			ToolCall: &ToolCall{
 				ID: update.ToolCallID, Name: name, Status: "started",
-				ArgsDigest: digestValues(update.RawInput), Summary: summary,
+				ArgsDigest: digestValues(input), Summary: summary,
 			},
 		})
 	case "tool_call_update":
+		name := acpToolName(update, run.toolName(update.ToolCallID))
+		if run.isPlanToolCall(update.ToolCallID) || isPlanToolName(name) {
+			run.markPlanToolCall(update.ToolCallID)
+			if plan, ok := extractPlanFromMap(acpToolInput(update)); ok && run.recordPlan(plan) {
+				events = append(events, Event{
+					At: now, Kind: EventPlanUpdated, RawType: "acp.plan_tool",
+					Plan: plan,
+				})
+			}
+			return events
+		}
 		statusLower := strings.ToLower(strings.TrimSpace(update.Status))
 		switch statusLower {
 		case "in_progress", "pending", "running", "started":
@@ -1035,7 +1075,6 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 		if statusLower == "failed" || statusLower == "error" || statusLower == "cancelled" || statusLower == "canceled" {
 			status = "failed"
 		}
-		name := acpToolName(update, run.toolName(update.ToolCallID))
 		out := resultText(update.RawOutput)
 		if out == "" {
 			out = extractACPContentText(update.Content)
@@ -1104,6 +1143,13 @@ func extractACPContentText(raw json.RawMessage) string {
 		return strings.Join(parts, "\n")
 	}
 	return ""
+}
+
+func acpToolInput(update acpUpdate) map[string]any {
+	if len(update.RawInput) > 0 {
+		return update.RawInput
+	}
+	return update.Args
 }
 
 func acpToolName(update acpUpdate, fallback string) string {

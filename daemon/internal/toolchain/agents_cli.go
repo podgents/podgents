@@ -119,6 +119,19 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 		run.setResult(text)
 		return []Event{{At: now, Kind: EventAssistantMessage, RawType: "opencode.text", Text: text}}
 	case "tool_use":
+		callID := event.Part.CallID
+		if callID == "" {
+			callID = event.Part.ID
+		}
+		if isPlanToolName(event.Part.Tool) {
+			run.markPlanToolCall(callID)
+			if event.Part.State != nil {
+				if plan, ok := extractPlanFromToolArgs(event.Part.Tool, anyMap(rawToAny(event.Part.State.Input))); ok && run.recordPlan(plan) {
+					return []Event{{At: now, Kind: EventPlanUpdated, RawType: "opencode.plan", Plan: plan}}
+				}
+			}
+			return nil
+		}
 		status := "started"
 		if event.Part.State != nil {
 			switch event.Part.State.Status {
@@ -143,10 +156,6 @@ func (a opencodeAdapter) parse(line string, run *Run) []Event {
 			if event.Part.State.Time != nil && event.Part.State.Time.End >= event.Part.State.Time.Start && event.Part.State.Time.Start > 0 {
 				durationMS = event.Part.State.Time.End - event.Part.State.Time.Start
 			}
-		}
-		callID := event.Part.CallID
-		if callID == "" {
-			callID = event.Part.ID
 		}
 		if status == "started" {
 			run.markToolStarted(callID)
@@ -340,6 +349,13 @@ func parseOpenClawJSON(raw string, run *Run, now time.Time) []Event {
 
 	switch payload.Type {
 	case "tool_use":
+		if isPlanToolName(payload.Name) {
+			run.markPlanToolCall(payload.ToolUseID)
+			if plan, ok := extractPlanFromToolArgs(payload.Name, anyMap(payload.Input)); ok && run.recordPlan(plan) {
+				return []Event{{At: now, Kind: EventPlanUpdated, RawType: "openclaw.plan", Plan: plan}}
+			}
+			return nil
+		}
 		run.noteToolName(payload.ToolUseID, payload.Name)
 		return []Event{{
 			At: now, Kind: EventToolStarted, RawType: "openclaw.tool_use",
@@ -352,6 +368,9 @@ func parseOpenClawJSON(raw string, run *Run, now time.Time) []Event {
 			},
 		}}
 	case "tool_result":
+		if run.isPlanToolCall(payload.ToolUseID) {
+			return nil
+		}
 		status := "succeeded"
 		if payload.IsError {
 			status = "failed"
@@ -525,13 +544,22 @@ func (copilotAdapter) parse(line string, run *Run) []Event {
 		return []Event{{At: now, Kind: EventError, RawType: "copilot.error", Error: truncate(msg, 400)}}
 	case "assistant.reasoning":
 		return []Event{{At: now, Kind: EventProgress, RawType: "copilot.reasoning"}}
+	case "session.todos_changed":
+		if plan, ok := extractPlanFromRaw(ev.Data, ""); ok && run.recordPlan(plan) {
+			return []Event{{At: now, Kind: EventPlanUpdated, RawType: "copilot.todos_changed", Plan: plan}}
+		}
+		return nil
 	case "tool.execution_start":
 		var d struct {
 			ToolCallID string `json:"toolCallId"`
 			ToolName   string `json:"toolName"`
 		}
 		if json.Unmarshal(ev.Data, &d) == nil && d.ToolCallID != "" && d.ToolName != "" {
-			run.noteToolName(d.ToolCallID, d.ToolName)
+			if isPlanToolName(d.ToolName) {
+				run.markPlanToolCall(d.ToolCallID)
+			} else {
+				run.noteToolName(d.ToolCallID, d.ToolName)
+			}
 		}
 		return nil
 	case "assistant.message_delta":
@@ -561,8 +589,18 @@ func (copilotAdapter) parse(line string, run *Run) []Event {
 			events = append(events, Event{At: now, Kind: EventAssistantMessage, RawType: "copilot.message", Text: d.Content})
 		}
 		for _, tr := range d.ToolRequests {
-			run.noteToolName(tr.ToolCallID, tr.Name)
 			argsMap := anyMap(rawToAny(tr.Arguments))
+			if isPlanToolName(tr.Name) {
+				run.markPlanToolCall(tr.ToolCallID)
+				if plan, ok := extractPlanFromToolArgs(tr.Name, argsMap); ok && run.recordPlan(plan) {
+					events = append(events, Event{
+						At: now, Kind: EventPlanUpdated, RawType: "copilot.plan",
+						Plan: plan,
+					})
+				}
+				continue
+			}
+			run.noteToolName(tr.ToolCallID, tr.Name)
 			events = append(events, Event{
 				At: now, Kind: EventToolStarted, RawType: "copilot.tool_request",
 				ToolCall: &ToolCall{
@@ -585,6 +623,9 @@ func (copilotAdapter) parse(line string, run *Run) []Event {
 			} `json:"result"`
 		}
 		if err := json.Unmarshal(ev.Data, &d); err != nil {
+			return nil
+		}
+		if run.isPlanToolCall(d.ToolCallID) {
 			return nil
 		}
 		status := "succeeded"
@@ -783,6 +824,13 @@ func (dshAdapter) parse(line string, run *Run) []Event {
 		if len(input) == 0 && strings.TrimSpace(ev.Arguments) != "" {
 			_ = json.Unmarshal([]byte(ev.Arguments), &input)
 		}
+		if isPlanToolName(ev.Name) {
+			run.markPlanToolCall(callID)
+			if plan, ok := extractPlanFromToolArgs(ev.Name, input); ok && run.recordPlan(plan) {
+				return []Event{{At: now, Kind: EventPlanUpdated, RawType: "dsh.plan", Plan: plan}}
+			}
+			return nil
+		}
 		run.noteToolName(callID, ev.Name)
 		return []Event{{
 			At: now, Kind: EventToolStarted, RawType: "dsh.tool_use",
@@ -798,6 +846,9 @@ func (dshAdapter) parse(line string, run *Run) []Event {
 		callID := ev.CallID
 		if callID == "" {
 			callID = ev.ToolUseID
+		}
+		if run.isPlanToolCall(callID) {
+			return nil
 		}
 		status := "succeeded"
 		if ev.IsError || ev.Error != "" {

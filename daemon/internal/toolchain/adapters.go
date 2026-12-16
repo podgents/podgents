@@ -279,6 +279,16 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 					texts = append(texts, block.Text)
 				}
 			case "tool_use":
+				if isPlanToolName(block.Name) {
+					run.markPlanToolCall(block.ID)
+					if plan, ok := extractPlanFromToolArgs(block.Name, block.Input); ok && run.recordPlan(plan) {
+						events = append(events, Event{
+							At: now, Kind: EventPlanUpdated, RawType: "assistant.plan",
+							Plan: plan,
+						})
+					}
+					continue
+				}
 				summary := summarizeArgs(block.Input)
 				run.noteToolName(block.ID, block.Name)
 				events = append(events, Event{
@@ -316,6 +326,9 @@ func (claudeAdapter) parse(line string, run *Run) []Event {
 		events := make([]Event, 0, 1)
 		for _, block := range event.Message.Content {
 			if block.Type != "tool_result" {
+				continue
+			}
+			if run.isPlanToolCall(block.ToolUseID) {
 				continue
 			}
 			status := "succeeded"
@@ -692,6 +705,13 @@ func (piAdapter) parse(line string, run *Run) []Event {
 			Usage: usagePointer(run.Usage()),
 		})
 	case "tool_execution_start":
+		if isPlanToolName(event.ToolName) {
+			run.markPlanToolCall(event.ToolID)
+			if plan, ok := extractPlanFromToolArgs(event.ToolName, anyMap(event.Args)); ok && run.recordPlan(plan) {
+				return []Event{{At: now, Kind: EventPlanUpdated, RawType: "pi.plan", Plan: plan}}
+			}
+			return nil
+		}
 		return []Event{{
 			At: now, Kind: EventToolStarted, RawType: "tool_execution_start",
 			ToolCall: &ToolCall{
@@ -700,6 +720,13 @@ func (piAdapter) parse(line string, run *Run) []Event {
 			},
 		}}
 	case "tool_execution_end":
+		if run.isPlanToolCall(event.ToolID) || isPlanToolName(event.ToolName) {
+			run.markPlanToolCall(event.ToolID)
+			if plan, ok := extractPlanFromMap(anyMap(event.Args)); ok && run.recordPlan(plan) {
+				return []Event{{At: now, Kind: EventPlanUpdated, RawType: "pi.plan", Plan: plan}}
+			}
+			return nil
+		}
 		status := "succeeded"
 		if event.IsError {
 			status = "failed"

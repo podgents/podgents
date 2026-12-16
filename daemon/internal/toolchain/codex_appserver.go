@@ -293,8 +293,10 @@ type codexNotification struct {
 	Thread struct {
 		ID string `json:"id"`
 	} `json:"thread"`
-	TokenUsage json.RawMessage `json:"tokenUsage"`
-	Error      *struct {
+	TokenUsage  json.RawMessage `json:"tokenUsage"`
+	Explanation string          `json:"explanation"`
+	Plan        json.RawMessage `json:"plan"`
+	Error       *struct {
 		Message string `json:"message"`
 	} `json:"error"`
 	WillRetry bool `json:"willRetry"`
@@ -461,6 +463,12 @@ func codexHandleNotification(frame codexFrame, run *Run) []Event {
 		return codexItemEvents(note.Item, run, true)
 	case "item/completed":
 		return codexItemEvents(note.Item, run, false)
+	case "turn/plan/updated":
+		plan, ok := extractPlanFromRaw(note.Plan, note.Explanation)
+		if !ok || !run.recordPlan(plan) {
+			return nil
+		}
+		return []Event{{At: now, Kind: EventPlanUpdated, RawType: "turn/plan/updated", Plan: plan}}
 	case "thread/tokenUsage/updated":
 		usage, ok := normalizeCodexAppServerUsage(note.TokenUsage)
 		if !ok {

@@ -4,7 +4,7 @@ import type { ClientConfig } from "@/lib/api"
 import { ApiFailure } from "@/lib/errors"
 import { useI18n } from "@/lib/i18n"
 import { listRunLogs, streamRunLogs, type RunLogChunk } from "@/lib/conversation"
-import { redactSecrets } from "@/lib/redact"
+import { redactRunLogChunk } from "./runLogSteps"
 
 /** Max lines kept in the UI: older logs remain on the server, just not rendered, so long runs don't slow the browser. */
 const MAX_RENDERED_LINES = 4000
@@ -101,8 +101,7 @@ export function useRunLog({
         if (chunk.id > last) last = chunk.id
         if (seen.has(chunk.id)) continue
         seen.add(chunk.id)
-        const redacted = redactSecrets(chunk.content)
-        fresh.push(redacted === chunk.content ? chunk : { ...chunk, content: redacted })
+        fresh.push(redactRunLogChunk(chunk))
       }
       cursorRef.current = last
       if (fresh.length > 0) {
