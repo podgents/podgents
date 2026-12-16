@@ -66,6 +66,7 @@ const (
 	Goose       Tool = "goose"
 	CommandCode Tool = "command-code"
 	MistralVibe Tool = "mistral-vibe"
+	OpenHands   Tool = "openhands"
 )
 
 // All returns all supported tools (order comes from the descriptor table).
@@ -793,7 +794,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
-		if (tool == Antigravity || tool == CommandCode) && !strings.Contains(strings.ToLower(help), "acp") {
+		if (tool == Antigravity || tool == CommandCode || tool == OpenHands) && !strings.Contains(strings.ToLower(help), "acp") {
 			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
 		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
@@ -822,6 +823,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
 		case MistralVibe:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "vibe-acp 的 model / thinking 配置会改写用户全局默认配置，暂不支持动态切模型"}
+		case OpenHands:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "openhands ACP 当前不支持动态切模型（session/set_model 为空实现）"}
 		}
 		mcpCap := Capability{Name: CapabilityMCP, Status: StatusSupported, Note: "session/new 的 mcpServers（HTTP 传输）"}
 		if tool == ZeroClaw {
@@ -834,6 +837,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusUnsupported, Note: "cline ACP 当前不通过 usage_update 或 PromptResponse 上报 Token 用量"}
 		} else if tool == Antigravity || tool == CommandCode || tool == MistralVibe {
 			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/prompt 结果与 usage_update 含用量"}
+		} else if tool == OpenHands {
+			usageCap = Capability{Name: CapabilityUsageReport, Status: StatusSupported, Note: "session/update 的 _meta openhands.dev/metrics 含累计 Token 用量"}
 		}
 		skills := Capability{Name: CapabilitySkills, Status: StatusUnsupported, Note: "当前协议未确认原生技能机制"}
 		switch tool {
@@ -851,6 +856,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
 		case MistralVibe:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 mistral-vibe skills；项目 .vibe/skills、全局 ~/.vibe/skills"}
+		case OpenHands:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 openhands skills；项目 .agents/skills、全局 ~/.agents/skills"}
 		}
 		return []Capability{
 			appendCap,

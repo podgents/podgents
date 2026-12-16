@@ -54,6 +54,7 @@ const TOOLS: FilterOption[] = [
   { id: "goose", name: "Goose" },
   { id: "command-code", name: "Command Code" },
   { id: "mistral-vibe", name: "Mistral Vibe" },
+  { id: "openhands", name: "OpenHands" },
 ];
 
 const PRESETS: { value: StatsRangePreset; labelKey: "stats.range.today" | "stats.range.7d" | "stats.range.30d" | "stats.range.custom" }[] = [

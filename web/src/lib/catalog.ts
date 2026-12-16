@@ -45,7 +45,8 @@ export type AgentTool =
   | "kilo"
   | "goose"
   | "command-code"
-  | "mistral-vibe";
+  | "mistral-vibe"
+  | "openhands";
 export type VariableOperation = "keep" | "set" | "clear";
 
 /** Stable identifier for what changed in a config version; the UI supplies localized labels. */
@@ -1165,6 +1166,7 @@ export const TOOL_META: Record<AgentTool, { name: string }> = {
   "goose": { name: "Goose" },
   "command-code": { name: "Command Code" },
   "mistral-vibe": { name: "Mistral Vibe" },
+  "openhands": { name: "OpenHands" },
 };
 
 export const AGENT_TOOLS: AgentTool[] = [
@@ -1199,4 +1201,5 @@ export const AGENT_TOOLS: AgentTool[] = [
   "goose",
   "command-code",
   "mistral-vibe",
+  "openhands",
 ];

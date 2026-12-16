@@ -488,3 +488,60 @@ func TestMistralVibeDetectionAndAuth(t *testing.T) {
 		t.Fatalf("unavailable auth = (%v, %q), want (nil, auth_status_unavailable)", auth, note)
 	}
 }
+
+func TestOpenHandsDetectionCapabilities(t *testing.T) {
+	help := "usage: openhands [-h] [-v] {serve,web,acp,cloud,login,logout,mcp}\n\nOpenHands CLI\n\noptions:\n  -h, --help     show this help message and exit\n  -v, --version  Show the version number and exit\n"
+	detector := New(nil, nil, 0)
+	detector.LookPath = func(name string) (string, error) {
+		if name == "openhands" {
+			return "/usr/local/bin/openhands", nil
+		}
+		return "", os.ErrNotExist
+	}
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			return "OpenHands CLI 1.16.0\n", nil
+		case "--help":
+			return help, nil
+		default:
+			return "", nil
+		}
+	}
+	rpcCalled := false
+	detector.RunRPC = func(_ context.Context, _ string, _, _, _ []string) (string, error) {
+		rpcCalled = true
+		return "", nil
+	}
+
+	detection := detector.Detect(context.Background(), OpenHands)
+	if !detection.Installed || detection.Binary != "/usr/local/bin/openhands" || detection.Version != "1.16.0" {
+		t.Fatalf("unexpected detection: %+v", detection)
+	}
+	if rpcCalled {
+		t.Fatal("openhands must not run ACP model discovery while dynamic model switching is disabled")
+	}
+	if len(detection.Models) != 0 {
+		t.Fatalf("openhands models must stay empty, got %+v", detection.Models)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityMCP, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("openhands capability %s = %q, want supported", capName, status)
+		}
+	}
+	for _, capName := range []CapabilityName{CapabilityAppendInput, CapabilityModelSelect} {
+		if status := capabilityStatus(detection, capName); status != StatusUnsupported {
+			t.Fatalf("openhands capability %s = %q, want unsupported", capName, status)
+		}
+	}
+
+	// Older OpenHands CLI without the acp subcommand must report all capabilities unsupported.
+	legacyHelp := "usage: openhands [-h] [-v]\n\noptions:\n  -h, --help  show this help\n  -v, --version  show version\n"
+	for _, cap := range capabilitiesFor(OpenHands, legacyHelp, "1.0.0", codexSkillProbe{}) {
+		if cap.Status != StatusUnsupported {
+			t.Fatalf("legacy openhands without acp subcommand: capability %s = %q, want unsupported", cap.Name, cap.Status)
+		}
+	}
+}

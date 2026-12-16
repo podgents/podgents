@@ -47,6 +47,7 @@ export const SUPPORTED_RUNTIMES: RuntimeItem[] = [
   { tool: "goose", name: "Goose", protocol: "ACP v1", group: "acp" },
   { tool: "command-code", name: "Command Code", protocol: "ACP v1", group: "acp" },
   { tool: "mistral-vibe", name: "Mistral Vibe", protocol: "ACP v1", group: "acp" },
+  { tool: "openhands", name: "OpenHands", protocol: "ACP v1", group: "acp" },
   { tool: "dsh", name: "DSH", protocol: "native", group: "native" },
 ];
 

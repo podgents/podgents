@@ -45,6 +45,7 @@
 | Goose | `goose` | ACP v1 | 已验证 | — | — | `aaif-goose/goose` |
 | Command Code | `command-code` | ACP v1 | 已验证 | — | — | `command-code` |
 | Mistral Vibe | `vibe-acp` | ACP v1 | 已验证 | — | — | `mistralai/mistral-vibe` |
+| OpenHands | `openhands` | ACP v1 | 已验证 | — | — | `OpenHands/OpenHands-CLI` |
 
 “已核验版本”是最近一次在本机真实运行确认过的版本号；最低支持版本是兼容下界，由
 `daemon/configs/daemon.example.yaml` 的 `min_versions` 固化，当前对四个工具设门
@@ -156,7 +157,7 @@
 - 模型目录与切换：同时解析 `models.availableModels` 与 `configOptions`（`category: "model"` /
   `"thought_level"`）。会话建立后若 `session/new` 返回了 `model` 配置项，则优先用
   `session/set_config_option` 切换模型（Goose / Kimi 2.x / Cline / Kilo / Antigravity / Command Code），否则走
-  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw / Mistral Vibe
+  `session/set_model`；模型与思考配置失败不影响会话继续（QwenPaw / MiniMax / ZeroClaw / Mistral Vibe / OpenHands
   不支持会话隔离的动态切模型，故不探测模型表）。
 - Antigravity：`agy acp --dangerously-skip-permissions`（并附 `--add-dir <cwd>`），支持
   `session/resume`、并发 `session/prompt` 运行中追加、HTTP `mcpServers` 注入、
@@ -183,6 +184,10 @@
   串行 `session/set_mode`（`auto-approve`）、HTTP `mcpServers` 注入、`PromptResponse.usage` +
   `usage_update` 以及 `.vibe/skills` / `~/.vibe/skills` 技能目录；登录态通过 ACP `_auth/status` 探测；
   因上游 `session/set_config_option` 会改写用户全局默认配置，暂不开放动态模型与思考档位切换。
+- OpenHands：`openhands acp --always-approve`，支持 `session/load`（`loadSession: true`）、
+  `session/new` HTTP `mcpServers` 注入、`session/update` `_meta["openhands.dev/metrics"]` 累计 Token
+  用量提取、`~/.openhands/mcp.json` 本机 MCP 发现以及 `.agents/skills` / `~/.agents/skills` 技能目录；
+  因上游 `session/set_model` 暂为空实现且未实现 `session/set_config_option`，暂不开放动态模型与思考档位切换。
 
 ### 探测命令
 
@@ -220,7 +225,7 @@
 | 候选工具 | 上游仓库 / 包 | 当前结论 | 主要缺口 / 备注 |
 | --- | --- | --- | --- |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | 候选 | 具备 `--headless --format json --resume --auto`，待核验 JSON 事件结构 |
-| OpenHands | `OpenHands/OpenHands` (`v1.54.0`) | 候选 | 具备 `--headless --json` 与 `openhands acp`，待核验 ACP 帧结构与本地轻量分发方式 |
+| Docker Agent | `docker/docker-agent` (`v1.171.0`) | 候选 | 具备 `docker agent serve acp` 与 SQLite 会话持久化，依赖 Docker CLI 插件或 YAML 编排工作流 |
 | Crush | `charmbracelet/crush` (`v1.0.0`) | 暂不接入 | `run` 非交互模式仅输出纯文本 stdout，无结构化 JSON / ACP 事件流 |
 | Aider | `Aider-AI/aider` | 暂不接入 | 无结构化 JSON / ACP 工具调用事件协议 |
 | Factory Droid / Auggie / Amp | 闭源商业 CLI | 暂不接入 | 缺少本机运行时或公开可核验的结构化协议细节 |

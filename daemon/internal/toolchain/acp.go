@@ -732,7 +732,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 			})
 		}
 	}
-	if session.thinkingLevel != "" && a.tool != tools.Grok && a.tool != tools.MistralVibe {
+	if session.thinkingLevel != "" && a.tool != tools.Grok && a.tool != tools.MistralVibe && a.tool != tools.OpenHands {
 		configID := ""
 		for _, opt := range payload.ConfigOptions {
 			id := strings.ToLower(strings.TrimSpace(opt.ID))
@@ -854,7 +854,7 @@ func (a acpAdapter) flushQueuedPromptsLocked(session *acpSession) error {
 
 func (a acpAdapter) supportsSetModel() bool {
 	switch a.tool {
-	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw, tools.MistralVibe:
+	case tools.QwenPaw, tools.MiniMaxCode, tools.ZeroClaw, tools.MistralVibe, tools.OpenHands:
 		return false
 	default:
 		return true
@@ -992,14 +992,29 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 		}
 	}
 	var payload struct {
-		SessionID string    `json:"sessionId"`
-		Update    acpUpdate `json:"update"`
+		SessionID string          `json:"sessionId"`
+		Update    acpUpdate       `json:"update"`
+		Meta      json.RawMessage `json:"_meta"`
 	}
 	if err := json.Unmarshal(params, &payload); err != nil {
 		return nil
 	}
 	update := payload.Update
 	events := make([]Event, 0, 2)
+	if a.tool == tools.OpenHands {
+		if usage, ok := parseOpenHandsMetaUsage(payload.Meta); ok {
+			prev := run.Usage()
+			run.observeAggregateUsage(usage)
+			run.setUsage(usage)
+			observed := run.Usage()
+			if observed.InputTokens != prev.InputTokens ||
+				observed.OutputTokens != prev.OutputTokens ||
+				observed.CacheReadInputTokens != prev.CacheReadInputTokens ||
+				observed.TotalTokens != prev.TotalTokens {
+				events = append(events, Event{At: now, Kind: EventUsage, RawType: "acp.usage", Usage: usagePointer(observed)})
+			}
+		}
+	}
 	switch update.SessionUpdate {
 	case "agent_message_chunk":
 		text := extractACPContentText(update.Content)
@@ -1214,6 +1229,46 @@ func extractACPPromptResultUsage(result json.RawMessage) (Usage, bool) {
 		return u, true
 	}
 	return Usage{Completeness: CompletenessMissing}, false
+}
+
+// parseOpenHandsMetaUsage extracts accumulated token metrics from OpenHands ACP `_meta["openhands.dev/metrics"]`.
+// OpenHands reports prompt_tokens as input_tokens (which already covers cache_read_tokens), so cache reads are recorded
+// separately without being added back into InputTokens.
+func parseOpenHandsMetaUsage(raw json.RawMessage) (Usage, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	var meta struct {
+		Metrics *struct {
+			InputTokens     *int64 `json:"input_tokens"`
+			OutputTokens    *int64 `json:"output_tokens"`
+			CacheReadTokens *int64 `json:"cache_read_tokens"`
+		} `json:"openhands.dev/metrics"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil || meta.Metrics == nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	m := meta.Metrics
+	if m.InputTokens == nil && m.OutputTokens == nil && m.CacheReadTokens == nil {
+		return Usage{Completeness: CompletenessMissing}, false
+	}
+	usage := Usage{Completeness: CompletenessPartial}
+	if m.InputTokens != nil {
+		usage.InputTokens = *m.InputTokens
+		usage.Completeness = CompletenessComplete
+	}
+	if m.OutputTokens != nil {
+		usage.OutputTokens = *m.OutputTokens
+	}
+	if m.CacheReadTokens != nil {
+		usage.CacheReadInputTokens = *m.CacheReadTokens
+		if usage.InputTokens < *m.CacheReadTokens {
+			usage.InputTokens = *m.CacheReadTokens
+		}
+	}
+	usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+	return usage, true
 }
 
 // readKimiSessionWireUsage scans Kimi CLI's wire.jsonl for the given session and sums
