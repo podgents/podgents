@@ -1019,7 +1019,7 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 	case "agent_message_chunk":
 		text := extractACPContentText(update.Content)
 		if text == "" {
-			return nil
+			return events
 		}
 		// ACP message chunks are incremental: preserve leading/trailing spaces between tokens.
 		run.appendResult(text)
@@ -1044,7 +1044,7 @@ func (a acpAdapter) sessionUpdates(session *acpSession, params json.RawMessage, 
 		statusLower := strings.ToLower(strings.TrimSpace(update.Status))
 		switch statusLower {
 		case "in_progress", "pending", "running", "started":
-			return nil
+			return events
 		}
 		status := "succeeded"
 		if statusLower == "failed" || statusLower == "error" || statusLower == "cancelled" || statusLower == "canceled" {

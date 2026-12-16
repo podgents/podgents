@@ -572,12 +572,17 @@ func TestOpenHandsACPAdapter(t *testing.T) {
 	if len(updateEvents) != 2 || updateEvents[0].Kind != EventUsage || updateEvents[1].Kind != EventAssistantMessage {
 		t.Fatalf("expected usage + assistant message events, got %+v", updateEvents)
 	}
+	// Intermediate tool_call_update still emits updated _meta usage even when no tool finish event is emitted.
+	progressEvents := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-1111-1111-111111111111","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"in_progress"},"_meta":{"openhands.dev/metrics":{"input_tokens":1500,"output_tokens":400,"cache_read_tokens":800,"reasoning_tokens":0,"cost":0.007}}}}`, run)
+	if len(progressEvents) != 1 || progressEvents[0].Kind != EventUsage {
+		t.Fatalf("expected usage event on in_progress tool_call_update, got %+v", progressEvents)
+	}
 	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`, run)
 	if len(doneEvents) != 1 || doneEvents[0].Kind != EventTurnCompleted {
 		t.Fatalf("expected turn completed, got %+v", doneEvents)
 	}
 	u := doneEvents[0].Usage
-	if u == nil || u.InputTokens != 1200 || u.OutputTokens != 300 || u.CacheReadInputTokens != 600 || u.TotalTokens != 1500 {
+	if u == nil || u.InputTokens != 1500 || u.OutputTokens != 400 || u.CacheReadInputTokens != 800 || u.TotalTokens != 1900 {
 		t.Fatalf("unexpected usage: %+v", u)
 	}
 }
