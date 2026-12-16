@@ -43,6 +43,7 @@ const (
 	EventProgress         = "run.progress"
 	EventToolStarted      = "tool.call.started"
 	EventToolFinished     = "tool.call.finished"
+	EventPlanUpdated      = "plan.updated"
 	EventAssistantMessage = "assistant.message"
 	// EventNotice is a notice worth writing to the run log but that does not change run state
 	// (automatic tool-side retry, rate-limit queuing, etc.).
@@ -102,6 +103,7 @@ type Event struct {
 	Kind     string    `json:"kind"`
 	Text     string    `json:"text,omitempty"`
 	ToolCall *ToolCall `json:"tool_call,omitempty"`
+	Plan     *Plan     `json:"plan,omitempty"`
 	Usage    *Usage    `json:"usage,omitempty"`
 	Error    string    `json:"error,omitempty"`
 	// RawType is the tool's own event type, for diagnostics only; it does not drive UI state.

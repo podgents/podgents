@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Download, MessageSquareText, Search, X } from "lucide-react";
 
+import { RunPlanView } from "@/components/ai-elements/plan";
 import { Reasoning, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Tool, ToolBlock, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -23,10 +24,11 @@ import { cn } from "@/lib/cn";
 import { useFormat } from "@/lib/useFormat";
 import type { ClientConfig } from "@/lib/api";
 import { listRunLogs, type Run, type RunLogChunk } from "@/lib/conversation";
-import { redactSecrets } from "@/lib/redact";
 import {
   buildRunSteps,
+  latestRunPlan,
   linePreview,
+  redactRunLogChunk,
   splitToolText,
   stepDurationMs,
   stepHaystack,
@@ -80,6 +82,7 @@ export function RunLogPanel({
 
   // Chunks arriving from useRunLog are already redacted once on ingestion.
   const steps = useMemo(() => buildRunSteps(log.chunks), [log.chunks]);
+  const latestPlan = useMemo(() => latestRunPlan(steps), [steps]);
   useEffect(() => {
     onStepsChange?.(steps);
   }, [steps, onStepsChange]);
@@ -119,7 +122,7 @@ export function RunLogPanel({
         if (!page.has_more || page.items.length === 0) break;
         after = page.last_id;
       }
-      const text = buildRunSteps(all.map((chunk) => ({ ...chunk, content: redactSecrets(chunk.content) })))
+      const text = buildRunSteps(all.map(redactRunLogChunk))
         .map(stepToText)
         .join("\n\n");
       const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
@@ -180,6 +183,16 @@ export function RunLogPanel({
       </div>
 
       {exportFailure ? <p className="m-0 px-4 pb-1.5 text-tiny text-err">{exportFailure}</p> : null}
+
+      {latestPlan && !filtering ? (
+        <RunPlanView
+          plan={latestPlan}
+          active={active}
+          defaultOpen={active || latestPlan.steps.length <= 6}
+          variant="embedded"
+          className="flex-none border-y border-line-soft bg-surface-2/40 px-4 py-2"
+        />
+      ) : null}
 
       <MessageScrollerProvider autoScroll defaultScrollPosition="end">
         <MessageScroller className="min-h-0 flex-1 rounded-none border-0 bg-surface">
@@ -280,6 +293,10 @@ function RunLogStepRow({
         ) : null}
 
         {step.kind === "tool" ? <ToolStep step={step} active={active} /> : null}
+
+        {step.kind === "plan" && step.plan ? (
+          <RunPlanView plan={step.plan} active={false} defaultOpen={false} variant="row" />
+        ) : null}
       </div>
 
       <span className="flex-none text-micro text-ink-3 tabular-nums" title={clock}>{offset}</span>
