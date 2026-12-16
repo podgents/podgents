@@ -24,6 +24,8 @@ export interface PersistedState {
   window?: WindowBounds;
   /** Background app updates; absent means enabled. */
   autoUpdate?: boolean;
+  /** Hide the main window to the background on close instead of quitting; absent means enabled. */
+  closeToBackground?: boolean;
   /** True after the user completes or dismisses the first-run permissions guide. */
   permissionsOnboardingCompleted?: boolean;
   /** Automatic live stage visibility when agents run; absent means enabled. */

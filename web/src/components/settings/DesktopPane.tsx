@@ -57,6 +57,7 @@ export function DesktopPane() {
   const metaState = useMeta(session.config);
   const desktop = desktopBridge();
   const updates = desktop?.updates;
+  const desktopWindow = desktop?.window;
   const runtime = desktop?.localRuntime;
   const permissions = desktopPermissionsBridge();
   const liveStage = desktopLiveStageBridge();
@@ -66,6 +67,7 @@ export function DesktopPane() {
   const canLocalRuntime = session.status === "authenticated" && Boolean(workspaceId) && Boolean(userId) && session.can("infra.runtime.local");
 
   const [autoUpdate, setAutoUpdate] = useState(true);
+  const [closeToBackground, setCloseToBackground] = useState(true);
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [checking, setChecking] = useState(false);
   const [permissionsSnapshot, setPermissionsSnapshot] = useState<DesktopPermissionsSnapshot | null>(null);
@@ -215,6 +217,20 @@ export function DesktopPane() {
     };
   }, [updates]);
 
+  useEffect(() => {
+    if (!desktopWindow?.getCloseToBackground) return;
+    let active = true;
+    void desktopWindow
+      .getCloseToBackground()
+      .then((value) => {
+        if (active) setCloseToBackground(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [desktopWindow]);
+
   if (!desktop) return null;
 
   const checkApp = async () => {
@@ -235,6 +251,14 @@ export function DesktopPane() {
       ?.setAutoUpdate(next)
       .then((value) => setAutoUpdate(value))
       .catch(() => setAutoUpdate(!next));
+  };
+
+  const toggleCloseToBackground = (next: boolean) => {
+    setCloseToBackground(next);
+    void desktopWindow
+      ?.setCloseToBackground(next)
+      .then((value) => setCloseToBackground(value))
+      .catch(() => setCloseToBackground(!next));
   };
 
   const configurable = Boolean(runtime?.settings && runtime?.saveSettings);
@@ -354,7 +378,9 @@ export function DesktopPane() {
     }
   };
 
-  if (!updates && !showRuntimeCard && !permissionsSnapshot && !liveStageStatus && !virtualDesktop) return null;
+  if (!updates && !desktopWindow && !showRuntimeCard && !permissionsSnapshot && !liveStageStatus && !virtualDesktop) {
+    return null;
+  }
 
   const isUnsignedMac = updateState?.unsupportedReason === "unsigned_mac";
   /** A background rebuild owns the update flow until it finishes or is cancelled. */
@@ -523,6 +549,24 @@ export function DesktopPane() {
           vdesktopMeta={metaState.meta?.virtual_desktop}
           canOpenInStage={isFloatingStage}
         />
+      ) : null}
+
+      {desktopWindow ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("settings.desktop.window")}</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-5">
+            <div className="flex items-center gap-4">
+              <b className="min-w-0 flex-1 text-body text-ink">{t("settings.desktop.closeToBackground")}</b>
+              <Switch
+                checked={closeToBackground}
+                onCheckedChange={toggleCloseToBackground}
+                aria-label={t("settings.desktop.closeToBackground")}
+              />
+            </div>
+          </CardContent>
+        </Card>
       ) : null}
 
       {updates ? (
