@@ -326,4 +326,112 @@ describe("Confirm, Actions, DataViz, and Engineering blocks", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry deploy" }));
     await waitFor(() => expect(screen.getAllByRole("alert").length).toBeGreaterThanOrEqual(2));
   });
+
+  it("renders submitted form receipts, confirm details, and key-value blocks with container-responsive wrapping tiles", () => {
+    const blocks: MessageBlock[] = [
+      {
+        id: "form_long",
+        type: "form",
+        title: "确认：仓库、形态与能力范围",
+        fields: [
+          {
+            name: "repo",
+            label: "GitLab 仓库路径 (gitlab.qima-inc.com/...)",
+            type: "text",
+          },
+          {
+            name: "codex_ver",
+            label: "本机 Codex 版本处理（当前 0.177.4，最新稳定版 0.178.0）",
+            type: "radio",
+            options: [{ value: "keep", label: "保持当前 0.177.4，后续再升级" }],
+          },
+        ],
+      },
+      {
+        id: "confirm_long",
+        type: "confirm",
+        title: "Deploy release",
+        details: [
+          {
+            label: "Target environment cluster endpoint",
+            value: "prod-cn-east-1.internal.example.com",
+            mono: true,
+          },
+          {
+            label: "Release artifact digest",
+            value: "sha256:abcdef1234567890",
+            mono: true,
+          },
+        ],
+      },
+      {
+        id: "kv_long",
+        type: "key_value",
+        title: "Runtime Details",
+        items: [
+          {
+            label: "Repository upstream mirror URL",
+            value: "https://gitlab.qima-inc.com/platform/codex-llm-proxy-plugin",
+            copyable: true,
+          },
+          {
+            label: "Active version",
+            value: "0.177.4",
+            mono: true,
+          },
+        ],
+      },
+    ];
+
+    const { container } = render(
+      <Wrapper>
+        <MessageBlocks
+          compactLayout
+          message={makeRichMessage(blocks, {
+            interactions: [
+              {
+                id: "int-long-1",
+                message_id: "msg-rich-1",
+                block_id: "form_long",
+                kind: "form",
+                actor_id: "u-1",
+                actor_name: "chenpeman",
+                payload: {
+                  values: {
+                    repo: "gitlab.qima-inc.com/team/codex-proxy",
+                    codex_ver: "keep",
+                  },
+                  labels: {
+                    codex_ver: "保持当前 0.177.4，后续再升级",
+                  },
+                },
+                created_at: "2026-12-10T10:01:00Z",
+                updated_at: "2026-12-10T10:01:00Z",
+              },
+            ],
+          })}
+          isTopicOwner
+        />
+      </Wrapper>,
+    );
+
+    const formReceipt = container.querySelector('[data-rich-block="form"][data-state="submitted"]');
+    expect(formReceipt).toHaveClass("rich-block-container", "overflow-hidden");
+    expect(formReceipt?.querySelector("dl")).toHaveClass("rich-kv-grid");
+    expect(screen.getByText("本机 Codex 版本处理（当前 0.177.4，最新稳定版 0.178.0）")).toBeInTheDocument();
+    expect(screen.getByText("保持当前 0.177.4，后续再升级")).toBeInTheDocument();
+
+    for (const dt of container.querySelectorAll("dt")) {
+      expect(dt.className).not.toContain("flex-none");
+      expect(dt.className).toContain("min-w-0");
+    }
+
+    const confirmCard = container.querySelector('[data-rich-block="confirm"]');
+    expect(confirmCard).toHaveClass("rich-block-container");
+    expect(confirmCard?.querySelector("dl")).toHaveClass("rich-kv-grid");
+
+    const kvCard = container.querySelector('[data-rich-block="key_value"]');
+    expect(kvCard).toHaveClass("rich-block-container");
+    expect(kvCard?.querySelector("dl")).toHaveClass("grid-cols-1");
+  });
 });

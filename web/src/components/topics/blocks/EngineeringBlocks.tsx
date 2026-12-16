@@ -122,20 +122,29 @@ export function KeyValueBlockCard({
     }
   };
 
-  const singleCol = compactLayout || block.columns === 1;
+  const singleCol = compactLayout || block.columns === 1 || block.items.length <= 1;
 
   return (
-    <div data-rich-block="key_value" className="console-widget-card flex flex-col gap-2 rounded-[18px] p-3.5">
-      {block.title ? <b className="text-body font-semibold text-ink">{block.title}</b> : null}
-      <dl className={cn("m-0 grid gap-1.5", singleCol ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2")}>
+    <div
+      data-rich-block="key_value"
+      className="console-widget-card rich-block-container flex min-w-0 max-w-full flex-col gap-2 overflow-hidden rounded-[18px] p-3.5"
+    >
+      {block.title ? <b className="min-w-0 [overflow-wrap:anywhere] text-body font-semibold text-ink">{block.title}</b> : null}
+      <dl className={cn("m-0 gap-2", singleCol ? "grid grid-cols-1" : "rich-kv-grid")}>
         {block.items.map((item, idx) => {
           const key = `${idx}:${item.label}`;
           const tone = item.tone ?? "neutral";
           return (
-            <div key={key} className="console-inset-tile group/kv flex items-center justify-between gap-2 rounded-xl px-2.5 py-2">
-              <dt className="flex-none text-micro text-ink-3">{item.label}</dt>
-              <dd className="m-0 flex min-w-0 items-center gap-1.5">
-                <span className={cn("truncate text-tiny font-medium", TONE_TEXT[tone], item.mono && "font-mono")}>
+            <div key={key} className="console-inset-tile group/kv flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2">
+              <dt className="min-w-0 [overflow-wrap:anywhere] text-micro leading-snug text-ink-3">{item.label}</dt>
+              <dd className="m-0 flex min-w-0 items-start justify-between gap-1.5">
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 [overflow-wrap:anywhere] text-tiny font-medium leading-snug",
+                    TONE_TEXT[tone],
+                    item.mono && "font-mono",
+                  )}
+                >
                   {item.value}
                 </span>
                 {item.copyable ? (
