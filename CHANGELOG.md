@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0.13] - 2026-12-16 — controlplane
+
+### Changed
+
+- Updated desktop release artifact metadata to `0.1.0-11` to distribute the bundled `0.1.0.11` daemon runtime.
+
+## [0.1.0-11] - 2026-12-16 — desktop
+
+### Changed
+
+- Bundled `podgents` daemon `0.1.0.11` with Mistral Vibe ACP v1 integration, runtime plan checklist parsing, and CLI automation human approval support.
+
 ## [0.1.0.12] - 2026-12-16 — controlplane
 
 ### Added

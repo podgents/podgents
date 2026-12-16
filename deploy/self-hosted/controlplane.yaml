@@ -93,9 +93,9 @@ artifacts:
   # Daemon, control plane, web and desktop versions are independent and must match manifest.json.
   # Empty means the instance does not advertise that artifact: the contract omits empty fields,
   # so dependent features degrade silently (desktop cannot learn its target version). Fill these in when publishing.
-  controlplane_version: "0.1.0.12"
+  controlplane_version: "0.1.0.13"
   web_version: "0.1.0.12"
-  desktop_version: "0.1.0-10"
+  desktop_version: "0.1.0-11"
   # Recommended virtual desktop OCI image tag advertised by /api/v1/meta; optional
   # vdesktop_image_repository and vdesktop_image_tags customize the repository and selectable versions.
   vdesktop_image_tag: "0.1.0.1"
