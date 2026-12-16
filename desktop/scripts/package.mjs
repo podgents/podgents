@@ -29,6 +29,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyWindowsBash } from "./windows-bash.mjs";
 
+import { verifyWinManifest } from "./verify-win-manifest.cjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.resolve(here, "..");
 const root = path.resolve(desktop, "..");
@@ -211,6 +213,14 @@ const main = () => {
     if (platform === "win32") verifyWindowsBash(path.join(releaseDir, "win-unpacked", "resources", "runtime"));
   } finally {
     if (versionChanged) fs.writeFileSync(packagePath, originalPackage);
+  }
+
+  if (platform === "win32") {
+    try {
+      verifyWinManifest(releaseDir, arch);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
   }
 
   const signing = platform === "darwin" && !dirOnly ? verifyMac(version, arch) : { platform };
