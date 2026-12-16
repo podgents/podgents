@@ -2456,3 +2456,30 @@ a.ppl-chip:focus-visible {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 28%, transparent);
   }
 }
+
+/* Container-responsive grids for rich message blocks inside tiled cards, drawers, and split panes. */
+.rich-block-container {
+  container-type: inline-size;
+  container-name: rich-block;
+}
+
+.rich-kv-grid,
+.rich-option-grid-2,
+.rich-option-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container rich-block (min-width: 480px) {
+  .rich-kv-grid,
+  .rich-option-grid-2,
+  .rich-option-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container rich-block (min-width: 600px) {
+  .rich-option-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

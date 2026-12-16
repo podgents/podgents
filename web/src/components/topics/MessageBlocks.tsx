@@ -142,6 +142,7 @@ function RichBlockRenderer({
           interaction={interaction}
           config={config}
           isOwner={isTopicOwner}
+          compactLayout={compactLayout}
           onSubmit={submit}
         />
       );

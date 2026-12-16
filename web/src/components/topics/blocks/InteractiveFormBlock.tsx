@@ -79,12 +79,14 @@ export function InteractiveFormBlock({
   interaction,
   config,
   isOwner,
+  compactLayout = false,
   onSubmit,
 }: {
   block: FormBlock;
   interaction?: MessageInteraction;
   config?: ClientConfig;
   isOwner: boolean;
+  compactLayout?: boolean;
   onSubmit?: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -109,38 +111,57 @@ export function InteractiveFormBlock({
     const cancelled = interaction.payload["cancelled"] === true;
     const savedValues = (interaction.payload["values"] ?? {}) as Record<string, unknown>;
     const savedLabels = (interaction.payload["labels"] ?? {}) as Record<string, string>;
+    const entries = cancelled
+      ? []
+      : block.fields.flatMap((field) => {
+          const shown = resolveFieldDisplayValue(field, savedValues[field.name], savedLabels);
+          return shown === null ? [] : [{ field, shown }];
+        });
 
     return (
       <div
         data-rich-block="form"
         data-state={cancelled ? "skipped" : "submitted"}
-        className="rounded-[18px] border border-line-soft bg-surface-2 px-4 py-3"
+        className={cn(
+          "rich-block-container min-w-0 max-w-full overflow-hidden rounded-[18px] border border-line-soft bg-surface-2",
+          compactLayout ? "px-3 py-2.5" : "px-4 py-3",
+        )}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {cancelled ? (
             <SkipForward className="h-4 w-4 flex-none text-ink-4" aria-hidden="true" />
           ) : (
             <CheckCircle2 className="h-4 w-4 flex-none text-ok" aria-hidden="true" />
           )}
-          <b className="min-w-0 flex-1 truncate text-body font-semibold text-ink">{block.title}</b>
-          <span className="flex-none text-micro text-ink-4">
+          <b className="min-w-0 flex-1 truncate text-body font-semibold text-ink" title={block.title}>
+            {block.title}
+          </b>
+          <span className="max-w-[45%] flex-none truncate text-micro tabular-nums text-ink-4">
             {interaction.actor_name ? `${interaction.actor_name} · ` : ""}
             {format.time(interaction.created_at)}
           </span>
         </div>
 
-        {!cancelled ? (
-          <dl className="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-            {block.fields.map((field) => {
-              const shown = resolveFieldDisplayValue(field, savedValues[field.name], savedLabels);
-              if (shown === null) return null;
-              return (
-                <div key={field.name} className="console-inset-tile flex items-baseline justify-between gap-2 rounded-xl px-2.5 py-1.5">
-                  <dt className="flex-none text-micro text-ink-3">{field.label}</dt>
-                  <dd className="m-0 min-w-0 truncate text-tiny font-medium text-ink">{shown}</dd>
-                </div>
-              );
-            })}
+        {entries.length > 0 ? (
+          <dl
+            className={cn(
+              "m-0 mt-2.5 gap-2",
+              entries.length > 1 ? "rich-kv-grid" : "grid grid-cols-1",
+            )}
+          >
+            {entries.map(({ field, shown }) => (
+              <div
+                key={field.name}
+                className="console-inset-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2"
+              >
+                <dt className="min-w-0 [overflow-wrap:anywhere] text-micro leading-snug text-ink-3">
+                  {field.label}
+                </dt>
+                <dd className="m-0 min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-tiny font-medium leading-snug text-ink">
+                  {shown}
+                </dd>
+              </div>
+            ))}
           </dl>
         ) : null}
       </div>
@@ -220,13 +241,16 @@ export function InteractiveFormBlock({
       onSubmit={(e) => void handleSubmit(e)}
       data-rich-block="form"
       data-state="open"
-      className="console-widget-card flex flex-col gap-3.5 rounded-[18px] p-4"
+      className={cn(
+        "console-widget-card rich-block-container flex min-w-0 max-w-full flex-col overflow-hidden rounded-[18px]",
+        compactLayout ? "gap-3 p-3" : "gap-3.5 p-4",
+      )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h4 className="m-0 text-body font-semibold text-ink">{block.title}</h4>
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <h4 className="m-0 [overflow-wrap:anywhere] text-body font-semibold text-ink">{block.title}</h4>
           {block.description ? (
-            <p className="m-0 mt-0.5 text-tiny text-ink-3">{block.description}</p>
+            <p className="m-0 mt-0.5 [overflow-wrap:anywhere] text-tiny text-ink-3">{block.description}</p>
           ) : null}
         </div>
         {lockedForViewer ? (
@@ -262,7 +286,7 @@ export function InteractiveFormBlock({
         </p>
       ) : null}
 
-      <div className="flex items-center justify-end gap-2 border-t border-line-soft pt-3">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line-soft pt-3">
         {block.allow_cancel ? (
           <Button type="button" size="sm" variant="ghost" disabled={busy || lockedForViewer} onClick={() => void handleSkip()}>
             {block.cancel_label || t("chat.blocks.skip")}
@@ -297,8 +321,8 @@ function FormFieldControl({
   if (field.type === "toggle") {
     const checked = Boolean(value);
     return (
-      <label className="console-inset-tile flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2">
-        <span className="text-small font-medium text-ink">
+      <label className="console-inset-tile flex min-w-0 cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2">
+        <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-small font-medium text-ink">
           {field.label}
           {field.required ? <span className="ml-0.5 text-err">*</span> : null}
         </span>
@@ -308,14 +332,14 @@ function FormFieldControl({
   }
 
   return (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex items-baseline justify-between gap-2">
-        <label className="text-tiny font-medium text-ink-2">
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <label className="min-w-0 [overflow-wrap:anywhere] text-tiny font-medium text-ink-2">
           {field.label}
           {field.required ? <span className="ml-0.5 text-err">*</span> : null}
         </label>
         {field.type === "slider" ? (
-          <span className="font-mono text-tiny font-semibold tabular-nums text-brand-500">
+          <span className="flex-none font-mono text-tiny font-semibold tabular-nums text-brand-500">
             {String(value ?? field.min ?? 0)}
             {field.unit ?? ""}
           </span>
@@ -335,16 +359,16 @@ function FormFieldControl({
                 disabled={disabled}
                 onClick={() => onChange(opt.value)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-pill border px-3 py-1.5 text-tiny font-medium transition-all",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-left text-tiny font-medium leading-snug transition-all",
                   active
                     ? "border-brand bg-brand-solid text-on-brand shadow-xs"
                     : "border-line bg-surface-2 text-ink-2 hover:border-line-2 hover:text-ink",
                   disabled && "opacity-55",
                 )}
               >
-                <span>{opt.label}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{opt.label}</span>
                 {opt.recommended ? (
-                  <Sparkles className={cn("h-3 w-3", active ? "text-on-brand" : "text-brand-500")} aria-hidden="true" />
+                  <Sparkles className={cn("h-3 w-3 flex-none", active ? "text-on-brand" : "text-brand-500")} aria-hidden="true" />
                 ) : null}
               </button>
             );
@@ -353,8 +377,8 @@ function FormFieldControl({
       ) : field.type === "option_cards" ? (
         <div
           className={cn(
-            "grid gap-2",
-            (field.options?.length ?? 0) >= 3 ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-1 sm:grid-cols-2",
+            "gap-2",
+            (field.options?.length ?? 0) >= 3 ? "rich-option-grid-3" : "rich-option-grid-2",
           )}
           role="radiogroup"
           aria-label={field.label}
@@ -370,22 +394,26 @@ function FormFieldControl({
                 disabled={disabled}
                 onClick={() => onChange(opt.value)}
                 className={cn(
-                  "flex flex-col gap-1 rounded-xl border p-3 text-left transition-all",
+                  "flex min-w-0 flex-col gap-1 rounded-xl border p-3 text-left transition-all",
                   active
                     ? "border-brand-500 bg-sage-50"
                     : "border-line bg-surface-2 hover:border-line-2 hover:bg-surface-3",
                   disabled && "opacity-55",
                 )}
               >
-                <div className="flex items-center justify-between gap-1.5">
-                  <b className="text-small font-semibold text-ink">{opt.label}</b>
+                <div className="flex min-w-0 items-center justify-between gap-1.5">
+                  <b className="min-w-0 [overflow-wrap:anywhere] text-small font-semibold text-ink">{opt.label}</b>
                   {opt.recommended ? (
-                    <span className="rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-semibold text-brand-soft">
+                    <span className="flex-none rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-semibold text-brand-soft">
                       {t("chat.blocks.recommended")}
                     </span>
                   ) : null}
                 </div>
-                {opt.description ? <span className="text-micro leading-snug text-ink-3">{opt.description}</span> : null}
+                {opt.description ? (
+                  <span className="min-w-0 [overflow-wrap:anywhere] text-micro leading-snug text-ink-3">
+                    {opt.description}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -406,15 +434,15 @@ function FormFieldControl({
                   onChange(next);
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-pill border px-3 py-1.5 text-tiny font-medium transition-all",
+                  "inline-flex max-w-full items-center gap-1.5 rounded-2xl border px-3 py-1.5 text-left text-tiny font-medium leading-snug transition-all",
                   active
                     ? "border-brand bg-brand-solid text-on-brand"
                     : "border-line bg-surface-2 text-ink-2 hover:border-line-2 hover:text-ink",
                   disabled && "opacity-55",
                 )}
               >
-                {active ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
-                <span>{opt.label}</span>
+                {active ? <Check className="h-3 w-3 flex-none" aria-hidden="true" /> : null}
+                <span className="min-w-0 [overflow-wrap:anywhere]">{opt.label}</span>
               </button>
             );
           })}
@@ -424,7 +452,7 @@ function FormFieldControl({
           value={typeof value === "string" ? value : ""}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-small text-ink focus-visible:border-brand focus-visible:outline-none"
+          className="h-9 w-full min-w-0 rounded-xl border border-line bg-surface px-3 text-small text-ink focus-visible:border-brand focus-visible:outline-none"
         >
           <option value="">{field.placeholder || t("chat.blocks.selectPlaceholder")}</option>
           {(field.options ?? []).map((opt) => (
@@ -452,7 +480,7 @@ function FormFieldControl({
             disabled={disabled}
             placeholder={field.placeholder}
             onChange={(e) => onChange(e.target.value)}
-            className="max-w-[200px] font-mono"
+            className="w-full max-w-[200px] font-mono"
           />
           {field.unit ? <span className="text-tiny text-ink-3">{field.unit}</span> : null}
         </div>
@@ -477,7 +505,7 @@ function FormFieldControl({
           value={typeof value === "string" ? value : ""}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="max-w-[220px] font-mono"
+          className="w-full max-w-[220px] font-mono"
         />
       ) : field.type === "entity_select" ? (
         <EntitySelectControl
@@ -554,14 +582,14 @@ function EntitySelectControl({
                 onChange(next, labelText);
               }}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-pill border px-2.5 py-1 text-tiny font-medium transition-all",
+                "inline-flex max-w-full items-center gap-1.5 rounded-2xl border px-2.5 py-1 text-left text-tiny font-medium leading-snug transition-all",
                 active
                   ? "border-brand bg-brand-solid text-on-brand"
                   : "border-line bg-surface-2 text-ink-2 hover:border-line-2 hover:text-ink",
               )}
             >
-              {active ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
-              <span>{item.label}</span>
+              {active ? <Check className="h-3 w-3 flex-none" aria-hidden="true" /> : null}
+              <span className="min-w-0 [overflow-wrap:anywhere]">{item.label}</span>
             </button>
           );
         })}
@@ -577,7 +605,7 @@ function EntitySelectControl({
         const nextId = e.target.value;
         onChange(nextId, labelsById.get(nextId) ?? nextId);
       }}
-      className="h-9 w-full rounded-xl border border-line bg-surface px-3 text-small text-ink focus-visible:border-brand focus-visible:outline-none"
+      className="h-9 w-full min-w-0 rounded-xl border border-line bg-surface px-3 text-small text-ink focus-visible:border-brand focus-visible:outline-none"
     >
       <option value="">{field.placeholder || t("chat.blocks.selectPlaceholder")}</option>
       {items.map((item) => (

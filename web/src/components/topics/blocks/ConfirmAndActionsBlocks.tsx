@@ -61,7 +61,7 @@ export function ConfirmBlockCard({
       data-rich-block="confirm"
       data-state={decided || "pending"}
       className={cn(
-        "console-widget-card max-w-full overflow-hidden rounded-[18px] border",
+        "console-widget-card rich-block-container min-w-0 max-w-full overflow-hidden rounded-[18px] border",
         isConfirmed
           ? "border-ok-line bg-surface-2"
           : isCancelled
@@ -116,11 +116,24 @@ export function ConfirmBlockCard({
       </div>
 
       {block.details && block.details.length > 0 ? (
-        <dl className="m-0 grid grid-cols-1 gap-1.5 border-t border-line-soft px-3 py-2.5 sm:grid-cols-2 sm:px-4">
+        <dl
+          className={cn(
+            "m-0 gap-2 border-t border-line-soft px-3 py-2.5 sm:px-4",
+            block.details.length > 1 ? "rich-kv-grid" : "grid grid-cols-1",
+          )}
+        >
           {block.details.map((row, idx) => (
-            <div key={idx} className="console-inset-tile flex min-w-0 items-baseline justify-between gap-2 rounded-xl px-2.5 py-1.5">
-              <dt className="flex-none text-micro text-ink-3">{row.label}</dt>
-              <dd className={cn("m-0 min-w-0 truncate text-tiny font-medium text-ink", row.mono && "font-mono")}>
+            <div
+              key={idx}
+              className="console-inset-tile flex min-w-0 flex-col gap-0.5 rounded-xl px-3 py-2"
+            >
+              <dt className="min-w-0 [overflow-wrap:anywhere] text-micro leading-snug text-ink-3">{row.label}</dt>
+              <dd
+                className={cn(
+                  "m-0 min-w-0 [overflow-wrap:anywhere] text-tiny font-medium leading-snug text-ink",
+                  row.mono && "font-mono",
+                )}
+              >
                 {row.value}
               </dd>
             </div>
