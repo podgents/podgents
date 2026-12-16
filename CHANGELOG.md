@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.1.0.12] - 2026-12-16 — controlplane
+
+### Added
+
+- Durable human approval gates for automations, suspending workflow runs for topic decisions and resuming reliably across lease handoffs.
+- Needs You triage inbox API aggregating actionable topic, run, automation, agent, and bot items, with version-guarded dismissal of failed runs and automations (`0035_triage_failure_dismissal`).
+- Mistral Vibe runtime support across agent pools, machine capabilities, and usage tracking (`0034_add_mistral_vibe_tool`).
+
+### Fixed
+
+- Synchronized workflow run summaries with run history and paused human gate budgets across lease reclaims while isolating handoff notes and receipts.
+
+## [0.1.0.12] - 2026-12-16 — web
+
+### Added
+
+- Needs You triage inbox (`TriageFeed`, `TriageCard`) integrated into the notification center, with dismissal controls for failed runs and automations.
+- Durable human approval gate editor (`GateEditor`) and consistent human-approval states across automation editors, shadow runs, and run history.
+- Runtime plan checklist rendering (`Plan`) inside run activity and run log views.
+- Mistral Vibe runtime branding, catalog entry, and documentation, plus official Discord and X community links in website chrome.
+
+### Changed
+
+- Unified topic popups onto the global `TopicDrawer`, replacing `PlazaPeekSheet`, and opened the automation run panel directly from list and card views.
+
+### Fixed
+
+- Mounted the image lightbox dialog layer immediately while images load and kept the underlying topic drawer open when closing the lightbox.
+- Gated topic status editing, locked in-flight status syncs, preserved split-view queries across run detail routes, and preserved layout on full-page expand.
+- Froze automation editor snapshots during polling and guarded `RunPanel` against stale out-of-order responses.
+
+## [0.1.0.11] - 2026-12-16 — daemon
+
+### Added
+
+- Mistral Vibe runtime integration over ACP v1 with capability detection, auth status probing, and safe configuration handling.
+- Runtime plan checklist parsing in the executor log stream and toolchain adapters (ACP, Codex, Cursor, and CLI runners).
+- CLI support for automation human approval gates.
+
 ## [0.1.0.11] - 2026-12-14 — controlplane
 
 ### Added
