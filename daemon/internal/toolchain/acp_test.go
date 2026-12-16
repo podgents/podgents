@@ -531,6 +531,62 @@ func TestMistralVibeACPAdapter(t *testing.T) {
 	}
 }
 
+func TestOpenHandsACPAdapter(t *testing.T) {
+	adapter := acpAdapter{tool: tools.OpenHands, args: []string{"acp", "--always-approve"}}
+	args, err := adapter.command(Request{}, "", false, "/usr/local/bin/openhands")
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if strings.Join(args, " ") != "/usr/local/bin/openhands acp --always-approve" {
+		t.Fatalf("command args = %v", args)
+	}
+
+	var out bytes.Buffer
+	run := &Run{Tool: tools.OpenHands, state: newRunState(), queue: newEventQueue()}
+	servers := []McpServer{{Name: "podgents_docs", Endpoint: "http://127.0.0.1:9002/mcp", Secret: "tok-oh"}}
+	adapter.prepareSession(Request{Dir: "/tmp/work", Model: "claude-sonnet-4", ThinkingLevel: "high", Mcp: servers}, "11111111-1111-1111-1111-111111111111", true, run)
+	if err := adapter.writeSessionInitial(run, &out, "inspect repo"); err != nil {
+		t.Fatalf("initial: %v", err)
+	}
+
+	// initialize -> session/load (OpenHands advertises loadSession=true) with HTTP MCP.
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}`, run)
+	frames := parseACPOutput(t, out.String())
+	if frames[1]["method"] != "session/load" {
+		t.Fatalf("openhands resume must use session/load, got %v", frames[1])
+	}
+	loadParams, _ := frames[1]["params"].(map[string]any)
+	if mcpList, _ := loadParams["mcpServers"].([]any); len(mcpList) != 1 {
+		t.Fatalf("expected 1 mcpServer in session/load, got %v", mcpList)
+	}
+
+	// session/load response -> dispatches session/prompt directly without set_model or set_config_option.
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"modes":{"currentModeId":"always-approve"}}}`, run)
+	frames = parseACPOutput(t, out.String())
+	if len(frames) != 3 || frames[2]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt directly after session/load, got %v", frames)
+	}
+
+	// session/update carrying _meta["openhands.dev/metrics"] updates usage without double-counting cache reads.
+	updateEvents := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-1111-1111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}},"_meta":{"openhands.dev/metrics":{"input_tokens":1200,"output_tokens":300,"cache_read_tokens":600,"reasoning_tokens":0,"cost":0.005}}}}`, run)
+	if len(updateEvents) != 2 || updateEvents[0].Kind != EventUsage || updateEvents[1].Kind != EventAssistantMessage {
+		t.Fatalf("expected usage + assistant message events, got %+v", updateEvents)
+	}
+	// Intermediate tool_call_update still emits updated _meta usage even when no tool finish event is emitted.
+	progressEvents := adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-1111-1111-111111111111","update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"in_progress"},"_meta":{"openhands.dev/metrics":{"input_tokens":1500,"output_tokens":400,"cache_read_tokens":800,"reasoning_tokens":0,"cost":0.007}}}}`, run)
+	if len(progressEvents) != 1 || progressEvents[0].Kind != EventUsage {
+		t.Fatalf("expected usage event on in_progress tool_call_update, got %+v", progressEvents)
+	}
+	doneEvents := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}`, run)
+	if len(doneEvents) != 1 || doneEvents[0].Kind != EventTurnCompleted {
+		t.Fatalf("expected turn completed, got %+v", doneEvents)
+	}
+	u := doneEvents[0].Usage
+	if u == nil || u.InputTokens != 1500 || u.OutputTokens != 400 || u.CacheReadInputTokens != 800 || u.TotalTokens != 1900 {
+		t.Fatalf("unexpected usage: %+v", u)
+	}
+}
+
 func TestACPAntigravityFailsWhenSessionHasNoAvailableModels(t *testing.T) {
 	t.Run("new session with only mode configOption", func(t *testing.T) {
 		var out bytes.Buffer

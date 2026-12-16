@@ -55,7 +55,8 @@ type StatsTool =
   | "kilo"
   | "goose"
   | "command-code"
-  | "mistral-vibe";
+  | "mistral-vibe"
+  | "openhands";
 export type StatsDimension = "agent" | "tool" | "project" | "app" | "environment";
 type StatsDeliveryScope = "all_apps" | "authorized_apps" | "no_app_access";
 

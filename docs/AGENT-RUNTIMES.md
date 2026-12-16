@@ -49,6 +49,7 @@ Rules:
 | Goose | `goose` | ACP v1 | verified | - | - | `aaif-goose/goose` |
 | Command Code | `command-code` | ACP v1 | verified | - | - | `command-code` |
 | Mistral Vibe | `vibe-acp` | ACP v1 | verified | - | - | `mistralai/mistral-vibe` |
+| OpenHands | `openhands` | ACP v1 | verified | - | - | `OpenHands/OpenHands-CLI` |
 
 `Verified Version` is the last version confirmed by a real local run. The minimum supported version
 is a separate compatibility floor, pinned in `daemon/configs/daemon.example.yaml` `min_versions`.
@@ -168,7 +169,7 @@ row here.
   (`category: "model"` / `"thought_level"`). At runtime `session/set_config_option` is preferred when
   `session/new` advertises a `model` config option (used by Goose, Kimi 2.x, Cline, Kilo,
   Antigravity and Command Code), falling back to `session/set_model`. Configuration failures do not stop the session
-  (QwenPaw, MiniMax, ZeroClaw and Mistral Vibe do not support isolated per-session model switching, so no catalog is probed).
+  (QwenPaw, MiniMax, ZeroClaw, Mistral Vibe and OpenHands do not support isolated per-session model switching, so no catalog is probed).
 - Antigravity: `agy acp --dangerously-skip-permissions` (plus `--add-dir <cwd>`); supports
   `session/resume`, concurrent `session/prompt` mid-run append, HTTP `mcpServers` injection,
   `session/set_config_option` (`model` and `thought_level`), `PromptResponse.usage` + `usage_update`,
@@ -200,6 +201,11 @@ row here.
   injection, `PromptResponse.usage` + `usage_update`, and skills in `.vibe/skills` / `~/.vibe/skills`.
   Login state is probed via ACP `_auth/status`; dynamic model and thinking switching is disabled
   because upstream `session/set_config_option` persists to the user's global Vibe config.
+- OpenHands: `openhands acp --always-approve`; supports `session/load` (`loadSession: true`), HTTP
+  `mcpServers` injection on `session/new`, accumulated token metrics via `session/update`
+  `_meta["openhands.dev/metrics"]`, user MCP discovery in `~/.openhands/mcp.json`, and skills in
+  `.agents/skills` / `~/.agents/skills`. Dynamic model and thinking switching is disabled because
+  upstream `session/set_model` is currently a no-op and `session/set_config_option` is unsupported.
 
 ### Probing
 
@@ -238,7 +244,7 @@ Four or more "no" answers means do not integrate yet; record it as a candidate w
 | Candidate | Upstream | Status | Primary gap / note |
 | --- | --- | --- | --- |
 | Continue CLI | `continuedev/continue` (`@continuedev/cli`) | Candidate | Supports `--headless --format json --resume --auto`; JSON event schema unverified |
-| OpenHands | `OpenHands/OpenHands` (`v1.54.0`) | Candidate | Supports `--headless --json` and `openhands acp`; ACP frame shape and lightweight local install footprint unverified |
+| Docker Agent | `docker/docker-agent` (`v1.171.0`) | Candidate | Supports `docker agent serve acp` over stdio with SQLite sessions; requires Docker CLI plugin or YAML agent config workflow |
 | Crush | `charmbracelet/crush` (`v1.0.0`) | Deferred | Non-interactive `run` prints plain text only; no structured JSON/ACP event stream |
 | Aider | `Aider-AI/aider` | Deferred | Interactive/batch text workflow without structured JSON/ACP tool events |
 | Factory Droid / Auggie / Amp | Proprietary CLIs | Deferred | Closed-source CLIs without local runtime or published protocol verification |
