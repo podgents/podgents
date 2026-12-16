@@ -92,11 +92,15 @@ module.exports = {
   },
   win: {
     icon: "build/icon.png",
+    // Embed requireAdministrator in the PE manifest so Windows launches PodGents elevated by default.
+    requestedExecutionLevel: "requireAdministrator",
     target: [{ target: "nsis", arch: ["x64"] }],
   },
   nsis: {
     oneClick: false,
-    perMachine: false,
+    // Install per-machine so elevated installs, upgrades, and uninstalls can stop a running elevated app.
+    perMachine: true,
+    packElevateHelper: true,
     allowToChangeInstallationDirectory: true,
     createDesktopShortcut: true,
     deleteAppDataOnUninstall: false,
