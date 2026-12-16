@@ -11,6 +11,8 @@ export interface DesktopMessages {
   loadFailedBody: string;
   retry: string;
   quit: string;
+  showWindow: string;
+  quitApp: string;
   testNotificationTitle: string;
   testNotificationBody: string;
 }
@@ -27,6 +29,8 @@ const ZH: DesktopMessages = {
   loadFailedBody: "请检查网络连接和实例地址后重试。",
   retry: "重试",
   quit: "退出",
+  showWindow: "显示 PodGents",
+  quitApp: "退出 PodGents",
   testNotificationTitle: "PodGents 系统通知已启用",
   testNotificationBody: "智能体完成运行或请求审批时会在这里提醒你。",
 };
@@ -43,6 +47,8 @@ const EN: DesktopMessages = {
   loadFailedBody: "Check the network connection and instance address, then try again.",
   retry: "Retry",
   quit: "Quit",
+  showWindow: "Show PodGents",
+  quitApp: "Quit PodGents",
   testNotificationTitle: "PodGents notifications ready",
   testNotificationBody: "You will see alerts here when runs finish or need approval.",
 };

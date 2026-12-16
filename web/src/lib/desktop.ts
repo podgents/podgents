@@ -10,6 +10,7 @@ export interface PodGentsDesktopBridge {
   notifications?: DesktopNotificationBridge;
   permissions?: DesktopPermissionsBridge;
   updates?: DesktopUpdatesBridge;
+  window?: DesktopWindowBridge;
   liveStage?: DesktopLiveStageBridge;
   virtualDesktop?: DesktopVirtualDesktopBridge;
   /** Native menu "Settings" asks the web client to open its own settings page. */
@@ -306,6 +307,12 @@ export interface DesktopUpdatesBridge {
   getAutoUpdate: () => Promise<boolean>;
   setAutoUpdate: (enabled: boolean) => Promise<boolean>;
   onState: (listener: (state: AppUpdateState) => void) => () => void;
+}
+
+/** Main window lifecycle preferences exposed by the desktop shell. */
+export interface DesktopWindowBridge {
+  getCloseToBackground: () => Promise<boolean>;
+  setCloseToBackground: (enabled: boolean) => Promise<boolean>;
 }
 
 /** Failure reported by the shell when the bundled Daemon cannot run on this computer. */

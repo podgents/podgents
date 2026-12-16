@@ -233,6 +233,11 @@ contextBridge.exposeInMainWorld("podgentsDesktop", {
     setAutoUpdate: (enabled: boolean) => ipcRenderer.invoke("podgents:update:auto:set", enabled) as Promise<boolean>,
     onState: (callback: (state: AppUpdateState) => void) => subscribe("podgents:update:state", callback),
   },
+  window: {
+    getCloseToBackground: () => ipcRenderer.invoke("podgents:window:close-to-background:get") as Promise<boolean>,
+    setCloseToBackground: (enabled: boolean) =>
+      ipcRenderer.invoke("podgents:window:close-to-background:set", enabled) as Promise<boolean>,
+  },
   onOpenSettings: (callback: () => void) => {
     settingsListeners.add(callback);
     if (settingsPending) {

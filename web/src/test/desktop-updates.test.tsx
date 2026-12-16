@@ -122,6 +122,25 @@ describe("桌面端设置", () => {
     await waitFor(() => expect(bridge.updates.setAutoUpdate).toHaveBeenCalledWith(false));
   });
 
+  it("支持切换关闭窗口时隐藏到后台，默认开启", async () => {
+    const getCloseToBackground = vi.fn(async () => true);
+    const setCloseToBackground = vi.fn(async (value: boolean) => value);
+    (window as Window & { podgentsDesktop?: typeof bridge & { window?: unknown } }).podgentsDesktop = {
+      ...bridge,
+      window: { getCloseToBackground, setCloseToBackground },
+    };
+
+    render(wrap(<DesktopPane />));
+
+    const toggle = await screen.findByRole("switch", { name: "关闭时隐藏到后台" });
+    await waitFor(() => expect(getCloseToBackground).toHaveBeenCalledTimes(1));
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setCloseToBackground).toHaveBeenCalledWith(false));
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+  });
+
   it("按当前配置展示本地运行时并保存新的限值", async () => {
     runtimeState = { state: "enrolled", piVersion: "1.5.2" };
     runtimeSettings = { capacity: 2, runTimeoutMinutes: 60, idleTimeoutMinutes: 120 };

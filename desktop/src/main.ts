@@ -1,5 +1,6 @@
 import {
   app,
+  autoUpdater as electronAutoUpdater,
   BrowserWindow,
   desktopCapturer,
   dialog,
@@ -17,6 +18,7 @@ import { promisify } from "node:util";
 
 import { foregroundCursorStyleForAgent, startAgentCursorSession } from "./agent-cursor";
 import { bakedRepoPath, bakedServerUrl } from "./baked";
+import { CloseBehaviorController } from "./close-behavior";
 import { probeInstance } from "./instance";
 import { loadState, saveState } from "./lib/store";
 import { isAllowedMainNavigation, normalizeServerUrl } from "./lib/url";
@@ -41,6 +43,7 @@ import {
 import { StageWatcher } from "./stage-watcher";
 import { StageWindowController } from "./stage-window";
 import { SystemNotifications, type NotificationInput } from "./system-notifications";
+import { AppTrayController } from "./tray";
 import { clearLeftoverBundles } from "./update-runner";
 import { warmUserShellPath } from "./shell-path";
 import { UpdateService } from "./updater";
@@ -58,10 +61,16 @@ app.setAppUserModelId("ai.podgents.desktop");
 
 const state = loadState();
 const probedOrigins = new Set<string>();
+const closeBehavior = new CloseBehaviorController({
+  platform: process.platform,
+  initialCloseToBackground: state.closeToBackground !== false,
+  onPersist: (enabled) => saveState({ closeToBackground: enabled }),
+});
 
 let mainWindow: BrowserWindow | null = null;
 let activeServerUrl: string | null = null;
 let updater: UpdateService | null = null;
+let appTray: AppTrayController | null = null;
 let localRuntime: LocalRuntime | null = null;
 let permissionsService: DesktopPermissionsService | null = null;
 let stageWatcher: StageWatcher | null = null;
@@ -79,15 +88,10 @@ if (!singleInstance) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-      return;
-    }
-    const base = resolveInitialServer();
-    if (base) createMainWindow(base);
-    else openServerSetup(null);
+    showMainWindow();
+  });
+  electronAutoUpdater.on("before-quit-for-update", () => {
+    closeBehavior.markQuitting();
   });
   void app.whenReady().then(boot);
 }
@@ -124,6 +128,11 @@ function boot(): void {
     saveState({ autoUpdate: value });
     updater?.applyAutoUpdate();
     return value;
+  });
+  ipcMain.handle("podgents:window:close-to-background:get", () => closeBehavior.isCloseToBackground());
+  ipcMain.handle("podgents:window:close-to-background:set", (event, enabled: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return closeBehavior.isCloseToBackground();
+    return closeBehavior.setCloseToBackground(enabled === true);
   });
 
   const systemNotifications = new SystemNotifications(
@@ -529,11 +538,23 @@ function boot(): void {
     installDir: currentInstallDir,
     buildLogPath: () => path.join(app.getPath("userData"), "update-build.log"),
     restart: () => {
+      closeBehavior.markQuitting();
       app.relaunch();
       app.quit();
     },
   });
   updater.start();
+
+  appTray = new AppTrayController({
+    platform: process.platform,
+    appPath: app.getAppPath(),
+    messages,
+    onShowWindow: () => showMainWindow(),
+    onOpenSettings: () => openPlatformSettings(),
+    onCheckForUpdates: () => void updater?.check(true),
+    onQuit: () => requestQuit(),
+  });
+  appTray.start();
 
   installApplicationMenu({
     messages,
@@ -544,13 +565,7 @@ function boot(): void {
   });
 
   app.on("activate", () => {
-    if (mainWindow) {
-      mainWindow.show();
-      return;
-    }
-    const base = resolveInitialServer();
-    if (base) createMainWindow(base);
-    else openServerSetup(null);
+    showMainWindow();
   });
 
   const initial = resolveInitialServer();
@@ -559,7 +574,9 @@ function boot(): void {
 }
 
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (closeBehavior.shouldQuitOnAllWindowsClosed()) {
+    requestQuit();
+  }
 });
 
 app.on("child-process-gone", (_event, details) => {
@@ -572,6 +589,8 @@ app.on("child-process-gone", (_event, details) => {
 });
 
 app.on("before-quit", () => {
+  closeBehavior.markQuitting();
+  appTray?.dispose();
   stageWatcher?.stop();
   foregroundShield?.dispose();
   void foregroundGate?.dispose();
@@ -580,6 +599,26 @@ app.on("before-quit", () => {
   updater?.stop();
   localRuntime?.stop();
 });
+
+/** Marks the shell as intentionally exiting so window close interception lets all windows close. */
+function requestQuit(): void {
+  closeBehavior.markQuitting();
+  app.quit();
+}
+
+/** Restores and focuses the main window, or opens it if the shell has no active window yet. */
+function showMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    if (process.platform === "darwin") app.focus({ steal: true });
+    mainWindow.focus();
+    return;
+  }
+  const base = resolveInitialServer();
+  if (base) createMainWindow(base);
+  else openServerSetup(null);
+}
 
 /** Renderer events are best-effort; the page asks for the current state when it mounts. */
 function sendToWindow(channel: string, payload: unknown): void {
@@ -590,7 +629,7 @@ function sendToWindow(channel: string, payload: unknown): void {
 /** Menu "Settings" opens the web client's own settings instead of a native preferences window. */
 function openPlatformSettings(): void {
   const window = mainWindow;
-  if (!window) {
+  if (!window || window.isDestroyed()) {
     const base = resolveInitialServer();
     if (!base) return;
     openSettingsOnLoad = true;
@@ -599,6 +638,7 @@ function openPlatformSettings(): void {
   }
   if (window.isMinimized()) window.restore();
   window.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
   window.focus();
   if (window.webContents.isLoadingMainFrame()) openSettingsOnLoad = true;
   else window.webContents.send("podgents:open-settings");
@@ -645,7 +685,7 @@ function openServerSetup(parent: BrowserWindow | null): void {
       else createMainWindow(url);
     },
     onClosed: () => {
-      if (!mainWindow) app.quit();
+      if (!mainWindow) requestQuit();
     },
   });
 }
@@ -696,11 +736,20 @@ function createMainWindow(base: string): void {
       .then((snapshot) => sendToWindow("podgents:permissions:status", snapshot))
       .catch(() => undefined);
   });
+  window.on("session-end", () => {
+    closeBehavior.markQuitting();
+  });
+  window.on("close", (event) => {
+    closeBehavior.handleMainWindowClose(event, window);
+  });
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null;
     // On Windows and Linux, a hidden floating stage must not keep the app alive after the main window closes.
     if (process.platform !== "darwin") {
       stageWindow?.dispose();
+    }
+    if (closeBehavior.shouldQuitOnMainWindowClosed()) {
+      requestQuit();
     }
   });
 
@@ -806,7 +855,7 @@ async function showLoadFailure(code: number, description: string, url: string): 
 
   if (result.response === 0) window?.reload();
   else if (result.response === 1) openServerSetup(mainWindow);
-  else app.quit();
+  else requestQuit();
 }
 
 function isWebUrl(url: string): boolean {
@@ -819,6 +868,7 @@ function activateNotification(input: NotificationInput): void {
   if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
   window.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
   window.focus();
   window.webContents.send("podgents:notifications:open", input);
 }
@@ -829,6 +879,7 @@ function openTopicInMainWindow(topicId: string): void {
   if (!window || window.isDestroyed()) return;
   if (window.isMinimized()) window.restore();
   window.show();
+  if (process.platform === "darwin") app.focus({ steal: true });
   window.focus();
   window.webContents.send("podgents:live-stage:open-topic", topicId);
 }

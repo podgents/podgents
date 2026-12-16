@@ -42,6 +42,8 @@ module.exports = {
     "setup/**/*",
     "stage/**/*",
     "build/icon.png",
+    "build/trayTemplate.png",
+    "build/trayTemplate@2x.png",
     "package.json",
     "!node_modules/**/*.map",
     "!node_modules/**/*.d.ts",
