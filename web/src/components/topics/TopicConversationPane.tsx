@@ -10,6 +10,7 @@ import { TopbarBotDock } from "@/components/shell/BotDock";
 import { NotificationBell } from "@/components/shell/NotificationCenter";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
+import { FreeModePlanDock } from "@/components/topics/FreeModePlanDock";
 import { DecisionEditorDialog } from "@/components/topics/DecisionEditorDialog";
 import { DecisionLedgerDialog } from "@/components/topics/DecisionLedgerDialog";
 import { draftDecisionFromMessage, type DecisionDraftFromMessage } from "@/components/topics/decisionDisplay";
@@ -2105,6 +2106,14 @@ export function TopicConversationPane({
                 onQuoteToDraft={(snippet) => quoteToDraft(snippet)}
               />
               <div className="chat-composer" ref={composerRef}>
+                {topic.mode === "free" ? (
+                  <FreeModePlanDock
+                    runs={runHistory.runs}
+                    directory={directory}
+                    config={config}
+                    onOpenRun={(id) => onOpenRun(topic.id, id)}
+                  />
+                ) : null}
                 <Composer
                   directory={directory}
                   presence={presence}

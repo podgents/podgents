@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Check, ChevronRight, Circle, CircleDot, ListChecks, Minus, TriangleAlert } from "lucide-react"
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
@@ -19,6 +19,10 @@ export function RunPlanView({
   active = false,
   defaultOpen = true,
   variant = "embedded",
+  leading,
+  label,
+  action,
+  listClassName,
   className,
 }: {
   plan: RunPlan
@@ -27,6 +31,14 @@ export function RunPlanView({
   defaultOpen?: boolean
   /** `embedded` sits inside the run card or panel header; `row` aligns with collapsible transcript rows. */
   variant?: "embedded" | "row"
+  /** Optional leading glyph/avatar replacing the default checklist icon in embedded mode. */
+  leading?: ReactNode
+  /** Optional header label replacing the default "Plan" label in embedded mode. */
+  label?: ReactNode
+  /** Optional trailing control rendered alongside the collapse trigger (never nested inside it). */
+  action?: ReactNode
+  /** Optional classes on the scrollable checklist container. */
+  listClassName?: string
   className?: string
 }) {
   const i18n = useI18nOptional()
@@ -81,6 +93,51 @@ export function RunPlanView({
     )
   }
 
+  const trigger = (
+    <CollapsibleTrigger
+      data-slot="run-plan-trigger"
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-tiny text-ink-3 outline-none transition-colors duration-150 hover:text-ink focus-visible:shadow-ring"
+    >
+      {leading ?? <ListChecks className="size-3 shrink-0 text-ink-4" aria-hidden="true" />}
+      {!open && collapsedSummary ? (
+        label ? (
+          <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <span className="max-w-28 shrink-0 truncate font-medium text-ink-2">{label}</span>
+            <span className="min-w-0 flex-1 truncate text-ink-3" title={collapsedSummary}>
+              {collapsedSummary}
+            </span>
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-ink-2" title={collapsedSummary}>
+            {collapsedSummary}
+          </span>
+        )
+      ) : (
+        <span className="min-w-0 flex-1 truncate font-medium text-ink-2">{label ?? t("chat.process.plan")}</span>
+      )}
+      <span
+        className="hidden h-1 w-10 flex-none overflow-hidden rounded-full bg-line-soft sm:block"
+        aria-hidden="true"
+      >
+        <span
+          className={cn("block h-full rounded-full transition-[width] duration-300", allDone ? "bg-ok" : "bg-brand-500")}
+          style={{ width: `${percent}%` }}
+        />
+      </span>
+      <span
+        data-slot="run-plan-count"
+        className={cn("flex-none text-micro font-medium tabular-nums", allDone ? "text-ok" : "text-ink-3")}
+      >
+        {completed}/{total}
+      </span>
+      <ChevronRight
+        data-slot="process-chevron"
+        className="size-3 shrink-0 text-ink-4 transition-transform duration-200 group-data-[state=open]/plan:rotate-90"
+        aria-hidden="true"
+      />
+    </CollapsibleTrigger>
+  )
+
   return (
     <Collapsible
       open={open}
@@ -89,41 +146,16 @@ export function RunPlanView({
       data-variant="embedded"
       className={cn("group/plan flex min-w-0 flex-col", className)}
     >
-      <CollapsibleTrigger
-        data-slot="run-plan-trigger"
-        className="flex w-full min-w-0 cursor-pointer items-center gap-2 text-left text-tiny text-ink-3 outline-none transition-colors duration-150 hover:text-ink focus-visible:shadow-ring"
-      >
-        <ListChecks className="size-3 shrink-0 text-ink-4" aria-hidden="true" />
-        {!open && collapsedSummary ? (
-          <span className="min-w-0 flex-1 truncate text-ink-2" title={collapsedSummary}>
-            {collapsedSummary}
-          </span>
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-medium text-ink-2">{t("chat.process.plan")}</span>
-        )}
-        <span
-          className="hidden h-1 w-10 flex-none overflow-hidden rounded-full bg-line-soft sm:block"
-          aria-hidden="true"
-        >
-          <span
-            className={cn("block h-full rounded-full transition-[width] duration-300", allDone ? "bg-ok" : "bg-brand-500")}
-            style={{ width: `${percent}%` }}
-          />
-        </span>
-        <span
-          data-slot="run-plan-count"
-          className={cn("flex-none text-micro font-medium tabular-nums", allDone ? "text-ok" : "text-ink-3")}
-        >
-          {completed}/{total}
-        </span>
-        <ChevronRight
-          data-slot="process-chevron"
-          className="size-3 shrink-0 text-ink-4 transition-transform duration-200 group-data-[state=open]/plan:rotate-90"
-          aria-hidden="true"
-        />
-      </CollapsibleTrigger>
+      {action ? (
+        <div className="flex min-w-0 items-center gap-1">
+          {trigger}
+          {action}
+        </div>
+      ) : (
+        trigger
+      )}
       <CollapsibleContent data-slot="run-plan-content" className="min-w-0 overflow-hidden outline-none">
-        <div className="max-h-[188px] overflow-y-auto pt-1.5">
+        <div className={cn("max-h-[188px] overflow-y-auto pt-1.5", listClassName)}>
           <PlanStepList steps={plan.steps} active={active} />
         </div>
       </CollapsibleContent>

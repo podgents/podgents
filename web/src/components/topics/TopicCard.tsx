@@ -39,6 +39,7 @@ import { AgentAvatar } from "@/components/gent/AgentPresence";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { Composer } from "@/components/topics/Composer";
+import { FreeModePlanDock } from "@/components/topics/FreeModePlanDock";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { TopicStatusMenu } from "@/components/topics/TopicStatusMenu";
 import { buildDirectory } from "@/components/topics/directory";
@@ -1329,6 +1330,16 @@ export const TopicCard = memo(function TopicCard({
             />
           )}
         </div>
+
+        {topic.mode === "free" ? (
+          <FreeModePlanDock
+            compact
+            runs={conversation.runs}
+            directory={directory}
+            config={config}
+            onOpenRun={(runId) => onOpenRun(topic.id, runId)}
+          />
+        ) : null}
 
         {/* Direct inline composer (upgrades seamlessly to full rich Composer on interaction) */}
         <div
