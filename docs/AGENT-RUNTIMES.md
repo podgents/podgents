@@ -19,7 +19,7 @@ Rules:
 | Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | verified | 0.177.4 | 2026-12-15 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | verified | 0.178.0 | 2026-12-17 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | verified | 1.10.0 | 2026-12-12 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | ACP v1 | verified | 1.5.31 | 2026-12-15 | vendor CLI |
+| Antigravity | `agy` | ACP v1 | verified | 1.5.32 | 2026-12-17 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
