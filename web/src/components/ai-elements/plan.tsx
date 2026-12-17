@@ -96,7 +96,10 @@ export function RunPlanView({
   const trigger = (
     <CollapsibleTrigger
       data-slot="run-plan-trigger"
-      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-tiny text-ink-3 outline-none transition-colors duration-150 hover:text-ink focus-visible:shadow-ring"
+      className={cn(
+        "flex min-w-0 cursor-pointer items-center gap-2 text-left text-tiny text-ink-3 outline-none transition-colors duration-150 hover:text-ink focus-visible:shadow-ring",
+        action ? "flex-1" : "w-full",
+      )}
     >
       {leading ?? <ListChecks className="size-3 shrink-0 text-ink-4" aria-hidden="true" />}
       {!open && collapsedSummary ? (
