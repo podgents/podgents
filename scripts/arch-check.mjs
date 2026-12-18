@@ -33,8 +33,43 @@ function walk(dir, out = []) {
   return out;
 }
 
+function extractGoImports(content) {
+  const imports = [];
+  let inBlock = false;
+  for (const rawLine of content.split("\n")) {
+    const line = rawLine.replace(/\/\/.*$/, "").trim();
+    if (!line) continue;
+    if (inBlock) {
+      if (line.startsWith(")")) {
+        inBlock = false;
+        continue;
+      }
+      const m = line.match(/"([^"]+)"/);
+      if (m) imports.push(m[1]);
+      continue;
+    }
+    if (/^import\s*\($/.test(line)) {
+      inBlock = true;
+      continue;
+    }
+    const single = line.match(/^import\s+(?:[A-Za-z0-9_.]+\s+)?"([^"]+)"/);
+    if (single) imports.push(single[1]);
+  }
+  return imports;
+}
+
 const map = JSON.parse(fs.readFileSync(mapPath, "utf8"));
 const errors = [];
+
+// Verify constraints doc and shared primitives exist.
+if (map.constraints_doc && !fs.existsSync(path.join(root, map.constraints_doc))) {
+  errors.push(`missing constraints_doc: ${map.constraints_doc}`);
+}
+for (const [name, rel] of Object.entries(map.shared_primitives ?? {})) {
+  if (!fs.existsSync(path.join(root, rel))) {
+    errors.push(`missing shared primitive (${name}): ${rel}`);
+  }
+}
 
 // Verify declared module and domain paths exist.
 for (const [modName, mod] of Object.entries(map.modules)) {
@@ -70,9 +105,11 @@ for (const [modName, mod] of Object.entries(map.modules)) {
     const lines = content.length === 0 ? 0 : content.split("\n").length - (content.endsWith("\n") ? 1 : 0);
 
     if (ext === ".go" && forbidden.length > 0) {
-      for (const bad of forbidden) {
-        if (content.includes(`"${bad}`) || content.includes(`"${bad}"`)) {
-          errors.push(`forbidden import in ${rel}: ${bad}`);
+      for (const imp of extractGoImports(content)) {
+        for (const bad of forbidden) {
+          if (imp === bad || imp.startsWith(`${bad}/`)) {
+            errors.push(`forbidden import in ${rel}: ${imp}`);
+          }
         }
       }
     }

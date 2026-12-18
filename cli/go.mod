@@ -34,5 +34,3 @@ require (
 replace github.com/podgents/podgents/contracts/go => ../contracts/go
 
 replace github.com/podgents/podgents/daemon => ../daemon
-
-replace flashcat.cloud/categraf => github.com/flashcatcloud/categraf v0.5.23

@@ -1,8 +1,17 @@
 {
   "schema_version": 1,
+  "constraints_doc": "AGENTS.md",
   "file_line_budget": {
     "target_max_lines": 400,
     "warn_lines": 500
+  },
+  "shared_primitives": {
+    "cli_engine": "cli/cmd/podgents/engine.go",
+    "httpapi_kit": "server/internal/httpapi/handler_kit.go",
+    "server_sqlkit": "server/internal/sqlkit",
+    "web_api_client": "web/src/lib/api",
+    "web_sse_batcher": "web/src/hooks/sseBatcher.ts",
+    "web_native_mermaid": "web/src/components/topics/blocks/mermaid"
   },
   "modules": {
     "contracts": {
@@ -26,6 +35,8 @@
       "entrypoints": [
         "server/cmd/podgents-controlplane",
         "server/internal/httpapi/server.go",
+        "server/internal/httpapi/handler_kit.go",
+        "server/internal/sqlkit",
         "server/internal/events/hub.go",
         "server/internal/identity/identity.go",
         "server/internal/migrations/sql"
@@ -58,6 +69,7 @@
       "entrypoints": [
         "cli/cmd/podgents/main.go",
         "cli/cmd/podgents/commands.go",
+        "cli/cmd/podgents/engine.go",
         "cli/internal/cli/client.go"
       ],
       "forbidden_imports": [
@@ -72,6 +84,7 @@
         "web/src/App.tsx",
         "web/src/lib/router.ts",
         "web/src/lib/i18n.tsx",
+        "web/src/lib/api",
         "web/src/styles/tokens.css"
       ]
     },
