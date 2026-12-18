@@ -1,14 +1,10 @@
-import { Fragment, useEffect, useMemo, useRef, type ReactNode } from "react"
-import { BookmarkPlus, ChevronDown, MessageSquare } from "lucide-react"
+import { Fragment, memo, useEffect, useMemo, useRef, type ReactNode } from "react"
+import { ChevronDown } from "lucide-react"
 
-import { TopicHealthReceipt } from "@/components/apps/ReleaseHealthCard"
 import { EmptyState } from "@/components/EmptyState"
 import { useDesktopLiveStage } from "@/components/shell/DesktopLiveStageHost"
-import { cn } from "@/lib/cn"
 import { AutoLoadMore } from "@/components/ui/auto-load-more"
 import { EmptyHint } from "@/components/ui/empty"
-import { EntityLink } from "@/components/ui/entity-link"
-import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
 import { MessageGroup } from "@/components/ui/message"
 import {
   MessageScroller,
@@ -17,23 +13,32 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
-  useMessageScroller,
 } from "@/components/ui/message-scroller"
 import type { ClientConfig } from "@/lib/api"
+import { cn } from "@/lib/cn"
+import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation"
 import { useI18n } from "@/lib/i18n"
-import { failureReasonKey } from "@/lib/messages"
-import { useFormat } from "@/lib/useFormat"
-import { useReducedMotion } from "@/providers/preferences"
-import { isActiveRun, type Message, type MessageAttachment, type Operation, type Run, type Topic } from "@/lib/conversation"
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
 import { ElevationCard } from "./ElevationCard"
 import { ForegroundRequestCard } from "./ForegroundRequestCard"
 import { HistoryRail } from "./HistoryRail"
-import { MessageItem, type MessageFailure } from "./MessageItem"
+import { MessageItem } from "./MessageItem"
 import type { MessageDelivery } from "./messageDelivery"
 import { PendingReplyItem } from "./PendingReplyItem"
-import { pendingReplies, placePendingReplies } from "./pendingReplies"
+import { pendingReplies, placePendingReplies, type PendingReply } from "./pendingReplies"
+import { FollowOwnMessage, JumpToMessage, StartMarker } from "./stream/MessageStreamHelpers"
+import {
+  buildFailuresByMessage,
+  buildLatestRunNote,
+  buildRunsByMessage,
+  filterPendingOperations,
+  matchTopicForeground,
+} from "./stream/messageStreamData"
+import { SystemNote } from "./stream/SystemNote"
+
+const EMPTY_RUNS: Run[] = []
+const EMPTY_PENDING: PendingReply[] = []
 
 export interface MessageStreamProps {
   topic: Topic
@@ -103,7 +108,7 @@ export interface MessageStreamProps {
  * bottom, yields while scrolling up, and provides its own jump-to-latest button. Elevation
  * cards appear only while the server state is still `requested` (or just decided).
  */
-export function MessageStream({
+export const MessageStream = memo(function MessageStream({
   topic,
   messages,
   workStates,
@@ -147,75 +152,30 @@ export function MessageStream({
 }: MessageStreamProps) {
   const { t } = useI18n()
 
-  /**
-   * Free mode reads as a conversation: no run cards, in flight or settled. Progress and
-   * outcomes live in the header's agent avatars; the stream carries only what was said.
-   */
+  // Free mode reads as a conversation: progress and outcomes live in header avatars.
   const conversationOnly = topic.mode === "free"
 
-  /**
-   * Attach runs to messages: only runs that produced a visible reply hang under that reply.
-   * Runs without a reply — active, failed, aborted, or decided not to speak — are carried by
-   * the agent's own card (`pendingReplies`): results belong to the agent, not to the message
-   * that triggered it.
-   */
-  const runsByMessage = useMemo(() => {
-    const map = new Map<string, Run[]>()
-    if (conversationOnly) return map
-    for (const run of runs) {
-      if (isActiveRun(run.state) || !run.result_message_id) continue
-      const list = map.get(run.result_message_id) ?? []
-      list.push(run)
-      map.set(run.result_message_id, list)
-    }
-    return map
-  }, [conversationOnly, runs])
+  const runsByMessage = useMemo(() => buildRunsByMessage(runs, conversationOnly), [conversationOnly, runs])
+  const latestRunNote = useMemo(() => buildLatestRunNote(messages), [messages])
+  const failuresByMessage = useMemo(
+    () => buildFailuresByMessage(messages, runs, directory, latestRunNote, t),
+    [messages, runs, directory, latestRunNote, t],
+  )
 
-  // One retry entry per run: an older failure message keeps its history but stops offering a
-  // second button for the same run.
-  const latestRunNote = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const message of messages) {
-      const meta = (message.meta ?? {}) as Record<string, unknown>
-      if (meta["type"] !== "run_failed") continue
-      const runId = typeof meta["run_id"] === "string" ? meta["run_id"] : ""
-      if (runId) map.set(runId, message.id)
-    }
-    return map
-  }, [messages])
-
-  // Agents that still owe a reply are derived from work items and active runs, rendered as one "thinking" message each.
   const pending = useMemo(() => {
-    // Free mode leaves the conversation to messages alone; progress lives in the header's agent avatars.
     return conversationOnly ? [] : pendingReplies(runs, workStates, new Set(latestRunNote.keys()))
   }, [conversationOnly, runs, workStates, latestRunNote])
-  // Settled runs anchor to their triggering message or sequence watermark; active/queued runs stay at the tail.
+
   const { before: pendingBefore, after: pendingAfter, tail: pendingTail } = useMemo(
     () => placePendingReplies(pending, messages, { hasEarlier, searching }),
     [pending, messages, hasEarlier, searching],
   )
 
   const liveStage = useDesktopLiveStage()
-  const topicForeground = useMemo(() => {
-    const fg = liveStage?.status?.foreground
-    if (!fg) return null
-    if (fg.topicId) {
-      return fg.topicId === topic.id ? fg : null
-    }
-    if (fg.agentId) {
-      const inTopic =
-        topic.participants.some((p) => p.kind === "agent" && p.id === fg.agentId) ||
-        runs.some((r) => r.agent_id === fg.agentId)
-      return inTopic ? fg : null
-    }
-    if (fg.agentName) {
-      const matched = topic.participants.some(
-        (p) => p.kind === "agent" && directory.get("agent", p.id).name === fg.agentName,
-      )
-      return matched ? fg : null
-    }
-    return null
-  }, [liveStage?.status?.foreground, topic.id, topic.participants, runs, directory])
+  const topicForeground = useMemo(
+    () => matchTopicForeground(liveStage?.status?.foreground, topic, runs, directory),
+    [liveStage?.status?.foreground, topic, runs, directory],
+  )
 
   const registerInlinePrompt = liveStage?.registerInlineForegroundPrompt
   const inlinePendingForegroundId = topicForeground?.kind === "pending" ? topicForeground.id : null
@@ -227,60 +187,18 @@ export function MessageStream({
   const foregroundAgentAvatar =
     topicForeground?.agentId ? directory.get("agent", topicForeground.agentId).avatar : undefined
 
-  const pendingOperations = useMemo(() => {
-    const now = Date.now()
-    return operations.filter((operation) => {
-      if (operation.topic_id && operation.topic_id !== topic.id) return false
-      if (operation.state === "requested") return true
-      // Keep only decisions the user just made (within 30 seconds) as feedback; expired/voided
-      // belongs to the run lifecycle and is visible in run details, not as a pending item here.
-      if (operation.state !== "approved" && operation.state !== "rejected") return false
-      if (!operation.decided_at) return false
-      return now - new Date(operation.decided_at).getTime() < 30 * 1000
-    })
-  }, [operations, topic.id])
+  const pendingOperations = useMemo(() => filterPendingOperations(operations, topic.id), [operations, topic.id])
 
-  // A run failure is that Agent's own message: the summary is localized here and the retry entry
-  // follows the run and Agent as they are now — a queued or finished run hides it, a re-enabled
-  // Agent brings it back, a disabled Agent never offers an action that can only fail.
-  const failureOf = (message: Message): MessageFailure | undefined => {
-    const meta = (message.meta ?? {}) as Record<string, unknown>
-    if (meta["type"] !== "run_failed") return undefined
-    const runId = typeof meta["run_id"] === "string" ? meta["run_id"] : ""
-    if (!runId) return undefined
-    const agentId = typeof meta["agent_id"] === "string" ? meta["agent_id"] : ""
-    const agent = agentId ? directory.get("agent", agentId) : null
-    const liveRun = runs.find((run) => run.id === runId)
-    const unknown = meta["outcome"] === "unknown"
-    const detail = typeof meta["failure_detail"] === "string" ? meta["failure_detail"].trim() : ""
-    const idleTimeMatch = /最后输出于\s*(.+)$/.exec(detail)
-    const reason =
-      typeof meta["failure_reason"] === "string" && meta["failure_reason"]
-        ? meta["failure_reason"] === "tool_idle_timeout" && detail
-          ? idleTimeMatch?.[1]
-            ? t("chat.runNote.idleHang", { time: idleTimeMatch[1].trim() })
-            : detail
-          : t(failureReasonKey(meta["failure_reason"]))
-        : ""
-    const canRetry =
-      latestRunNote.get(runId) === message.id &&
-      agent?.agent?.enabled !== false &&
-      (liveRun ? liveRun.state === "failed" || liveRun.state === "unknown" : meta["can_retry"] === true)
-    return {
-      runId,
-      summary: [t(unknown ? "chat.runNote.unknown" : "chat.runNote.failed"), reason].filter(Boolean).join(" · "),
-      hint: unknown && canRetry ? t("chat.runNote.unknownHint") : undefined,
-      canRetry,
-    }
-  }
-
+  const isTopicOwner = topic.owner.kind === "user" && topic.owner.id === currentUserId
   const streamLabel = t("chat.streamLabel", { title: topic.title })
   const viewport = useRef<HTMLDivElement>(null)
   const resolvedViewportId = viewportId ?? (compact ? `topic-stream-${topic.id}` : "topic-stream")
   const startedAt = topic.parent_topic_id ? topic.started_at : undefined
-  const startIndex = startedAt && !searching
-    ? messages.findIndex((message) => new Date(message.created_at).getTime() >= new Date(startedAt).getTime())
-    : -1
+  const startIndex = useMemo(() => {
+    if (!startedAt || searching) return -1
+    const startedMs = new Date(startedAt).getTime()
+    return messages.findIndex((message) => new Date(message.created_at).getTime() >= startedMs)
+  }, [startedAt, searching, messages])
 
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
@@ -329,11 +247,10 @@ export function MessageStream({
               </MessageScrollerItem>
             ))}
 
-            {/* The scroller measures every direct child on each scroll. Group the history
-                into one measured box; individual items remain registered jump targets. */}
+            {/* Group history into one measured box while keeping each item a registered jump target. */}
             <MessageGroup className="shrink-0 gap-0.5">
               {messages.map((message, index) => {
-                const anchored = pendingAfter.get(message.id) ?? []
+                const anchored = pendingAfter.get(message.id) ?? EMPTY_PENDING
                 return (
                   <Fragment key={message.id}>
                     {index === startIndex ? (
@@ -361,12 +278,12 @@ export function MessageStream({
                           message={message}
                           directory={directory}
                           currentUserId={currentUserId}
-                          runs={runsByMessage.get(message.id) ?? []}
+                          runs={runsByMessage.get(message.id) ?? EMPTY_RUNS}
                           onDownload={onDownload}
                           onPreviewAttachment={onPreviewAttachment}
                           onOpenRun={onOpenRun}
                           config={config}
-                          failure={failureOf(message)}
+                          failure={failuresByMessage.get(message.id)}
                           onRetryRun={onRetryRun}
                           retryingRunId={retryingRunId}
                           delivery={deliveries?.get(message.id)}
@@ -374,7 +291,7 @@ export function MessageStream({
                           withdrawing={withdrawingMessageId === message.id}
                           onInterruptForMessage={onInterruptForMessage}
                           interrupting={interruptingRuns}
-                          isTopicOwner={topic.owner.kind === "user" && topic.owner.id === currentUserId}
+                          isTopicOwner={isTopicOwner}
                           compactLayout={compact}
                           onSubmitInteraction={onSubmitInteraction}
                           onQuickReply={onQuickReply}
@@ -477,205 +394,4 @@ export function MessageStream({
       </MessageScroller>
     </MessageScrollerProvider>
   )
-}
-
-/**
- * New messages sent by the user: keep the conversation pinned to the bottom
- * (`scrollTop = scrollHeight`).
- *
- * History messages are not registered as scroll anchors: MessageScroller only consumes an
- * anchor when it is appended, so anchors in the first window are never registered, and the
- * next update with an unchanged child count (e.g. "thinking" replaced by an agent reply)
- * treats the oldest anchor as new and scrolls to the top — pulling the user back while they
- * read upward. Replies follow only via `autoScroll` when already at the bottom, and stay put
- * while scrolling up.
- */
-function FollowOwnMessage({ messages, currentUserId }: { messages: Message[]; currentUserId: string | null }) {
-  const { scrollToEnd } = useMessageScroller()
-  const lastIdRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    const last = messages[messages.length - 1]
-    const previous = lastIdRef.current
-    lastIdRef.current = last?.id ?? null
-    // The first window does not scroll extra because the last message happens to be mine: the default position is already at the bottom.
-    if (!last || previous === null || last.id === previous) return
-    if (last.author_kind !== "user" || last.author_id !== currentUserId) return
-    scrollToEnd({ behavior: "smooth" })
-  }, [messages, currentUserId, scrollToEnd])
-
-  return null
-}
-
-/** Scrolls the viewport to a requested provenance message once it is rendered in the DOM. */
-function JumpToMessage({
-  target,
-  viewport,
-}: {
-  target?: { messageId: string; nonce: number } | null
-  viewport: React.RefObject<HTMLDivElement | null>
-}) {
-  const { scrollToMessage } = useMessageScroller()
-  const reducedMotion = useReducedMotion()
-
-  useEffect(() => {
-    if (!target?.messageId) return
-    const behavior = reducedMotion ? "auto" : "smooth"
-    const frame = window.requestAnimationFrame(() => {
-      scrollToMessage(target.messageId, { align: "center", behavior })
-      const root = viewport.current
-      if (!root) return
-      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(target.messageId)
-        : target.messageId.replace(/"/g, '\\"')
-      const node = root.querySelector<HTMLElement>(`[data-message="${escaped}"]`)
-      if (node && typeof node.scrollIntoView === "function") {
-        node.scrollIntoView({ block: "center", behavior })
-      }
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [target?.messageId, target?.nonce, scrollToMessage, reducedMotion, viewport])
-
-  return null
-}
-
-/** Thin divider placed where a subtopic discussion was explicitly started. */
-function StartMarker() {
-  const { t } = useI18n()
-  return (
-    <div className="mx-6 my-2 flex items-center gap-3 text-tiny text-ink-4 animate-rise">
-      <span className="h-px flex-1 bg-line-soft" />
-      <span>{t("subtopic.started")}</span>
-      <span className="h-px flex-1 bg-line-soft" />
-    </div>
-  )
-}
-
-/** System messages: handoffs, conclusions and other server notices. */
-function SystemNote({
-  message,
-  directory,
-  topic,
-  onOpenSubtopic,
-  onRecordDecision,
-  highlighted = false,
-}: {
-  message: Message
-  directory: Directory
-  topic: Topic
-  onOpenSubtopic: (id: string) => void
-  onRecordDecision?: (message: Message) => void
-  highlighted?: boolean
-}) {
-  const { t } = useI18n()
-  const format = useFormat()
-  const meta = (message.meta ?? {}) as Record<string, unknown>
-  const type = typeof meta["type"] === "string" ? meta["type"] : ""
-  if (type === "release_health" && typeof meta.app_id === "string" && typeof meta.release_id === "string" && typeof meta.receipt_id === "string") {
-    return <TopicHealthReceipt appId={meta.app_id} releaseId={meta.release_id} receiptId={meta.receipt_id} fallback={message.body ?? t("apps.health.title")} />
-  }
-  const childId = typeof meta["child_topic_id"] === "string" ? meta["child_topic_id"] : ""
-  const child = topic.subtopics.find((item) => item.id === childId)
-  const fromName = typeof meta["from_agent_id"] === "string" ? directory.get("agent", meta["from_agent_id"]).name : ""
-  const toName = typeof meta["to_agent_id"] === "string" ? directory.get("agent", meta["to_agent_id"]).name : ""
-  const outcome = typeof meta["outcome"] === "string" ? meta["outcome"] : ""
-  const reason = typeof meta["reason"] === "string" ? meta["reason"] : ""
-  const noticeKey =
-    reason === "done" || reason === "cancelled" || reason === "idle" || reason === "failed" || reason === "unknown"
-      ? `chat.subtopic.${reason}${child?.title ? "" : "Generic"}`
-      : ""
-  const mentionEntries =
-    type === "subtopic_event"
-      ? (message.mentions ?? []).map((id) => {
-          const participant = topic.participants.find((item) => item.id === id)
-          return participant ? directory.get(participant.kind, id) : directory.get("user", id)
-        })
-      : []
-
-  const heading =
-    type === "handoff"
-      ? outcome
-        ? t("chat.handoffNoteOutcome", { from: fromName, to: toName, outcome })
-        : t("chat.handoffNote", { from: fromName, to: toName })
-      : type === "conclusion"
-        ? t("chat.conclusionNote", {
-            title: child?.title ?? t("detail.subtopics"),
-            status: t(`topic.status.${String(meta["child_status"] ?? "in_progress")}`),
-          })
-        : noticeKey
-          ? t(noticeKey, { title: child?.title ?? "" })
-          : ""
-
-  return (
-    <div className="mx-4 my-2 desk:mx-6">
-    <Marker
-      className={cn(
-        "items-start gap-2.5 rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2 text-mini text-ink-2",
-        highlighted && "decision-source-highlight",
-      )}
-      data-message={message.id}
-      data-sequence={message.sequence}
-      data-highlighted={highlighted ? "true" : undefined}
-    >
-      <MarkerIcon className={cn("mt-0.5", reason === "failed" ? "text-err" : reason === "done" ? "text-ok" : "text-brand-500")}>
-        <MessageSquare aria-hidden="true" />
-      </MarkerIcon>
-      <MarkerContent className="min-w-0 flex-1">
-        {heading || mentionEntries.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            {heading ? <b>{heading}</b> : null}
-            {mentionEntries.map((entry) =>
-              entry.kind === "agent" ? (
-                <EntityLink key={entry.id} kind="agent" id={entry.id} name={entry.name} variant="plain" className="mention hover:underline">
-                  @{entry.name}
-                </EntityLink>
-              ) : (
-                <span key={entry.id} className="mention">@{entry.name}</span>
-              ),
-            )}
-            {type === "subtopic_event" && child ? (
-              <button
-                type="button"
-                className="inline-flex items-center gap-1 text-tiny font-semibold text-brand-500 hover:underline"
-                onClick={() => onOpenSubtopic(child.id)}
-              >
-                {t("chat.subtopicOpen")}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {type !== "subtopic_event" ? (
-          <div className={heading ? "text-tiny text-ink-2" : undefined}>{message.body}</div>
-        ) : null}
-        {type === "conclusion" && child ? (
-          <button
-            type="button"
-            className="mt-1 inline-flex items-center gap-1 text-tiny font-semibold text-brand-500 hover:underline"
-            onClick={() => onOpenSubtopic(child.id)}
-          >
-            {child.title}
-          </button>
-        ) : null}
-      </MarkerContent>
-      <div className="ms-auto flex flex-none items-center gap-1.5 pe-0.5">
-        {type === "conclusion" && onRecordDecision ? (
-          <button
-            type="button"
-            data-slot="conclusion-record-decision"
-            onClick={() => onRecordDecision(message)}
-            aria-label={t("decision.record")}
-            title={t("decision.record")}
-            className="inline-grid size-6 place-items-center rounded-md border-0 bg-transparent text-ink-4 transition-colors hover:bg-surface-3 hover:text-ink"
-          >
-            <BookmarkPlus className="size-3.5" aria-hidden="true" />
-          </button>
-        ) : null}
-        <time className="flex-none font-mono text-micro text-ink-4" dateTime={message.created_at}>
-          {format.time(message.created_at)}
-        </time>
-      </div>
-    </Marker>
-    </div>
-  )
-}
-
+})

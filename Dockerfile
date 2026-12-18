@@ -43,7 +43,6 @@ RUN product=$(sed -n 's/^PRODUCT_VERSION=//p' versions.env); \
     [ -z "${GOPROXY}" ] || export GOPROXY; \
     export GOOS="${TARGETOS:-$(go env GOHOSTOS)}" GOARCH="${TARGETARCH:-$(go env GOHOSTARCH)}"; \
     (cd server && go build -ldflags "-s -w -X main.version=${controlplane_version} -X main.commit=${COMMIT}" -o /out/podgents-controlplane ./cmd/podgents-controlplane) && \
-    (cd daemon && go build -ldflags "-s -w -X main.version=${daemon_version} -X main.commit=${COMMIT}" -o /out/podgents-daemon ./cmd/podgents-daemon) && \
     (cd cli && go build -ldflags "-s -w -X main.version=${daemon_version} -X main.commit=${COMMIT}" -o /out/podgents ./cmd/podgents)
 
 # 3) Runtime: non-root account; /data holds workspace files and instance data as a volume.
@@ -56,17 +55,21 @@ COPY versions.env /tmp/versions.env
 RUN pi_version="$(sed -n 's/^PI_VERSION=//p' /tmp/versions.env)" \
     && test -n "${pi_version}" \
     && apk add --no-cache ca-certificates tzdata git bash ripgrep \
-    && npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${pi_version}" \
-    && rm -rf "$(npm root -g)/@earendil-works/pi-coding-agent/examples" \
+    && npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@${pi_version}" \
+    && pi_root="$(npm root -g)/@earendil-works/pi-coding-agent" \
+    && find "${pi_root}" -type d \( -name examples -o -name example -o -name docs -o -name doc -o -name test -o -name tests -o -name __tests__ \) -prune -exec rm -rf {} + \
+    && find "${pi_root}" -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -iname 'README*' -o -iname 'CHANGELOG*' -o -iname 'HISTORY*' \) -delete \
     && npm cache clean --force \
-    && rm -f /tmp/versions.env \
+    && rm -rf /root/.npm /tmp/versions.env \
     && addgroup -S -g 10001 podgents \
     && adduser -S -u 10001 -G podgents podgents
 WORKDIR /app
 COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
 COPY --from=build /out/podgents-controlplane /app/podgents-controlplane
-COPY --from=build /out/podgents-daemon /app/podgents-daemon
 COPY --from=build /out/podgents /app/podgents
+# Delegate /app/podgents-daemon to the unified /app/podgents binary to avoid duplicating the Go binary.
+RUN printf '#!/bin/sh\nif [ "${1:-}" = "daemon" ]; then\n  exec /app/podgents "$@"\nfi\nexec /app/podgents daemon "$@"\n' > /app/podgents-daemon \
+    && chmod 0755 /app/podgents-daemon
 COPY --from=web /src/web/dist /app/web
 COPY deploy/self-hosted/controlplane.yaml /app/controlplane.yaml
 # Empty named volumes inherit the image directory owner so first start can write files.

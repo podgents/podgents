@@ -1,0 +1,339 @@
+/* ============ Keyframes ============ */
+@keyframes blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes tip-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.35);
+    opacity: 0.75;
+  }
+}
+@keyframes look {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  30% {
+    transform: translate(2px, -1px);
+  }
+  60% {
+    transform: translate(-1.5px, -1px);
+  }
+}
+@keyframes wave0 {
+  0%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: translate(-3.5px, -3.5px);
+  }
+}
+@keyframes wave1 {
+  0%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: translate(3.5px, -3.5px);
+  }
+}
+@keyframes wave2 {
+  0%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: translate(3.5px, 3.5px);
+  }
+}
+@keyframes wave3 {
+  0%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: translate(-3.5px, 3.5px);
+  }
+}
+@keyframes hop {
+  0%,
+  70%,
+  100% {
+    transform: none;
+  }
+  78% {
+    transform: translateY(-8px) scale(1.02, 0.98);
+  }
+  86% {
+    transform: translateY(0) scale(1.04, 0.95);
+  }
+  92% {
+    transform: none;
+  }
+}
+@keyframes sway {
+  0%,
+  100% {
+    transform: rotate(-3deg);
+  }
+  50% {
+    transform: rotate(3deg);
+  }
+}
+@keyframes shake {
+  0%,
+  84%,
+  100% {
+    transform: none;
+  }
+  87% {
+    transform: translateX(-2px);
+  }
+  90% {
+    transform: translateX(2px);
+  }
+  93% {
+    transform: translateX(-1px);
+  }
+}
+@keyframes bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes shadow {
+  0%,
+  100% {
+    transform: scaleX(1);
+    opacity: 0.1;
+  }
+  50% {
+    transform: scaleX(0.86);
+    opacity: 0.06;
+  }
+}
+@keyframes wave-arm {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-22deg);
+  }
+}
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+@keyframes swing {
+  0%,
+  100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+@keyframes zzz {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  40%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@keyframes flag {
+  0%,
+  100% {
+    transform: skewY(0);
+  }
+  50% {
+    transform: skewY(-6deg) scaleX(0.94);
+  }
+}
+@keyframes type {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes twinkle {
+  0%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.4;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 1;
+  }
+}
+@keyframes sweat {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+@keyframes asm0 {
+  0% {
+    transform: translate(-26px, -26px) rotate(-20deg);
+    opacity: 0;
+  }
+  18%,
+  78% {
+    transform: none;
+    opacity: 1;
+  }
+  92%,
+  100% {
+    transform: translate(-26px, -26px) rotate(-20deg);
+    opacity: 0;
+  }
+}
+@keyframes asm1 {
+  0%,
+  6% {
+    transform: translate(26px, -26px) rotate(20deg);
+    opacity: 0;
+  }
+  24%,
+  80% {
+    transform: none;
+    opacity: 1;
+  }
+  94%,
+  100% {
+    transform: translate(26px, -26px) rotate(20deg);
+    opacity: 0;
+  }
+}
+@keyframes asm2 {
+  0%,
+  12% {
+    transform: translate(26px, 26px) rotate(-20deg);
+    opacity: 0;
+  }
+  30%,
+  82% {
+    transform: none;
+    opacity: 1;
+  }
+  96%,
+  100% {
+    transform: translate(26px, 26px) rotate(-20deg);
+    opacity: 0;
+  }
+}
+@keyframes asm3 {
+  0%,
+  18% {
+    transform: translate(-26px, 26px) rotate(20deg);
+    opacity: 0;
+  }
+  36%,
+  84% {
+    transform: none;
+    opacity: 1;
+  }
+  98%,
+  100% {
+    transform: translate(-26px, 26px) rotate(20deg);
+    opacity: 0;
+  }
+}
+@keyframes face-pop {
+  0%,
+  34% {
+    transform: scale(0);
+  }
+  46%,
+  80% {
+    transform: scale(1);
+  }
+  90%,
+  100% {
+    transform: scale(0);
+  }
+}
+@keyframes ant-pop {
+  0%,
+  40% {
+    opacity: 0;
+  }
+  50%,
+  78% {
+    opacity: 1;
+  }
+  88%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes ms {
+  0%,
+  100% {
+    transform: scale(0.55);
+    opacity: 0.5;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes dots {
+  0% {
+    content: "";
+  }
+  25% {
+    content: ".";
+  }
+  50% {
+    content: "..";
+  }
+  75% {
+    content: "...";
+  }
+}
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}

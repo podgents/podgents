@@ -1,0 +1,427 @@
+/* ============ Detail column ============ */
+.detail {
+  /* The panel keeps its settled width while the grid column animates: opening and closing moves
+     one surface in from the edge instead of squeezing every card and reflowing its rows. */
+  width: 304px;
+  border-left: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  overflow: auto;
+  min-width: 0;
+  height: 100%;
+  padding: 4px 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 0.24s var(--ease),
+    transform 0.28s var(--ease),
+    border-color 0.2s var(--ease);
+}
+
+.detail.is-collapsed,
+.chat-layout.no-detail > .detail {
+  opacity: 0;
+  transform: translateX(10px);
+  pointer-events: none;
+  overflow: hidden;
+  border-left-color: transparent;
+}
+
+/* Sheets and drawers put the same panel inside an already-scrolling surface without an extra divider. */
+.detail.is-inline {
+  width: 100%;
+  height: auto;
+  border-left: 0;
+  overflow: visible;
+}
+
+/* Hairline-divided inspector sections keep the panel flat and calm without nested card boxes. */
+.detail-sec {
+  padding: 14px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+
+.detail-sec:last-child {
+  border-bottom: 0;
+}
+
+/* The topic header section stacks identity, context, and subtopic action with one steady rhythm. */
+.detail-who {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.detail-sec h4 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  color: var(--ink-4);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.detail-sec h4 .right {
+  margin-left: auto;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+.detail-link:hover {
+  color: var(--brand-600);
+  background: var(--surface-3);
+}
+
+/* Identity row: status and owner are the only bordered pills in the panel. */
+.detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.detail-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+button.detail-chip {
+  cursor: pointer;
+}
+
+button.detail-chip:hover {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+}
+
+.detail-chip .chev {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity 0.16s var(--ease);
+}
+
+.detail-chip:hover .chev,
+.detail-chip:focus-visible .chev,
+.detail-chip[aria-expanded="true"] .chev {
+  opacity: 1;
+}
+
+.detail-chip:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Context line: project, visibility and mode stay flat until the pointer arrives. */
+.detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+}
+
+/* The meta row starts on the chips' glyph axis (1px border + 8px padding), so project,
+   visibility and mode line up under status and owner instead of hanging left of them. */
+.detail-meta-item {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    color 0.16s var(--ease),
+    background-color 0.16s var(--ease);
+}
+
+button.detail-meta-item {
+  cursor: pointer;
+}
+
+button.detail-meta-item:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.detail-meta-item.is-static {
+  cursor: default;
+}
+
+.detail-meta-item .meta-ic {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--ink-4);
+  transition: color 0.16s var(--ease);
+}
+
+button.detail-meta-item:hover .meta-ic {
+  color: var(--ink-3);
+}
+
+/* Project names are the only values that can be long: they give way first. */
+.detail-meta-item > span:not(.sr-only) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The subtopic action closes the card behind a hairline, not behind a second label. */
+.detail-conclude {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* Custom fields keep label/value pairs: they are user-defined, so no icon can stand in for the label. */
+.kv {
+  display: grid;
+  grid-template-columns: 82px 1fr;
+  gap: 8px 12px;
+  font-size: 12.5px;
+  align-items: center;
+  margin: 0;
+}
+
+.kv dt {
+  color: var(--ink-3);
+}
+
+.kv dd {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Run history rows: two lines per run, an outcome icon beside the agent name. */
+.run-history {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -4px;
+}
+
+.run-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+
+.run-row .ava {
+  --s: 20px;
+}
+
+/* Participants: compact wrapping chips with avatar, name, and optional bot icon. */
+.ppl-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ppl-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  transition:
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.ppl-chip.is-bot {
+  padding-right: 8px;
+}
+
+a.ppl-chip {
+  cursor: pointer;
+}
+
+a.ppl-chip:hover {
+  border-color: color-mix(in srgb, var(--brand-400) 48%, var(--line));
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+a.ppl-chip:focus-visible {
+  outline: none;
+  border-color: var(--brand-400);
+  box-shadow: var(--ring);
+}
+
+.ppl-chip .ppl-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+
+.ppl-chip .ppl-bot-ic {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--brand-500);
+  opacity: 0.85;
+}
+
+[data-theme="dark"] .ppl-chip .ppl-bot-ic {
+  color: var(--brand-soft-ink);
+}
+
+.ppl-chip.is-owner .ppl-ava,
+.ppl-chip[data-owner="true"] .ppl-ava {
+  box-shadow: 0 0 0 1.5px var(--terra);
+}
+
+.sub-it {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: transparent;
+  border: 0;
+  margin-bottom: 2px;
+  transition: background-color 0.15s var(--ease);
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+}
+
+.sub-it:hover {
+  background: color-mix(in srgb, var(--surface-3) 75%, transparent);
+}
+
+.sub-it .ava {
+  --s: 20px;
+}
+
+.progress {
+  height: 5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface-3) 85%, transparent);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.progress i {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--brand-500);
+  animation: grow-w 0.9s var(--ease) both;
+}
+
+.token-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 9999px;
+  overflow: hidden;
+  gap: 2px;
+  margin: 10px 0 8px;
+}
+
+.token-bar i {
+  display: block;
+  height: 100%;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 3px;
+  display: inline-block;
+}

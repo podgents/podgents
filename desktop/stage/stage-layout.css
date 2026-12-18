@@ -1,0 +1,370 @@
+:root {
+  color-scheme: dark;
+  --obsidian: #060c0a;
+  --glass: rgba(8, 15, 13, 0.9);
+  --glass-strong: rgba(7, 13, 11, 0.95);
+  --glass-pill: rgba(10, 19, 16, 0.74);
+  --glass-btn: rgba(255, 255, 255, 0.06);
+  --glass-btn-hover: rgba(255, 255, 255, 0.14);
+  --rim: rgba(255, 255, 255, 0.11);
+  --rim-top: rgba(255, 255, 255, 0.22);
+  --ink: #eef7f3;
+  --ink-2: #a9bfb5;
+  --ink-3: #6c8279;
+
+  --jade: #24d1a0;
+  --jade-bright: #5ff0c6;
+  --jade-soft: rgba(36, 209, 160, 0.16);
+  --violet: #9584ff;
+  --violet-soft: rgba(149, 132, 255, 0.18);
+  --sky: #55b5ff;
+  --sky-soft: rgba(85, 181, 255, 0.18);
+  --amber: #f2b84b;
+  --amber-soft: rgba(242, 184, 75, 0.16);
+  --err: #f26d66;
+
+  --accent: var(--jade);
+  --accent-soft: var(--jade-soft);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body[data-kind="virtual"] {
+  --accent: var(--violet);
+  --accent-soft: var(--violet-soft);
+}
+
+body[data-kind="desktop"] {
+  --accent: var(--sky);
+  --accent-soft: var(--sky-soft);
+}
+
+body[data-attention="true"] {
+  --accent: var(--amber);
+  --accent-soft: var(--amber-soft);
+}
+
+body[data-controlling="true"] {
+  --accent: var(--jade);
+  --accent-soft: var(--jade-soft);
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--ink);
+}
+
+.frame-pad {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0;
+}
+
+body[data-presentation="floating"][data-mode="mini"] .frame-pad {
+  padding: 12px;
+}
+
+body[data-presentation="floating"][data-mode="collapsed"] .frame-pad {
+  padding: 6px 10px 10px;
+  align-items: center;
+}
+
+body[data-presentation="floating"][data-mode="expanded"] .frame-pad {
+  padding: 10px;
+}
+
+.shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background:
+    radial-gradient(120% 75% at 50% -15%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 62%),
+    var(--glass-strong);
+  border: 1px solid var(--rim);
+  box-shadow: inset 0 1px 0 var(--rim-top);
+  transition:
+    border-color 220ms var(--ease),
+    box-shadow 220ms var(--ease),
+    border-radius 220ms var(--ease);
+}
+
+body[data-presentation="floating"] .shell {
+  box-shadow:
+    0 18px 40px -10px rgba(2, 7, 5, 0.68),
+    0 4px 12px -2px rgba(2, 7, 5, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.04),
+    inset 0 1px 0 var(--rim-top);
+}
+
+body[data-controlling="true"] .shell {
+  border-color: rgba(36, 209, 160, 0.65);
+  box-shadow:
+    0 0 0 1px rgba(36, 209, 160, 0.28),
+    0 16px 38px -10px rgba(2, 16, 12, 0.64),
+    inset 0 1px 0 rgba(95, 240, 198, 0.4);
+}
+
+body[data-attention="true"] .shell {
+  border-color: rgba(242, 184, 75, 0.58);
+}
+
+body[data-suspended="true"] *,
+body[data-suspended="true"] *::before,
+body[data-suspended="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+body[data-mode="collapsed"] .shell {
+  height: 38px;
+  border-radius: 999px;
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow:
+    0 10px 24px -6px rgba(2, 7, 5, 0.62),
+    0 2px 6px rgba(2, 7, 5, 0.36),
+    inset 0 1px 0 var(--rim-top);
+}
+
+/* Living top edge energy beam */
+.energy-beam {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1.5px;
+  z-index: 9;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0.35;
+  transition: opacity 240ms var(--ease);
+}
+
+body[data-live="true"] .energy-beam,
+body[data-controlling="true"] .energy-beam,
+body[data-attention="true"] .energy-beam {
+  opacity: 1;
+}
+
+.energy-beam::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 22%,
+    var(--accent) 50%,
+    color-mix(in srgb, var(--accent) 45%, transparent) 78%,
+    transparent 100%
+  );
+}
+
+.energy-beam::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.85), transparent);
+  transform: translateX(-120%);
+  opacity: 0;
+}
+
+body[data-live="true"] .energy-beam::after {
+  opacity: 0.7;
+  animation: beam-sweep 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes beam-sweep {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+
+/* Header bar */
+.topbar {
+  position: relative;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 12px 0 14px;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: linear-gradient(180deg, rgba(12, 22, 19, 0.92), rgba(8, 15, 13, 0.84));
+  backdrop-filter: blur(18px) saturate(1.3);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+}
+
+body[data-presentation="floating"] .topbar {
+  -webkit-app-region: drag;
+}
+
+body[data-presentation="embedded"] .topbar {
+  -webkit-app-region: no-drag;
+}
+
+/* Floating mini overlays discrete glass pills right over the edge-to-edge viewport */
+body[data-presentation="floating"][data-mode="mini"] .topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  padding: 8px 8px 0;
+  align-items: flex-start;
+  border-bottom: none;
+  background: linear-gradient(180deg, rgba(5, 10, 8, 0.52) 0%, transparent 100%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background 180ms ease;
+}
+
+body[data-presentation="floating"][data-mode="mini"] .shell:hover .topbar {
+  background: linear-gradient(180deg, rgba(5, 10, 8, 0.72) 0%, transparent 100%);
+}
+
+body[data-presentation="floating"][data-mode="mini"] .identity {
+  flex: 0 1 auto;
+  max-width: 58%;
+  height: 26px;
+  padding: 0 10px;
+  gap: 8px;
+  border-radius: 999px;
+  background: rgba(6, 12, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(12px) saturate(1.3);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+}
+
+body[data-presentation="floating"][data-mode="mini"] .actions {
+  margin-left: auto;
+}
+
+body[data-mode="expanded"] .topbar {
+  height: 46px;
+  padding: 0 14px 0 16px;
+  gap: 12px;
+}
+
+body[data-mode="collapsed"] .topbar {
+  height: 100%;
+  padding: 0 7px 0 14px;
+  border-bottom: none;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  gap: 10px;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+body[data-mode="expanded"] .identity {
+  flex: 0 1 auto;
+  max-width: 44%;
+}
+
+body[data-mode="collapsed"] .identity {
+  cursor: pointer;
+  -webkit-app-region: drag;
+}
+
+/* Living kinetic orb */
+.orb {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex-shrink: 0;
+  transition: background 200ms ease, box-shadow 200ms ease;
+}
+
+.orb[data-state="live"] {
+  background: var(--accent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 75%, transparent);
+}
+
+.orb[data-state="live"]::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  opacity: 0.55;
+  animation: orb-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.orb[data-state="connecting"] {
+  background: var(--amber);
+  box-shadow: 0 0 8px rgba(242, 184, 75, 0.5);
+  animation: soft-pulse 1.3s ease-in-out infinite;
+}
+
+.orb[data-state="attention"] {
+  background: var(--amber);
+  box-shadow: 0 0 10px rgba(242, 184, 75, 0.75);
+}
+
+.orb[data-state="attention"]::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--amber);
+  opacity: 0.75;
+  animation: orb-ping 1.35s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.orb[data-state="error"] {
+  background: var(--err);
+  box-shadow: 0 0 8px rgba(242, 109, 102, 0.6);
+}
+
+@keyframes orb-ping {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.65;
+  }
+  75%,
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes soft-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Hide standalone leading orb when multi-session tabs render their own live dots */
+body[data-mode="expanded"] .identity[data-has-tabs="true"] .orb,
+body[data-presentation="embedded"][data-mode="mini"] .identity[data-has-tabs="true"] .orb {
+  display: none;
+}

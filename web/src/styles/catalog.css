@@ -23,12 +23,6 @@
   animation-delay: 0.25s;
 }
 
-@keyframes t08-dash {
-  to {
-    stroke-dashoffset: -24;
-  }
-}
-
 .flow-canvas {
   position: relative;
   overflow: hidden;
@@ -51,7 +45,7 @@
   stroke: var(--sage-300);
   stroke-width: 2;
   stroke-dasharray: 6 6;
-  animation: t08-dash 1.2s linear infinite;
+  animation: dash 1.2s linear infinite;
 }
 
 .flow-links path.hot {
@@ -183,24 +177,5 @@
 @container (min-width: 520px) {
   .sheet-pair {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-/* Dense numeric groups (CPU, memory, probe timings): two columns in a narrow sheet, four in a wide one. */
-@container (min-width: 480px) {
-  .sheet-quad {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 760px) {
-  .sheet-quad {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 560px) {
-  .sheet-split {
-    grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
   }
 }

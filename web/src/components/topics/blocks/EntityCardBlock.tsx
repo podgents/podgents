@@ -19,7 +19,7 @@ import {
   machineTone,
 } from "@/components/console/widgets/InfraWidgets";
 import { ProjectCard, WorkGroupCard } from "@/components/console/widgets/OrgWidgets";
-import { OwnerMark, RunningMarks, runningAgentsOf } from "@/components/console/widgets/TopicWidget";
+import { OwnerMark, RunningMarks, runningAgentsOf } from "@/components/console/widgets/topicWidgetMarks";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { StatusDot } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";

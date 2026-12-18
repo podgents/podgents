@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
-import { fetchMeta, streamWorkspaceEvents, type ClientConfig, type Meta, type StreamStatus } from "@/lib/api";
+import { fetchMeta, streamWorkspaceEvents, type ClientConfig, type Meta } from "@/lib/api";
 import { ApiFailure, isNetworkFailure } from "@/lib/errors";
 import { invalidateShared, peekShared, readShared } from "@/lib/resourceCache";
 import { clearStoredSession } from "@/lib/session";
 import type { StreamFrame } from "@/lib/sse";
-import type { EventEnvelope } from "@contracts/event-envelope";
+import { initialStreamState, streamReducer } from "./controlPlane/streamReducer";
+import { createSseBatcher } from "./sseBatcher";
 
 const RECONNECT_DELAY_MS = 2000;
-const MAX_EVENTS = 500;
 
 /**
  * Development diagnostics keep the instance they connect to in this browser; product builds always use the address they were built with.
@@ -128,113 +128,6 @@ export function useMeta(config: ClientConfig) {
   return { ...state, reload };
 }
 
-interface StreamState {
-  status: StreamStatus | "idle";
-  events: EventEnvelope[];
-  cursor: number;
-  heartbeatAt: number | null;
-  resetReason: string | null;
-  resetCount: number;
-  failure: ApiFailure | null;
-  attempts: number;
-}
-
-type Action =
-  | { type: "connect" }
-  | { type: "status"; status: StreamStatus; failure?: ApiFailure }
-  | { type: "frame"; frame: StreamFrame; trackHeartbeat?: boolean }
-  | { type: "reset"; reason: string; latestSequence: number }
-  | { type: "offline"; failure: ApiFailure }
-  | { type: "stalled" };
-
-const initialState: StreamState = {
-  status: "idle",
-  events: [],
-  cursor: 0,
-  heartbeatAt: null,
-  resetReason: null,
-  resetCount: 0,
-  failure: null,
-  attempts: 0,
-};
-
-function reducer(state: StreamState, action: Action): StreamState {
-  switch (action.type) {
-    case "connect":
-      return {
-        ...state,
-        status: state.attempts === 0 ? "connecting" : "reconnecting",
-        attempts: state.attempts + 1,
-        failure: null,
-      };
-    case "status":
-      return { ...state, status: action.status, failure: action.failure ?? (action.status === "open" ? null : state.failure) };
-    case "frame": {
-      const frame = action.frame;
-      if (frame.kind === "heartbeat") {
-        // Heartbeats do not advance the business cursor; avoid re-rendering subscribers unless heartbeat timestamps are requested.
-        const nextCursor = Math.max(state.cursor, frame.latestSequence);
-        if (!action.trackHeartbeat && nextCursor === state.cursor) {
-          return state;
-        }
-        return {
-          ...state,
-          ...(action.trackHeartbeat ? { heartbeatAt: Date.now() } : {}),
-          cursor: nextCursor,
-        };
-      }
-      if (frame.kind === "reset") {
-        // Cursor invalid: rebuild the whole page instead of mixing old state with new events.
-        return {
-          ...state,
-          events: [],
-          cursor: frame.latestSequence,
-          resetReason: frame.reason,
-          resetCount: state.resetCount + 1,
-          heartbeatAt: Date.now(),
-        };
-      }
-      const envelope = frame.envelope;
-      if (envelope.sequence <= state.cursor) {
-        // Dedupe by sequence between replay and live to avoid duplicate animations and list entries.
-        return state;
-      }
-      const events = [...state.events, envelope];
-      return {
-        ...state,
-        events: events.length > MAX_EVENTS ? events.slice(events.length - MAX_EVENTS) : events,
-        cursor: envelope.sequence,
-      };
-    }
-    case "reset":
-      return {
-        ...state,
-        events: [],
-        cursor: action.latestSequence,
-        resetReason: action.reason,
-        resetCount: state.resetCount + 1,
-      };
-    case "offline":
-      return { ...state, status: "error", failure: action.failure };
-    case "stalled":
-      // Half-open connection: the connection still looks open but no frames arrive for longer than the agreed period.
-      // Hand off to the existing reconnect path (status=error → resume with after_sequence after 2s).
-      return {
-        ...state,
-        status: "error",
-        failure: new ApiFailure({
-          code: "unavailable",
-          message_key: "error.unavailable",
-          retryable: true,
-          schema_version: "v1",
-          details: { reason: "stream_stalled" },
-        }),
-      };
-    default:
-      return state;
-  }
-}
-
 interface EventStreamOptions {
   /**
    * Stall watchdog timeout (ms). Comes from the instance contract's heartbeat period × count;
@@ -249,12 +142,11 @@ interface EventStreamOptions {
  * SSE read-only link: resumes by `id`, reconnects with the last cursor after a drop.
  * `stream.reset` clears derived state because the server has declared the old cursor unusable.
  *
- * Besides error/closed, when `stallTimeoutMs` is given it also detects "half-open connections":
- * no frames of any kind (event / heartbeat / reset) for several heartbeat periods aborts actively
- * and takes the same reconnect path, so the UI does not keep showing "live" while state silently goes stale.
+ * Incoming frames are coalesced per microtask via `createSseBatcher` so burst replays commit as
+ * a single reducer transition and React render.
  */
 export function useEventStream(config: ClientConfig, enabled = true, options: EventStreamOptions = {}) {
-  const [state, dispatch] = useReducer(reducer, initialState);
+  const [state, dispatch] = useReducer(streamReducer, initialStreamState);
   const cursorRef = useRef(0);
   const [retryToken, setRetryToken] = useState(0);
   const lastFrameAtRef = useRef(Date.now());
@@ -270,7 +162,15 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
     if (!enabled || !config.workspaceId || !config.token) return;
 
     const controller = new AbortController();
-    abortRef.current = () => controller.abort();
+    const frameBatcher = createSseBatcher<StreamFrame>((frames) => {
+      if (controller.signal.aborted) return;
+      dispatch({ type: "frames", frames, trackHeartbeat: trackHeartbeatRef.current });
+    });
+
+    abortRef.current = () => {
+      frameBatcher.cancel();
+      controller.abort();
+    };
     lastFrameAtRef.current = Date.now();
 
     dispatch({ type: "connect" });
@@ -282,19 +182,22 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
         onStatus: (status, failure) => {
           if (controller.signal.aborted) return;
           if (status === "open") lastFrameAtRef.current = Date.now();
+          else frameBatcher.flush();
           dispatch({ type: "status", status, failure });
         },
         onFrame: (frame) => {
           if (controller.signal.aborted) return;
           lastFrameAtRef.current = Date.now();
-          dispatch({ type: "frame", frame, trackHeartbeat: trackHeartbeatRef.current });
+          frameBatcher.push(frame);
         },
         onFailure: (failure) => {
           if (controller.signal.aborted) return;
+          frameBatcher.flush();
           dispatch({ type: "offline", failure });
         },
       }).catch((error: unknown) => {
         if (controller.signal.aborted) return;
+        frameBatcher.flush();
         dispatch({ type: "offline", failure: toFailure(error) });
       });
     };
@@ -302,6 +205,7 @@ export function useEventStream(config: ClientConfig, enabled = true, options: Ev
     run();
 
     return () => {
+      frameBatcher.cancel();
       controller.abort();
       abortRef.current = null;
     };

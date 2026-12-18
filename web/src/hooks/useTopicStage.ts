@@ -4,28 +4,22 @@ import type { RemoteStageController } from "@/hooks/useBot";
 import type { ClientConfig } from "@/lib/api";
 import {
   botStageWebSocketUrl,
-  isVirtualDesktopStageSession,
   type BotStageController,
   type BotStageFrame,
   type BotStageInput,
   type BotStageStreamState,
 } from "@/lib/bot";
-import {
-  desktopLiveStageBridge,
-  type DesktopLiveStageStatus,
-  type StageDisplayMode,
-} from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
+import { createTopicStageTicket, downloadTopicStageScreenshot } from "@/lib/topicStage";
+import { createSseBatcher } from "./sseBatcher";
 import {
-  createTopicStageTicket,
-  downloadTopicStageScreenshot,
-  readTopicStageDisplayMode,
-  subscribeTopicStageDisplayMode,
-  writeTopicStageDisplayMode,
-} from "@/lib/topicStage";
+  EXPANDED_STREAM_CFG,
+  isMatchingStageSession,
+  parseStageFrame,
+  PREVIEW_STREAM_CFG,
+} from "./topicStage/stageProtocol";
 
-const PREVIEW_STREAM_CFG = { max_fps: 4, max_width: 800, quality: 72 };
-const EXPANDED_STREAM_CFG = { max_fps: 10, max_width: 1280, quality: 82 };
+export { useStageDisplayMode } from "./topicStage/useStageDisplayMode";
 
 export interface UseTopicRemoteStageOptions {
   config: ClientConfig;
@@ -97,9 +91,7 @@ export function useTopicRemoteStage({
     takeoverId?: string;
     sessionName?: string;
     agentId?: string;
-  }>({
-    requested: false,
-  });
+  }>({ requested: false });
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const youControlRef = useRef(youAreController);
@@ -185,6 +177,67 @@ export function useTopicRemoteStage({
     let cancelled = false;
     const abort = new AbortController();
 
+    // Coalesce burst WebSocket frames and state messages per microtask into one React commit,
+    // flushing any buffered frame before state/error transitions so stale frames cannot overwrite them.
+    const messageBatcher = createSseBatcher<Record<string, unknown>>((batch) => {
+      if (cancelled) return;
+      let latestFrame: BotStageFrame | null = null;
+      const flushLatestFrame = () => {
+        if (!latestFrame) return;
+        const frame = latestFrame;
+        latestFrame = null;
+        publishFrame(frame);
+        setHasFrame(true);
+        setStreamState("live");
+        setErrorReason(null);
+        if (frame.url) setFrameUrl(frame.url);
+        if (frame.title) setFrameTitle(frame.title);
+        if (frame.width > 0) setFrameWidth(frame.width);
+        if (frame.height > 0) setFrameHeight(frame.height);
+      };
+
+      for (let i = 0; i < batch.length; i += 1) {
+        const msg = batch[i]!;
+        if (msg.type === "state") {
+          flushLatestFrame();
+          const nextState = typeof msg.stream_state === "string" ? (msg.stream_state as BotStageStreamState) : "stopped";
+          setStreamState(nextState);
+          if (typeof msg.machine_name === "string" && msg.machine_name) setMachineName(msg.machine_name);
+          if (typeof msg.viewer_count === "number") setViewerCount(msg.viewer_count);
+          setController((msg.controller as BotStageController | null) ?? null);
+          setYouAreController(Boolean(msg.you_are_controller));
+          if (typeof msg.url === "string" && msg.url) setFrameUrl(msg.url);
+          if (typeof msg.title === "string" && msg.title) setFrameTitle(msg.title);
+          if (typeof msg.width === "number" && msg.width > 0) setFrameWidth(msg.width);
+          if (typeof msg.height === "number" && msg.height > 0) setFrameHeight(msg.height);
+          if (typeof msg.error_code === "string" && msg.error_code) {
+            setErrorReason(msg.error_code);
+          } else if (nextState === "live" || nextState === "waiting_session") {
+            setErrorReason(null);
+          }
+        } else if (msg.type === "frame") {
+          const parsed = parseStageFrame(msg);
+          if (parsed) latestFrame = parsed;
+        } else if (msg.type === "control_result") {
+          setControlBusy(false);
+          if (msg.ok === false) {
+            const reason = typeof msg.reason === "string" ? msg.reason : "stage_control_occupied";
+            const ctrl = msg.controller as { user_name?: string } | undefined;
+            onControlErrorRef.current?.(reason, ctrl?.user_name);
+          } else {
+            onControlChangedRef.current?.();
+          }
+        } else if (msg.type === "error") {
+          flushLatestFrame();
+          const code = typeof msg.code === "string" ? msg.code : "unavailable";
+          if (code !== "stage_control_required" && code !== "stage_input_invalid") {
+            setErrorReason(code);
+          }
+        }
+      }
+      flushLatestFrame();
+    });
+
     publishFrame(null);
     setHasFrame(false);
     setConnectionState("connecting");
@@ -219,15 +272,11 @@ export function useTopicRemoteStage({
           if (pendingAcquireRef.current.requested) {
             const pending = pendingAcquireRef.current;
             const agentMatches = !pending.agentId || pending.agentId === agentId;
-            const sessionMatches =
-              !pending.sessionName ||
-              pending.sessionName === connectedSessionRef.current ||
-              pending.sessionName === sessionName ||
-              Boolean(
-                connectedSessionRef.current &&
-                  isVirtualDesktopStageSession(pending.sessionName) &&
-                  isVirtualDesktopStageSession(connectedSessionRef.current),
-              );
+            const sessionMatches = isMatchingStageSession(
+              pending.sessionName,
+              connectedSessionRef.current,
+              sessionName,
+            );
             if (agentMatches && sessionMatches) {
               const targetTakeover = pending.takeoverId ?? takeoverIdRef.current;
               pendingAcquireRef.current = { requested: false };
@@ -248,66 +297,18 @@ export function useTopicRemoteStage({
 
         ws.addEventListener("message", (event) => {
           if (cancelled || wsRef.current !== ws || typeof event.data !== "string") return;
-          let msg: Record<string, unknown>;
           try {
-            msg = JSON.parse(event.data) as Record<string, unknown>;
+            const parsed: unknown = JSON.parse(event.data);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              messageBatcher.push(parsed as Record<string, unknown>);
+            }
           } catch {
-            return;
-          }
-          if (msg.type === "state") {
-            const nextState = typeof msg.stream_state === "string" ? (msg.stream_state as BotStageStreamState) : "stopped";
-            setStreamState(nextState);
-            if (typeof msg.machine_name === "string" && msg.machine_name) setMachineName(msg.machine_name);
-            if (typeof msg.viewer_count === "number") setViewerCount(msg.viewer_count);
-            setController((msg.controller as BotStageController | null) ?? null);
-            setYouAreController(Boolean(msg.you_are_controller));
-            if (typeof msg.url === "string" && msg.url) setFrameUrl(msg.url);
-            if (typeof msg.title === "string" && msg.title) setFrameTitle(msg.title);
-            if (typeof msg.width === "number" && msg.width > 0) setFrameWidth(msg.width);
-            if (typeof msg.height === "number" && msg.height > 0) setFrameHeight(msg.height);
-            if (typeof msg.error_code === "string" && msg.error_code) {
-              setErrorReason(msg.error_code);
-            } else if (nextState === "live" || nextState === "waiting_session") {
-              setErrorReason(null);
-            }
-          } else if (msg.type === "frame" && typeof msg.data === "string") {
-            const nextFrame: BotStageFrame = {
-              seq: typeof msg.seq === "number" ? msg.seq : 0,
-              data: msg.data,
-              content_type: typeof msg.content_type === "string" ? msg.content_type : "image/jpeg",
-              width: typeof msg.width === "number" ? msg.width : 1280,
-              height: typeof msg.height === "number" ? msg.height : 720,
-              url: typeof msg.url === "string" ? msg.url : undefined,
-              title: typeof msg.title === "string" ? msg.title : undefined,
-              source: msg.source === "screenshot" ? "screenshot" : "stream",
-              captured_at: typeof msg.captured_at === "string" ? msg.captured_at : new Date().toISOString(),
-            };
-            publishFrame(nextFrame);
-            setHasFrame(true);
-            setStreamState("live");
-            setErrorReason(null);
-            if (nextFrame.url) setFrameUrl(nextFrame.url);
-            if (nextFrame.title) setFrameTitle(nextFrame.title);
-            if (nextFrame.width > 0) setFrameWidth(nextFrame.width);
-            if (nextFrame.height > 0) setFrameHeight(nextFrame.height);
-          } else if (msg.type === "control_result") {
-            setControlBusy(false);
-            if (msg.ok === false) {
-              const reason = typeof msg.reason === "string" ? msg.reason : "stage_control_occupied";
-              const ctrl = msg.controller as { user_name?: string } | undefined;
-              onControlErrorRef.current?.(reason, ctrl?.user_name);
-            } else {
-              onControlChangedRef.current?.();
-            }
-          } else if (msg.type === "error") {
-            const code = typeof msg.code === "string" ? msg.code : "unavailable";
-            if (code !== "stage_control_required" && code !== "stage_input_invalid") {
-              setErrorReason(code);
-            }
+            /* Ignore malformed stage frames. */
           }
         });
 
         ws.addEventListener("close", () => {
+          messageBatcher.flush();
           if (wsRef.current === ws) {
             wsRef.current = null;
             connectedSessionRef.current = null;
@@ -337,6 +338,7 @@ export function useTopicRemoteStage({
 
     return () => {
       cancelled = true;
+      messageBatcher.cancel();
       abort.abort();
       if (wsRef.current) {
         try {
@@ -371,14 +373,7 @@ export function useTopicRemoteStage({
       const targetTakeover = overrideTakeoverId ?? takeoverIdRef.current;
       const ws = wsRef.current;
       const agentMatches = !targetAgentId || targetAgentId === agentIdRef.current;
-      const sessionMatches =
-        !overrideSessionName ||
-        overrideSessionName === connectedSessionRef.current ||
-        Boolean(
-          connectedSessionRef.current &&
-            isVirtualDesktopStageSession(overrideSessionName) &&
-            isVirtualDesktopStageSession(connectedSessionRef.current),
-        );
+      const sessionMatches = isMatchingStageSession(overrideSessionName, connectedSessionRef.current);
       if (ws && ws.readyState === WebSocket.OPEN && agentMatches && sessionMatches) {
         setControlBusy(true);
         try {
@@ -490,72 +485,5 @@ export function useTopicRemoteStage({
     requestScreenshot,
     saveScreenshot,
     reconnect,
-  };
-}
-
-function modeFromPresentation(presentation?: "embedded" | "floating"): StageDisplayMode | null {
-  if (presentation === "floating") return "window";
-  if (presentation === "embedded") return "embedded";
-  return null;
-}
-
-/**
- * Synchronizes topic stage display mode ("embedded" default vs "window") with both localStorage
- * and Electron's liveStage presentation bridge when running inside the desktop shell.
- */
-export function useStageDisplayMode() {
-  const bridge = desktopLiveStageBridge();
-  const [desktopStatus, setDesktopStatus] = useState<DesktopLiveStageStatus | null>(null);
-  const [webMode, setWebMode] = useState<StageDisplayMode>(() => readTopicStageDisplayMode());
-
-  useEffect(() => {
-    const unsubWeb = subscribeTopicStageDisplayMode(setWebMode);
-    if (!bridge) return unsubWeb;
-    let active = true;
-    void bridge
-      .status()
-      .then((status) => {
-        if (!active || !status) return;
-        setDesktopStatus(status);
-        const mapped = modeFromPresentation(status.presentation);
-        if (mapped) setWebMode(mapped);
-      })
-      .catch(() => undefined);
-    const unsubDesktop = bridge.onStatus?.((status) => {
-      if (!active) return;
-      setDesktopStatus(status);
-      const mapped = modeFromPresentation(status.presentation);
-      if (mapped) setWebMode(mapped);
-    });
-    return () => {
-      active = false;
-      unsubWeb();
-      unsubDesktop?.();
-    };
-  }, [bridge]);
-
-  const displayMode: StageDisplayMode = modeFromPresentation(desktopStatus?.presentation) ?? webMode;
-
-  const setDisplayMode = useCallback(
-    async (next: StageDisplayMode) => {
-      setWebMode(next);
-      writeTopicStageDisplayMode(next);
-      if (bridge?.setPresentation) {
-        try {
-          const updated = await bridge.setPresentation(next === "window" ? "floating" : "embedded");
-          setDesktopStatus(updated);
-        } catch {
-          /* Local web state already reflects the user's choice. */
-        }
-      }
-    },
-    [bridge],
-  );
-
-  return {
-    displayMode,
-    setDisplayMode,
-    desktopBridge: bridge,
-    desktopStatus,
   };
 }

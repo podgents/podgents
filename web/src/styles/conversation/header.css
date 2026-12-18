@@ -1,0 +1,292 @@
+/* ============ Conversation ============ */
+.chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  position: relative;
+}
+
+.chat-head {
+  min-height: 48px;
+  padding: 7px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  /* Above the floating composer, which can grow upward on short viewports. */
+  z-index: 6;
+  /* The header's own width drives the presence rules: the rail and detail column resize it. */
+  container-type: inline-size;
+  container-name: chat;
+}
+
+.chat-head-minimal {
+  border-bottom-color: transparent;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+@media (min-width: 761px) {
+  .chat-head-minimal:not([data-compact-rail="true"]) {
+    display: none;
+  }
+
+  .chat-head-minimal[data-compact-rail="true"] .right {
+    display: none;
+  }
+}
+
+/* Centered new-topic mode switcher with consistent contrast in both light and dark themes. */
+.mode-switch {
+  background: var(--sunken);
+  border: 1px solid var(--line-soft);
+}
+
+.mode-switch-thumb {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+[data-theme="dark"] .mode-switch-thumb {
+  background: var(--surface-3);
+  border-color: var(--line-2);
+}
+
+.chat-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px 10px;
+  min-height: 32px;
+  min-width: 0;
+}
+
+.chat-title h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.chat-title > .chat-nav-btn {
+  flex: none;
+}
+
+.chat-title > .presence {
+  order: 2;
+  margin-left: auto;
+  /* Allow the presence strip to shrink before clipping trailing actions on narrow containers. */
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  /* Room for the ring around an avatar, without growing the row. */
+  padding-block: 3px;
+  margin-block: -3px;
+}
+
+.chat-title > .chat-row-break {
+  display: none;
+}
+
+/* Stopping every run stays reachable while the presence strip gives way. */
+.chat-title > .pres-stop {
+  order: 2;
+  margin-left: 2px;
+  flex: none;
+}
+
+.chat-title .chat-secondary-actions {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  gap: 6px;
+}
+
+.chat-title .chat-secondary-actions[data-has-stage="true"] + .right {
+  margin-left: 0;
+}
+
+.chat-title .right {
+  order: 3;
+  margin-left: 6px;
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* The caption goes first, then the people, so the header keeps one line in a narrow conversation.
+   Agent state stays readable through the avatar badge, ring and tooltip. */
+@media (min-width: 761px) {
+  @container chat (max-width: 760px) {
+    /* Caption off: the chip shrinks back to its avatar. */
+    .chat-title > .presence .pres:not(.is-tight):is(.working, .thinking, .waiting, .error) {
+      gap: 0;
+      padding: 3px;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):hover,
+    .chat-title > .presence .pres:not(.is-tight):focus-within {
+      gap: 7px;
+      padding: 3px 11px 3px 4px;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):is(.working, .thinking, .waiting, .error) > span:not(.ava) {
+      max-width: 0;
+      opacity: 0;
+    }
+
+    .chat-title > .presence .pres:not(.is-tight):hover > span:not(.ava),
+    .chat-title > .presence .pres:not(.is-tight):focus-within > span:not(.ava) {
+      max-width: 210px;
+      opacity: 1;
+    }
+
+    .chat-title > .chat-status {
+      display: none;
+    }
+  }
+
+  @container chat (max-width: 560px) {
+    .chat-title > .presence > .pres-user,
+    .chat-title > .presence > .pres-sep {
+      display: none;
+    }
+  }
+
+  /* When the conversation pane itself is narrow (e.g. tablet split view or narrow desktop window),
+     fold status, presence, stop, and stage onto a compact second row so title and trailing actions
+     (stop, stage, search, detail) stay visible and clickable without clipping. */
+  @container chat (max-width: 600px) {
+    .chat-title {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      column-gap: 6px;
+    }
+
+    .chat-title > .chat-nav-btn {
+      order: 1;
+      flex: none;
+    }
+
+    .chat-title-name,
+    .chat-title-input {
+      order: 1;
+      flex: 1 1 0;
+      min-width: 0;
+    }
+
+    .chat-title .right {
+      order: 2;
+      margin-left: auto;
+      gap: 4px;
+    }
+
+    .chat-title > .chat-row-break {
+      display: block;
+      order: 3;
+      flex: 0 0 100%;
+      height: 0;
+      margin: -2px 0;
+    }
+
+    .chat-title > .chat-status {
+      display: inline-flex;
+      order: 4;
+      flex: none;
+    }
+
+    .chat-title > .presence {
+      order: 4;
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
+      margin-left: 0;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .chat-title > .pres-stop {
+      order: 4;
+      margin-left: 0;
+    }
+
+    .chat-title .chat-secondary-actions {
+      order: 5;
+      margin-left: auto;
+      gap: 4px;
+    }
+  }
+}
+
+/* The title stays a title; the rename entry only appears on hover or focus. */
+.chat-title-name {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 72px;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-title-name:hover .chat-title-edit,
+.chat-title-edit:focus-visible {
+  opacity: 1;
+}
+
+.chat-title-edit {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-4);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s var(--ease), background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.chat-title-edit:hover {
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+
+.chat-title-input {
+  height: 30px;
+  min-width: 0;
+  flex: 0 1 420px;
+  padding: 0 8px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  outline: none;
+}
+
+.chat-title .right .seg {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-soft);
+}

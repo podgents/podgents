@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { BookmarkCheck, BookmarkPlus, Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
@@ -71,7 +71,7 @@ export interface MessageItemProps {
  * Agent replies render as borderless editorial prose on the main canvas; human messages
  * sit in subtle flat tonal containers. Copy and timestamp cues stay quiet until hovered.
  */
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   directory,
   currentUserId,
@@ -132,7 +132,7 @@ export function MessageItem({
   )
 
   const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
-  const copyMessage = async () => {
+  const copyMessage = useCallback(async () => {
     if (!copyableText || !navigator.clipboard?.writeText) return
     try {
       await navigator.clipboard.writeText(copyableText)
@@ -142,7 +142,7 @@ export function MessageItem({
     } catch {
       /* Clipboard access may be blocked in insecure contexts */
     }
-  }
+  }, [copyableText])
 
   return (
     <Message
@@ -375,4 +375,4 @@ export function MessageItem({
       </MessageContent>
     </Message>
   )
-}
+})

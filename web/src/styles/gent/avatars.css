@@ -1,0 +1,335 @@
+/*
+ * Gent mascot and motion.
+ * Keeps the shared class names (.ts-s0…3 / .ts-face / .ts-eyes / .ts-tip …),
+ * so the visible result stays the same instead of becoming a redesigned animation.
+ */
+
+/* ============ Avatars ============ */
+.ava {
+  --s: 32px;
+  width: var(--s);
+  height: var(--s);
+  flex: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+
+.ava-agent {
+  border-radius: 30%;
+  background: var(--tint, var(--sage-100));
+  box-shadow: var(--ava-shadow, inset 0 0 0 1px rgba(23, 63, 53, 0.06));
+}
+
+[data-theme="dark"] .ava-agent {
+  background: var(--tint);
+  box-shadow: var(--ava-shadow, inset 0 0 0 1px rgba(255, 255, 255, 0.12));
+}
+
+.ava-agent.is-custom {
+  background: transparent;
+  --ava-shadow: none;
+}
+
+.ava-agent > svg.gent {
+  width: 92%;
+  height: 92%;
+  margin-top: 2%;
+  overflow: visible;
+}
+
+.ava-badge {
+  position: absolute;
+  z-index: 1;
+  right: -3px;
+  bottom: -3px;
+  width: calc(var(--s) * 0.42);
+  height: calc(var(--s) * 0.42);
+  min-width: 14px;
+  min-height: 14px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--surface);
+  color: #fff;
+  background: var(--ink-4);
+}
+
+.ava-badge svg {
+  width: 62%;
+  height: 62%;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ava-badge.thinking {
+  background: var(--info);
+}
+.ava-badge.working {
+  background: var(--terra);
+}
+.ava-badge.done {
+  background: var(--ok);
+}
+.ava-badge.silent {
+  background: #8e9a94;
+}
+.ava-badge.waiting {
+  background: var(--amber);
+}
+.ava-badge.error {
+  background: var(--err);
+}
+.ava-badge.idle {
+  background: var(--ink-4);
+}
+.ava-badge.offline {
+  background: var(--surface);
+  border-color: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--ink-4);
+}
+.ava-badge.online {
+  background: var(--ok);
+  width: 11px;
+  height: 11px;
+  min-width: 11px;
+  min-height: 11px;
+  right: -1px;
+  bottom: -1px;
+}
+
+.ava-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 34%;
+  pointer-events: none;
+}
+
+.ava-ring.working {
+  border-radius: 50%;
+  border: 1.5px solid var(--terra);
+  border-right-color: transparent;
+  border-bottom-color: transparent;
+  animation: spin 1.1s linear infinite;
+}
+
+.ava-ring.thinking {
+  box-shadow: 0 0 0 1.5px rgba(58, 127, 194, 0.45);
+  animation: pulse 2s ease-in-out infinite;
+}
+
+/* ============ Gent animation ============ */
+svg.gent {
+  display: block;
+  overflow: visible;
+}
+
+svg.gent .ts-s {
+  transition: transform 0.4s var(--spring);
+}
+
+svg.gent .ts-eyes,
+svg.gent .ts-tip {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+svg.gent[class*="ts-anim-"] .ts-eyes {
+  animation: blink 5.2s infinite;
+}
+
+svg.gent.ts-happy .ts-eyes,
+svg.gent.ts-sleepy .ts-eyes,
+svg.gent.ts-error .ts-eyes,
+svg.gent.ts-working .ts-eyes,
+svg.gent.ts-wink .ts-eyes {
+  animation: none;
+}
+
+.ts-anim-thinking .ts-tip {
+  animation: tip-pulse 1.2s ease-in-out infinite;
+}
+.ts-anim-thinking .ts-look {
+  animation: look 3s ease-in-out infinite;
+}
+
+.ts-anim-working .ts-s0 {
+  animation: wave0 1.1s ease-in-out infinite;
+}
+.ts-anim-working .ts-s1 {
+  animation: wave1 1.1s ease-in-out 0.14s infinite;
+}
+.ts-anim-working .ts-s2 {
+  animation: wave2 1.1s ease-in-out 0.28s infinite;
+}
+.ts-anim-working .ts-s3 {
+  animation: wave3 1.1s ease-in-out 0.42s infinite;
+}
+.ts-anim-working .ts-tip {
+  animation: tip-pulse 0.8s ease-in-out infinite;
+}
+
+.ts-anim-done .ts-body {
+  animation: hop 2.6s var(--spring) infinite;
+  transform-box: fill-box;
+  transform-origin: bottom;
+}
+
+.ts-anim-waiting .ts-body {
+  animation: sway 3.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom;
+}
+
+.ts-anim-error .ts-s1 {
+  transform: translate(3px, -2px) rotate(8deg);
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ts-anim-error .ts-body {
+  animation: shake 2.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ts-anim-hover:hover .ts-s0 {
+  transform: translate(-3px, -3px);
+}
+.ts-anim-hover:hover .ts-s1 {
+  transform: translate(3px, -3px);
+}
+.ts-anim-hover:hover .ts-s2 {
+  transform: translate(3px, 3px);
+}
+.ts-anim-hover:hover .ts-s3 {
+  transform: translate(-3px, 3px);
+}
+
+.gent-fig .ts-bob {
+  animation: bob 3.2s ease-in-out infinite;
+}
+.gent-fig .ts-shadow {
+  animation: shadow 3.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.gent-fig .ts-arm-wave {
+  animation: wave-arm 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 70% 90%;
+}
+.gent-fig .ts-float {
+  animation: float 3s ease-in-out infinite;
+}
+.gent-fig .ts-swing {
+  animation: swing 2.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 20% 80%;
+}
+.gent-fig .ts-zzz text {
+  animation: zzz 2.4s ease-in-out infinite;
+}
+.gent-fig .ts-zzz text:nth-child(2) {
+  animation-delay: 0.4s;
+}
+.gent-fig .ts-zzz text:nth-child(3) {
+  animation-delay: 0.8s;
+}
+.gent-fig .ts-flag {
+  animation: flag 1.4s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: left center;
+}
+.gent-fig .ts-type {
+  stroke-dasharray: 24;
+  animation: type 2.4s steps(12) infinite;
+}
+.gent-fig .ts-twinkle path {
+  animation: twinkle 1.8s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.gent-fig .ts-twinkle path:nth-child(2) {
+  animation-delay: 0.6s;
+}
+.gent-fig .ts-sweat {
+  animation: sweat 1.8s ease-in infinite;
+}
+.gent-fig.ts-pose-sleep .ts-bob {
+  animation-duration: 4.8s;
+}
+
+/* Assemble loader */
+.ts-loader {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.ts-assemble .ts-s0 {
+  animation: asm0 2.2s var(--ease) infinite;
+}
+.ts-assemble .ts-s1 {
+  animation: asm1 2.2s var(--ease) infinite;
+}
+.ts-assemble .ts-s2 {
+  animation: asm2 2.2s var(--ease) infinite;
+}
+.ts-assemble .ts-s3 {
+  animation: asm3 2.2s var(--ease) infinite;
+}
+.ts-assemble .ts-face {
+  animation: face-pop 2.2s var(--spring) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.ts-assemble .ts-tip,
+.ts-assemble path[d^="M60 36"] {
+  animation: ant-pop 2.2s var(--ease) infinite;
+}
+.ts-loader-label {
+  letter-spacing: 0.02em;
+}
+.ts-loader-label::after {
+  content: "";
+  animation: dots 1.4s steps(4) infinite;
+}
+
+/* Inline mosaic spinner */
+.mosaic-spin {
+  --sz: 14px;
+  width: var(--sz);
+  height: var(--sz);
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12%;
+  flex: none;
+}
+.mosaic-spin i {
+  border-radius: 30%;
+  background: currentColor;
+  animation: ms 1s ease-in-out infinite;
+}
+.mosaic-spin i:nth-child(1) {
+  border-top-left-radius: 45%;
+}
+.mosaic-spin i:nth-child(2) {
+  animation-delay: 0.25s;
+  border-top-right-radius: 45%;
+  color: var(--terra);
+  background: var(--terra);
+}
+.mosaic-spin i:nth-child(4) {
+  animation-delay: 0.5s;
+  border-bottom-right-radius: 45%;
+}
+.mosaic-spin i:nth-child(3) {
+  animation-delay: 0.75s;
+  border-bottom-left-radius: 45%;
+  opacity: 0.6;
+}

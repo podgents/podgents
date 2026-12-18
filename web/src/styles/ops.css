@@ -228,23 +228,3 @@
   border: 0;
   border-top: 1px solid var(--line-soft);
 }
-
-[data-motion="reduced"] .ops-guardian-chip,
-[data-motion="reduced"] .ops-card-pill,
-[data-motion="reduced"] .ops-live-dot,
-[data-motion="reduced"] .ops-beacon-ring,
-[data-motion="reduced"] .ops-mission-fill::after {
-  animation: none !important;
-  transition: none !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ops-guardian-chip,
-  .ops-card-pill,
-  .ops-live-dot,
-  .ops-beacon-ring,
-  .ops-mission-fill::after {
-    animation: none !important;
-    transition: none !important;
-  }
-}

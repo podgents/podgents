@@ -1,0 +1,199 @@
+/* ============ Message cards, run traces & floating composer ============ */
+.msg-card[data-variant="mine"] {
+  background: var(--sage-50);
+  border-color: var(--line-soft);
+}
+
+.msg-card[data-variant="user"] {
+  background: var(--surface-2);
+  border-color: var(--line-soft);
+}
+
+.run-trace-card[data-active="true"] {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+}
+
+/* Conversation stage: the stream runs edge to edge and the composer floats over it, so messages
+   travel under a fade before the card instead of stopping at a fixed gap. */
+.chat-stage {
+  --composer-h: 0px;
+  --composer-fade: 44px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  /* The column's own width drives the history rail's compact spacing. */
+  container: chat-stage / inline-size;
+}
+
+/* A narrow conversation (for example with the detail column open) gets a smaller history rail:
+   shorter ticks and a tighter inset keep the strip equally clear of the messages and the panel edge. */
+@container chat-stage (max-width: 900px) {
+  [data-slot="history-rail-frame"] {
+    inset-inline-end: 12px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"] {
+    width: 5px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"][data-kind="user"] {
+    width: 8px;
+  }
+
+  [data-slot="history-rail"] [data-slot="history-tick"][data-current="true"],
+  [data-slot="history-rail"] [data-slot="history-tick"][data-previewing="true"] {
+    width: 10px;
+  }
+}
+
+/* Messages dissolve into the canvas before they reach the floating composer, instead of passing
+   under a tinted wash. The canvas behind and the composer share one color, so only content fades. */
+.chat-stage [data-slot="message-scroller-viewport"] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--composer-h) - var(--composer-fade)),
+    transparent calc(100% - var(--composer-h))
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - var(--composer-h) - var(--composer-fade)),
+    transparent calc(100% - var(--composer-h))
+  );
+}
+
+.chat-stage [data-slot="message-scroller-content"] {
+  /* Room for the floating composer and its fade, so the newest message is never hidden. */
+  padding-bottom: calc(var(--composer-h) + var(--composer-fade) + 12px);
+}
+
+.chat-stage [data-slot="message-scroller-button"][data-direction="end"] {
+  bottom: calc(var(--composer-h) + var(--composer-fade) + 8px);
+}
+
+.chat-composer {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 5;
+}
+
+.composer-shell {
+  background: var(--surface);
+}
+
+.composer-shell [data-slot="input-group"] {
+  border-radius: 22px;
+  box-shadow: none;
+  transition:
+    border-color 0.18s var(--ease),
+    background-color 0.18s var(--ease);
+}
+
+.composer-shell [data-slot="input-group"]:focus-within {
+  transform: none;
+  box-shadow: none;
+}
+
+/* ============ Elevation card ============ */
+.elev {
+  margin-top: 10px;
+  max-width: 600px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+  background: var(--surface-2);
+  overflow: hidden;
+  animation: rise 0.24s var(--ease) both;
+}
+
+.elev-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.elev-h .ic-wrap {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.elev-h b {
+  font-size: 14px;
+}
+
+.elev-h .right {
+  margin-left: auto;
+}
+
+.elev-b {
+  padding: 0 16px 12px;
+}
+
+.elev-grid {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 7px 12px;
+  font-size: 13px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  margin: 0;
+}
+
+.elev-grid dt {
+  color: var(--ink-3);
+}
+
+.elev-grid dd {
+  margin: 0;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.elev-f {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.elev-f .right {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+
+.elev.approved {
+  border-left-color: var(--ok);
+}
+
+.elev.approved .ic-wrap {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.elev.denied {
+  border-left-color: var(--ink-4);
+  background: var(--surface-2);
+}
+
+.elev.denied .ic-wrap {
+  background: var(--surface-3);
+  color: var(--ink-3);
+}

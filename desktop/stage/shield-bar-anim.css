@@ -1,0 +1,164 @@
+@keyframes island-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rim-spin {
+  from {
+    --rim-angle: 0deg;
+  }
+  to {
+    --rim-angle: 360deg;
+  }
+}
+
+@keyframes sheen-glide {
+  0%,
+  65% {
+    transform: translateX(0) skewX(-18deg);
+    opacity: 0;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(480%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes halo-pulse {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 1;
+  }
+}
+
+@keyframes bot-float {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-2.2px) rotate(-1.6deg);
+  }
+}
+
+@keyframes bot-hop {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  40% {
+    transform: translateY(-4px) scale(1.09);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes antenna-wiggle {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(7deg);
+  }
+  75% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes beacon-glow {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.22);
+  }
+}
+
+@keyframes eyes-scan {
+  0%,
+  18%,
+  100% {
+    transform: translateX(0px);
+  }
+  34%,
+  48% {
+    transform: translateX(2.4px);
+  }
+  68%,
+  82% {
+    transform: translateX(-2.4px);
+  }
+}
+
+@keyframes eyes-blink {
+  0%,
+  46%,
+  50%,
+  92%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  48%,
+  94% {
+    transform: scaleY(0.14);
+  }
+}
+
+@keyframes wave-dance {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island,
+  .island::before,
+  .sheen::after,
+  .bot-halo,
+  .bot-orbit,
+  .bot-svg,
+  .gent-antenna,
+  .gent-beacon,
+  .gent-eyes,
+  .gent-eye-lid,
+  .wave i {
+    animation: none !important;
+  }
+  .sheen {
+    display: none;
+  }
+}

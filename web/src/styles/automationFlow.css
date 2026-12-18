@@ -29,44 +29,21 @@
   border-color: var(--line-2);
 }
 
-.flow-node-card[data-selected="true"] {
-  border-color: var(--brand-500);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
-}
-
 .flow-node-card[data-error="true"] {
   border-color: var(--err-line);
   background-color: color-mix(in srgb, var(--err-bg) 40%, var(--surface));
 }
 
-.flow-node-card[data-error="true"][data-selected="true"] {
-  border-color: var(--err);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 16%, transparent);
-}
-
 [data-theme="dark"] .flow-node-card {
   background-color: var(--surface-2);
-  border-color: var(--line);
 }
 
 [data-theme="dark"] .flow-node-card[data-interactive="true"]:hover {
-  border-color: var(--line-2);
   background-color: color-mix(in srgb, var(--surface-3) 55%, var(--surface-2));
 }
 
-[data-theme="dark"] .flow-node-card[data-selected="true"] {
-  border-color: var(--brand-400);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent);
-}
-
 [data-theme="dark"] .flow-node-card[data-error="true"] {
-  border-color: var(--err-line);
   background-color: color-mix(in srgb, var(--err-bg) 50%, var(--surface-2));
-}
-
-[data-theme="dark"] .flow-node-card[data-error="true"][data-selected="true"] {
-  border-color: var(--err);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
 }
 
 /* Structured loop container with recessed body surface */
@@ -80,34 +57,33 @@
     box-shadow 0.14s var(--ease);
 }
 
+.flow-loop-frame[data-error="true"] {
+  border-color: var(--err-line);
+}
+
+[data-theme="dark"] .flow-loop-frame {
+  background-color: color-mix(in srgb, var(--bg) 56%, var(--sunken));
+}
+
+.flow-node-card[data-selected="true"],
 .flow-loop-frame[data-selected="true"] {
   border-color: var(--brand-500);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-500) 14%, transparent);
 }
 
-.flow-loop-frame[data-error="true"] {
-  border-color: var(--err-line);
-}
-
+.flow-node-card[data-error="true"][data-selected="true"],
 .flow-loop-frame[data-error="true"][data-selected="true"] {
   border-color: var(--err);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 16%, transparent);
 }
 
-[data-theme="dark"] .flow-loop-frame {
-  border-color: var(--line-2);
-  background-color: color-mix(in srgb, var(--bg) 56%, var(--sunken));
-}
-
+[data-theme="dark"] .flow-node-card[data-selected="true"],
 [data-theme="dark"] .flow-loop-frame[data-selected="true"] {
   border-color: var(--brand-400);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 20%, transparent);
 }
 
-[data-theme="dark"] .flow-loop-frame[data-error="true"] {
-  border-color: var(--err-line);
-}
-
+[data-theme="dark"] .flow-node-card[data-error="true"][data-selected="true"],
 [data-theme="dark"] .flow-loop-frame[data-error="true"][data-selected="true"] {
   border-color: var(--err);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
