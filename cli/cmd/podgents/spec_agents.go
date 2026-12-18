@@ -72,11 +72,11 @@ func adminAgentCommands() []command {
 			pRep(fStr("var", "repeatable KEY=value|@file|-|keep|clear (non-secret)")), pRep(fStr("secret-var", "repeatable KEY=@file|- (write-only secret variable)")),
 			bToggle("enable", "disable", "enabled", "enable the agent", "disable the agent")).
 			scope("secrets").secret().before(func(inv *invocation) error {
-				if inv.flags.Bool("enable") && inv.flags.Bool("disable") {
-					return usageErr("conflicting_flags", map[string]any{"flags": "--enable/--disable"})
-				}
-				return nil
-			}).initBody(initAgentUpdateBody),
+			if inv.flags.Bool("enable") && inv.flags.Bool("disable") {
+				return usageErr("conflicting_flags", map[string]any{"flags": "--enable/--disable"})
+			}
+			return nil
+		}).initBody(initAgentUpdateBody),
 		cmdAct("agent archive", "archive an agent, or restore it with --restore", v1.PermAgentManageAny, http.MethodPatch, wsBase+"/agents/{0}", "agent-id",
 			bBoolInv("restore", "archived", "restore an archived agent instead of archiving")),
 		cmdCustom("agent permissions", "show or replace your own permission grant on an agent", "", "write", "single", 1, runAgentPermissions,
@@ -112,14 +112,14 @@ func adminAgentCommands() []command {
 		cmdAct("project update", "update a project", v1.PermProjectManage, http.MethodPatch, wsBase+"/projects/{0}", "project-id",
 			bParam(fReq("name", "project name"), fieldSpec{flag: "name", changed: true}), bStrRawCh("description", "", "project description"),
 			bStrCh("avatar", "", "avatar value (empty clears)")).initBody(func(inv *invocation, ws string) (map[string]any, error) {
-				cur, err := inv.currentRecord("/api/v1/workspaces/" + url.PathEscape(ws) + "/projects/" + url.PathEscape(strings.TrimSpace(inv.args[0])))
-				if err != nil {
-					return nil, err
-				}
-				body := map[string]any{}
-				copyMapKeys(body, cur, "name", "description", "avatar")
-				return body, nil
-			}),
+			cur, err := inv.currentRecord("/api/v1/workspaces/" + url.PathEscape(ws) + "/projects/" + url.PathEscape(strings.TrimSpace(inv.args[0])))
+			if err != nil {
+				return nil, err
+			}
+			body := map[string]any{}
+			copyMapKeys(body, cur, "name", "description", "avatar")
+			return body, nil
+		}),
 		cmdDel("project delete", "delete a project association", v1.PermProjectManage, wsBase+"/projects/{0}", "project-id"),
 		cmdAct("project archive", "archive a project, or restore it with --restore", v1.PermProjectManage, http.MethodPatch, wsBase+"/projects/{0}/archive", "project-id",
 			bBoolInv("restore", "archived", "restore an archived project instead of archiving")),
@@ -231,7 +231,7 @@ func initAgentUpdateBody(inv *invocation, ws string) (map[string]any, error) {
 	body := map[string]any{
 		"launch_args": stringSlice(current, "launch_args", ""), "skills": skills,
 		"follow_latest_skills": followLatestSkillIDs(current, skills),
-		"mcp_servers": stringSlice(current, "mcp_servers", "connection_id"),
+		"mcp_servers":          stringSlice(current, "mcp_servers", "connection_id"),
 	}
 	copyMapKeys(body, current, "name", "visibility", "machine_id", "tool", "model", "thinking_level", "fast_mode", "role_prompt", "work_dir", "runtime_skills", "enabled", "avatar")
 	if vars, err := inv.agentVariables(current); err != nil {

@@ -131,7 +131,9 @@ func (c *Client) doTyped(ctx context.Context, method, path string, body, target 
 }
 
 func (c *Client) ListWorkspaces(ctx context.Context) ([]Workspace, error) {
-	var p struct{ Items []Workspace `json:"items"` }
+	var p struct {
+		Items []Workspace `json:"items"`
+	}
 	return p.Items, c.doTyped(ctx, http.MethodGet, "/api/v1/workspaces", nil, &p)
 }
 func (c *Client) Session(ctx context.Context) (Session, error) {
@@ -198,7 +200,9 @@ func (c *Client) CreateAutomationToken(ctx context.Context, label, workspaceID s
 	return created, c.doTyped(ctx, http.MethodPost, "/api/v1/automation-tokens", payload, &created)
 }
 func (c *Client) ListAutomationTokens(ctx context.Context) ([]AutomationToken, error) {
-	var p struct{ Items []AutomationToken `json:"items"` }
+	var p struct {
+		Items []AutomationToken `json:"items"`
+	}
 	return p.Items, c.doTyped(ctx, http.MethodGet, "/api/v1/automation-tokens", nil, &p)
 }
 func (c *Client) RevokeAutomationToken(ctx context.Context, tokenID string) error {

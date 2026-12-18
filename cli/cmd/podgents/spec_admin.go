@@ -134,7 +134,9 @@ func postWorkspaceUpdateBody(inv *invocation, ws string, body map[string]any) er
 	}
 	settings := map[string]any{}
 	if raw, _, err := inv.call(http.MethodGet, "/api/v1/workspaces/"+url.PathEscape(ws), nil, nil); err == nil {
-		var cur struct{ Settings map[string]any `json:"settings"` }
+		var cur struct {
+			Settings map[string]any `json:"settings"`
+		}
 		if json.Unmarshal(raw, &cur) == nil {
 			for k, v := range cur.Settings {
 				settings[k] = v
@@ -158,7 +160,11 @@ func runWorkspaceLeave(inv *invocation) int {
 	if err != nil {
 		return inv.out.Error(err)
 	}
-	var session struct{ User struct{ ID string `json:"id"` } `json:"user"` }
+	var session struct {
+		User struct {
+			ID string `json:"id"`
+		} `json:"user"`
+	}
 	if err := json.Unmarshal(raw, &session); err != nil || session.User.ID == "" {
 		return inv.out.Error(&cli.LocalError{Err: errors.New("cannot resolve current user")})
 	}
@@ -246,7 +252,9 @@ func runConnectionGet(inv *invocation) int {
 		return inv.out.Error(&cli.LocalError{Err: err})
 	}
 	for _, item := range items {
-		var rec struct{ ID string `json:"id"` }
+		var rec struct {
+			ID string `json:"id"`
+		}
 		if json.Unmarshal(item, &rec) == nil && rec.ID == id {
 			return inv.outputRecord(item)
 		}

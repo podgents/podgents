@@ -111,7 +111,7 @@ func postBotConfigBody(inv *invocation, body map[string]any, requireNonEmpty boo
 	if inv.anyChanged([]string{"quiet-enable", "quiet-disable", "quiet-start", "quiet-end", "quiet-tz"}) {
 		body["quiet_hours"] = map[string]any{
 			"enabled": inv.flags.Bool("quiet-enable") && !inv.flags.Bool("quiet-disable"),
-			"start": strings.TrimSpace(inv.flags.String("quiet-start")), "end": strings.TrimSpace(inv.flags.String("quiet-end")),
+			"start":   strings.TrimSpace(inv.flags.String("quiet-start")), "end": strings.TrimSpace(inv.flags.String("quiet-end")),
 			"timezone": strings.TrimSpace(inv.flags.String("quiet-tz")),
 		}
 	}

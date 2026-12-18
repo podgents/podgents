@@ -409,6 +409,11 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	if err := httpServer.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
+	if services.publisher != nil {
+		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = services.publisher.Close(pubCtx)
+		pubCancel()
+	}
 	logger.Info("controlplane_stopped")
 	return nil
 }
@@ -447,6 +452,7 @@ type services struct {
 	modelcfg            *modelcfg.Service
 	modelquotas         *modelquota.Service
 	notifications       *notification.Service
+	publisher           *events.Publisher
 	official            *officialruntime.Host
 }
 
@@ -724,6 +730,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 		modelcfg:            modelService,
 		modelquotas:         modelQuotaService,
 		notifications:       notificationService,
+		publisher:           publisher,
 		official:            officialHost,
 		stats: stats.New(store.Pool(), stats.Options{
 			// Online detection uses the same threshold as the machine module; instance

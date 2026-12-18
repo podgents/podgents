@@ -311,8 +311,8 @@ describe("Infrastructure & Kube Workbench frontend fixes", () => {
       "en",
     );
 
-    // Without infra.environment.manage, env edit/delete are hidden, while cert import & top-level add ingress are visible.
-    await screen.findByRole("button", { name: "Import certificate" });
+    // Without infra.environment.manage, env edit/delete are hidden, while cert add & top-level add ingress are visible.
+    await screen.findByRole("button", { name: "Add certificate" });
     expect(screen.getByRole("button", { name: "Add domain" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete environment" })).toBeNull();
     cleanup();

@@ -111,11 +111,11 @@ func (c *Client) applyHeaders(req *http.Request, accept, contentType, idempotenc
 
 // ServerError is a contract error returned by the control plane.
 type ServerError struct {
-	Status                        int
-	Code                          v1.ErrorCode
+	Status                         int
+	Code                           v1.ErrorCode
 	MessageKey, RequestID, TraceID string
-	Retryable                     bool
-	Details                       map[string]any
+	Retryable                      bool
+	Details                        map[string]any
 }
 
 func (e *ServerError) Error() string {

@@ -80,7 +80,9 @@ func (inv *invocation) runMessagePages(path string, base url.Values, after int64
 			return inv.out.Error(&cli.LocalError{Err: err})
 		}
 		for _, item := range payload.Items {
-			var rec struct{ Sequence int64 `json:"sequence"` }
+			var rec struct {
+				Sequence int64 `json:"sequence"`
+			}
 			if json.Unmarshal(item, &rec) == nil && rec.Sequence > after {
 				after = rec.Sequence
 			}
@@ -132,7 +134,9 @@ func runMessageList(inv *invocation) int {
 		if err != nil {
 			return inv.out.Error(err)
 		}
-		var topic struct{ Watermark int64 `json:"watermark"` }
+		var topic struct {
+			Watermark int64 `json:"watermark"`
+		}
 		if err := json.Unmarshal(topicRaw, &topic); err != nil {
 			return inv.out.Error(&cli.LocalError{Err: err})
 		}
@@ -257,7 +261,11 @@ func runRoundEnd(inv *invocation) int {
 		if err != nil {
 			return inv.out.Error(err)
 		}
-		var topic struct{ Round *struct{ ID string `json:"id"` } `json:"round"` }
+		var topic struct {
+			Round *struct {
+				ID string `json:"id"`
+			} `json:"round"`
+		}
 		if err := json.Unmarshal(raw, &topic); err != nil {
 			return inv.out.Error(&cli.LocalError{Err: err})
 		}

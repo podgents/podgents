@@ -211,7 +211,9 @@ func flagTypeName(kind cli.FlagKind) string {
 func printHelp(out *cli.Output, spec *command) {
 	if out.Format == "json" {
 		if spec != nil {
-			out.JSON(struct{ Command catalogCmd `json:"command"` }{buildCatalogCmd(*spec)})
+			out.JSON(struct {
+				Command catalogCmd `json:"command"`
+			}{buildCatalogCmd(*spec)})
 			return
 		}
 		table := commandTable()
@@ -219,7 +221,9 @@ func printHelp(out *cli.Output, spec *command) {
 		for i, item := range table {
 			entries[i] = buildCatalogCmd(item)
 		}
-		out.JSON(struct{ Commands []catalogCmd `json:"commands"` }{entries})
+		out.JSON(struct {
+			Commands []catalogCmd `json:"commands"`
+		}{entries})
 		return
 	}
 	if spec != nil {

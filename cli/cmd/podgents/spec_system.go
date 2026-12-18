@@ -61,12 +61,12 @@ func systemBuiltinCommands() []command {
 		cmdGet("machine update status", "show the progress of one daemon update operation", v1.PermInfraRead, mBase+"/updates/{0}", "operation-id"),
 		cmdAct("machine update cancel", "withdraw daemon update targets that have not started", v1.PermMachineUpdate, http.MethodPost, mBase+"/updates/{0}/cancel", "operation-id").
 			scope("destructive").destructive().before(func(inv *invocation) error {
-				if inv.flags.Bool("yes") {
-					return nil
-				}
-				return &cli.UsageError{Code: "cli.confirmation_required", Reason: "confirmation_required",
-					Details: map[string]any{"command": "machine update cancel", "flag": "--yes", "reason": "confirmation_required"}}
-			}),
+			if inv.flags.Bool("yes") {
+				return nil
+			}
+			return &cli.UsageError{Code: "cli.confirmation_required", Reason: "confirmation_required",
+				Details: map[string]any{"command": "machine update cancel", "flag": "--yes", "reason": "confirmation_required"}}
+		}),
 		cmdAct("machine restore", "restore a revoked machine back into the workspace", v1.PermMachineRevoke, http.MethodPost, mBase+"/{0}/restore", "machine-id"),
 		cmdGet("machine update-target", "show the desired daemon rollout target version", v1.PermInfraRead, mBase+"/update-target", ""),
 		cmdList("machine runtime-skills", "list runtime skills discovered on a machine", v1.PermInfraRead, mBase+"/{0}/runtime-skills", false, "tool name path source_url updated_at", "machine-id"),

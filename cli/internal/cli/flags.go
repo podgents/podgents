@@ -57,7 +57,9 @@ func NewFlagSchema(base, extra []FlagDef, repeatable []string) *FlagSchema {
 	return schema
 }
 
-func (s *FlagSchema) NewSet() *FlagSet { return &FlagSet{schema: s, slots: make([]flagSlot, len(s.defs))} }
+func (s *FlagSchema) NewSet() *FlagSet {
+	return &FlagSet{schema: s, slots: make([]flagSlot, len(s.defs))}
+}
 
 type flagSlot struct {
 	val           string
@@ -74,11 +76,14 @@ type FlagSet struct {
 	help        bool
 }
 
-func NewFlagSet(defs ...FlagDef) *FlagSet  { return NewFlagSchema(defs, nil, nil).NewSet() }
-func (f *FlagSet) HelpRequested() bool     { return f.help }
-func (f *FlagSet) Positionals() []string   { return f.positionals }
-func (f *FlagSet) Int(name string) int     { v, _ := strconv.Atoi(f.String(name)); return v }
-func (f *FlagSet) Duration(name string) time.Duration { v, _ := time.ParseDuration(f.String(name)); return v }
+func NewFlagSet(defs ...FlagDef) *FlagSet { return NewFlagSchema(defs, nil, nil).NewSet() }
+func (f *FlagSet) HelpRequested() bool    { return f.help }
+func (f *FlagSet) Positionals() []string  { return f.positionals }
+func (f *FlagSet) Int(name string) int    { v, _ := strconv.Atoi(f.String(name)); return v }
+func (f *FlagSet) Duration(name string) time.Duration {
+	v, _ := time.ParseDuration(f.String(name))
+	return v
+}
 
 func (f *FlagSet) Args(n int) []string {
 	if len(f.positionals) <= n {

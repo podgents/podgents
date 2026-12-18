@@ -14,7 +14,9 @@ import (
 func usageErr(reason string, details map[string]any) *cli.UsageError {
 	return &cli.UsageError{Code: "cli.usage", Reason: reason, Details: details}
 }
-func missingFlagErr(flag string) *cli.UsageError { return usageErr("missing_flag", map[string]any{"flag": flag}) }
+func missingFlagErr(flag string) *cli.UsageError {
+	return usageErr("missing_flag", map[string]any{"flag": flag})
+}
 func conflictFlagsErr(a, b string) *cli.UsageError {
 	return usageErr("conflicting_flags", map[string]any{"flag": "--" + a, "conflicts_with": "--" + b})
 }

@@ -210,5 +210,11 @@ func (inv *invocation) flagOrFallback(flag, fallback string) string {
 	}
 	return fallback
 }
-func automationString(record map[string]any, key string) string { v, _ := record[key].(string); return v }
-func automationInt(record map[string]any, key string) int       { v, _ := record[key].(float64); return int(v) }
+func automationString(record map[string]any, key string) string {
+	v, _ := record[key].(string)
+	return v
+}
+func automationInt(record map[string]any, key string) int {
+	v, _ := record[key].(float64)
+	return int(v)
+}

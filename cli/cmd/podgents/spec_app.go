@@ -23,7 +23,9 @@ func appCommands() []command {
 					return nil
 				}
 				return func(item json.RawMessage) bool {
-					var r struct{ Name string `json:"name"` }
+					var r struct {
+						Name string `json:"name"`
+					}
 					return json.Unmarshal(item, &r) == nil && strings.Contains(strings.ToLower(r.Name), needle)
 				}
 			}),
@@ -64,13 +66,13 @@ func appCommands() []command {
 			pApp, bParam(fReq("branch", "conflicting branch name"), fieldSpec{flag: "branch"}),
 			pFlag(fReq("file", "JSON file mapping file paths to resolved contents (- for stdin)"))).
 			scope("destructive").destructive().reqFlags("branch").postBody(func(inv *invocation, _ string, body map[string]any) error {
-				files, err := readJSONFlag[map[string]string](inv, "file", "resolutions", "invalid_json")
-				if err != nil {
-					return err
-				}
-				body["files"] = files
-				return nil
-			}),
+			files, err := readJSONFlag[map[string]string](inv, "file", "resolutions", "invalid_json")
+			if err != nil {
+				return err
+			}
+			body["files"] = files
+			return nil
+		}),
 		cmdAct("app deploy retry", "retry a failed or cancelled deploy", v1.PermAppRelease, http.MethodPost, appBase+"/deploys/{0}/retry", "deploy-id", pApp).scope("destructive").destructive().emptyBody(),
 		cmdAct("app deploy cancel", "cancel an in-progress or conflicted deploy", v1.PermAppRelease, http.MethodPost, appBase+"/deploys/{0}/cancel", "deploy-id", pApp).emptyBody(),
 
@@ -95,15 +97,15 @@ func appCommands() []command {
 			pApp, bStrCh("branch", "", "git branch"), bStrCh("commit", "", "git commit sha"), bKV("build-arg", "build_args", "repeatable KEY=VALUE build arg"),
 			bStrCh("image-ref", "", "image reference (image source)"), bStrCh("platform", "", "image platform (image source)"),
 			pFlag(fStr("origin-run", "explicit origin run id to link (ART-03)"))).postBody(func(inv *invocation, _ string, body map[string]any) error {
-				if inv.flags.Changed("origin-run") {
-					origin := strings.TrimSpace(inv.flags.String("origin-run"))
-					if origin == "" {
-						return usageErr("invalid_value", map[string]any{"flag": "--origin-run"})
-					}
-					body["origin_run_id"] = origin
+			if inv.flags.Changed("origin-run") {
+				origin := strings.TrimSpace(inv.flags.String("origin-run"))
+				if origin == "" {
+					return usageErr("invalid_value", map[string]any{"flag": "--origin-run"})
 				}
-				return nil
-			}),
+				body["origin_run_id"] = origin
+			}
+			return nil
+		}),
 		cmdList("app build list", "list builds of the app", v1.PermAppBuild, appBase+"/builds", false,
 			"id kind state stage commit_sha origin_run_id created_at", "", pApp, qStr("origin-run", "origin_run_id", "only builds explicitly linked to this run (ART-03)")),
 		cmdGet("app build get", "show one build with a log window", v1.PermAppBuild, appBase+"/builds/{0}", "build-id",

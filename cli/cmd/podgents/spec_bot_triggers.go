@@ -240,7 +240,7 @@ func runBotTakeoverList(inv *invocation) int {
 	}
 	q, _ := buildQueryFromSpecs(inv, []fieldSpec{{flag: "status"}, {flag: "topic", key: "topic_id"}})
 	return inv.runList(listSpec{
-		path: botBasePath(ws, agentID) + "/takeovers",
+		path:    botBasePath(ws, agentID) + "/takeovers",
 		columns: []string{"id", "topic_id", "status", "reason", "session_name", "controller_name", "expires_at", "created_at"},
 	}, q)
 }

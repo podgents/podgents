@@ -64,15 +64,15 @@ func alertCommands() []command {
 			pRep(fStr("matcher", "repeatable label matcher")), bIntCh("duration-minutes", "", "duration in minutes (default 60)"),
 			bStrCh("starts-at", "", "start timestamp (RFC3339)"), bStrCh("ends-at", "", "end timestamp (RFC3339)")).
 			fileBody("file", "alert silence JSON", false, "").postBody(func(inv *invocation, _ string, body map[string]any) error {
-				if raw := inv.flags.Strings("matcher"); len(raw) > 0 {
-					m, err := parseLabelMatchers(raw)
-					if err != nil {
-						return err
-					}
-					body["matchers"] = m
+			if raw := inv.flags.Strings("matcher"); len(raw) > 0 {
+				m, err := parseLabelMatchers(raw)
+				if err != nil {
+					return err
 				}
-				return nil
-			}),
+				body["matchers"] = m
+			}
+			return nil
+		}),
 		cmdDel("alert silence delete", "expire an alert silence immediately", v1.PermAlertManage, base+"/silences/{0}", "silence-id"),
 		cmdList("alert subscription list", "list your alert subscriptions", v1.PermInfraRead, base+"/subscriptions", false,
 			"id target_type scope_kind target_name rule_name enabled severities", ""),
@@ -110,9 +110,9 @@ func alertCommands() []command {
 			bToggle("enable", "disable", "enabled", "enable the channel", "disable the channel")).
 			scope("secrets").secret().fileBody("file", "alert channel JSON", false, "").
 			initBody(initAlertChannelUpdateBody).postBody(func(inv *invocation, _ string, body map[string]any) error {
-				applySecretClearFlags(inv, body)
-				return nil
-			}),
+			applySecretClearFlags(inv, body)
+			return nil
+		}),
 		cmdDel("alert channel delete", "delete a custom alert notification channel", v1.PermAlertManage, base+"/channels/{0}", "channel-id"),
 		cmdAct("alert channel test", "send a test alert notification through a channel", v1.PermAlertManage, http.MethodPost, base+"/channels/{0}/test", "channel-id"),
 	}
@@ -210,7 +210,9 @@ func initAlertChannelUpdateBody(inv *invocation, ws string) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
-	var listPayload struct{ Channels []map[string]any `json:"channels"` }
+	var listPayload struct {
+		Channels []map[string]any `json:"channels"`
+	}
 	if err := json.Unmarshal(raw, &listPayload); err != nil {
 		return nil, &cli.LocalError{Err: err}
 	}

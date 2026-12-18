@@ -278,7 +278,9 @@ func runSingleShotList(inv *invocation, path string, query url.Values, spec *end
 	}
 	var items []json.RawMessage
 	if spec.envelope {
-		var env struct{ Items []json.RawMessage `json:"items"` }
+		var env struct {
+			Items []json.RawMessage `json:"items"`
+		}
 		if err := json.Unmarshal(raw, &env); err != nil {
 			return inv.out.Error(&cli.LocalError{Err: err})
 		}

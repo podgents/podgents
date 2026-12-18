@@ -42,7 +42,9 @@ func infraEnvCommands() []command {
 	awaitCert := func(inv *invocation, ws, certID string) (json.RawMessage, error) {
 		return inv.awaitPoll("/api/v1/workspaces/"+url.PathEscape(ws)+"/certificates/"+url.PathEscape(certID),
 			func(raw json.RawMessage) (bool, string, error) {
-				var cert struct{ RenewalStatus string `json:"renewal_status"` }
+				var cert struct {
+					RenewalStatus string `json:"renewal_status"`
+				}
 				err := json.Unmarshal(raw, &cert)
 				return cert.RenewalStatus != "issuing" && cert.RenewalStatus != "renewing", cert.RenewalStatus, err
 			}, "certificate "+certID+" still %q after waiting; inspect with `podgents certificate get "+certID+"`")
@@ -116,25 +118,27 @@ func infraEnvCommands() []command {
 			bIntPos("renew-before-days", "", "auto-renewal window in days before expiry (default 30)"),
 			bBoolInv("no-auto-renew", "auto_renew", "disable automatic background renewal"), pFlag(fBool("wait", "wait until issuance completes"))).
 			reqFlags("name", "dns-credential").after(func(inv *invocation, ws string, raw json.RawMessage) (json.RawMessage, error) {
-				if inv.flags.Bool("wait") {
-					var c struct{ ID string `json:"id"` }
-					if json.Unmarshal(raw, &c) == nil && c.ID != "" {
-						return awaitCert(inv, ws, c.ID)
-					}
+			if inv.flags.Bool("wait") {
+				var c struct {
+					ID string `json:"id"`
 				}
-				return raw, nil
-			}),
+				if json.Unmarshal(raw, &c) == nil && c.ID != "" {
+					return awaitCert(inv, ws, c.ID)
+				}
+			}
+			return raw, nil
+		}),
 		cmdAct("certificate update", "update ACME renewal settings on a managed certificate", "", http.MethodPatch, wsBase+"/certificates/{0}", "certificate-id",
 			bStr("dns-credential", "dns_credential_id", "DNS credential id"), bStrCh("email", "acme_email", "ACME contact email"),
 			bToggle("auto-renew", "no-auto-renew", "auto_renew", "enable automatic renewal", "disable automatic renewal"),
 			bIntPos("renew-before-days", "", "auto-renewal window in days (1-60)")).requireAny(),
 		cmdAct("certificate renew", "trigger immediate ACME certificate renewal", "", http.MethodPost, wsBase+"/certificates/{0}/renew", "certificate-id",
 			pFlag(fBool("wait", "wait until renewal completes"))).after(func(inv *invocation, ws string, raw json.RawMessage) (json.RawMessage, error) {
-				if inv.flags.Bool("wait") {
-					return awaitCert(inv, ws, strings.TrimSpace(inv.args[0]))
-				}
-				return raw, nil
-			}),
+			if inv.flags.Bool("wait") {
+				return awaitCert(inv, ws, strings.TrimSpace(inv.args[0]))
+			}
+			return raw, nil
+		}),
 		cmdAct("certificate sync", "sync certificate TLS Secret to all bound deployed cluster ingresses", "", http.MethodPost, wsBase+"/certificates/{0}/sync", "certificate-id"),
 		cmdAct("certificate delete", "delete a certificate", v1.PermCertManage, http.MethodDelete, wsBase+"/certificates/{0}", "certificate-id").scope("destructive").out("none").confirmYes(),
 	}
@@ -219,7 +223,9 @@ func postDNSCredentialUpdateBody(inv *invocation, ws string, body map[string]any
 		if err != nil {
 			return err
 		}
-		var cur struct{ Provider string `json:"provider"` }
+		var cur struct {
+			Provider string `json:"provider"`
+		}
 		_ = json.Unmarshal(curRaw, &cur)
 		creds, err := parseDNSCredentialSecret(cur.Provider, rawSecret)
 		if err != nil {

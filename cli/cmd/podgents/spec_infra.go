@@ -35,27 +35,31 @@ func infraClusterCommands() []command {
 			pFlag(fStr("mirror", "install script mirror (cn)"))).buildBody(buildClusterPrecheckBody),
 		cmdAct("cluster reconcile", "re-apply platform capabilities on a created cluster", v1.PermClusterAdopt, http.MethodPost, wsBase+"/clusters/{0}/reconcile", "cluster-id",
 			pFlag(fBool("wait", "poll the operation until it finishes"))).after(func(inv *invocation, ws string, raw json.RawMessage) (json.RawMessage, error) {
-				if !inv.flags.Bool("wait") {
-					return raw, nil
-				}
-				var p struct {
-					ID        string `json:"id"`
-					Operation struct{ ID string `json:"id"` } `json:"operation"`
-				}
-				if json.Unmarshal(raw, &p) != nil {
-					return raw, nil
-				}
-				opID := nonEmpty(p.Operation.ID, p.ID)
-				if opID == "" {
-					return raw, nil
-				}
-				return inv.awaitPoll("/api/v1/workspaces/"+url.PathEscape(ws)+"/infra-operations/"+url.PathEscape(opID),
-					func(r json.RawMessage) (bool, string, error) {
-						var op struct{ State string `json:"state"` }
-						err := json.Unmarshal(r, &op)
-						return terminalOperationStates[op.State], op.State, err
-					}, "operation "+opID+" still %q after waiting; read it again with `podgents infra-operation get "+opID+"`")
-			}),
+			if !inv.flags.Bool("wait") {
+				return raw, nil
+			}
+			var p struct {
+				ID        string `json:"id"`
+				Operation struct {
+					ID string `json:"id"`
+				} `json:"operation"`
+			}
+			if json.Unmarshal(raw, &p) != nil {
+				return raw, nil
+			}
+			opID := nonEmpty(p.Operation.ID, p.ID)
+			if opID == "" {
+				return raw, nil
+			}
+			return inv.awaitPoll("/api/v1/workspaces/"+url.PathEscape(ws)+"/infra-operations/"+url.PathEscape(opID),
+				func(r json.RawMessage) (bool, string, error) {
+					var op struct {
+						State string `json:"state"`
+					}
+					err := json.Unmarshal(r, &op)
+					return terminalOperationStates[op.State], op.State, err
+				}, "operation "+opID+" still %q after waiting; read it again with `podgents infra-operation get "+opID+"`")
+		}),
 		cmdAct("cluster reconnect", "re-authenticate and refresh connectivity", v1.PermClusterAdopt, http.MethodPost, wsBase+"/clusters/{0}/connectivity-checks", "cluster-id"),
 		cmdAct("cluster rotate-credential", "verify then atomically replace the cluster credential", v1.PermClusterAdopt, http.MethodPut, wsBase+"/clusters/{0}/credential", "cluster-id",
 			pFlag(fStr("ca-file", "new cluster CA certificate (PEM) file")), pFlag(fBool("ca-stdin", "read the new CA certificate from stdin"))).
@@ -172,7 +176,9 @@ func buildClusterDestroyBody(inv *invocation, ws string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cluster struct{ Name string `json:"name"` }
+	var cluster struct {
+		Name string `json:"name"`
+	}
 	if err := json.Unmarshal(detail, &cluster); err != nil {
 		return nil, &cli.LocalError{Err: err}
 	}

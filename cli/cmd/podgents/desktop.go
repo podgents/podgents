@@ -47,7 +47,9 @@ func runDesktopForegroundRequest(inv *invocation) int {
 	defer stop()
 	ctx, cancel := context.WithTimeout(sigCtx, waitTimeout+10*time.Second)
 	defer cancel()
-	firstEnv := func(a, b string) string { return nonEmpty(strings.TrimSpace(inv.env(a)), strings.TrimSpace(inv.env(b))) }
+	firstEnv := func(a, b string) string {
+		return nonEmpty(strings.TrimSpace(inv.env(a)), strings.TrimSpace(inv.env(b)))
+	}
 	resp, err := client.Acquire(ctx, desktopgate.AcquireRequest{
 		App: appName, WindowID: windowID, WindowTitle: windowTitle, Reason: strings.TrimSpace(inv.flags.String("reason")),
 		Command: "focus-window", OwnerID: strings.TrimSpace(inv.env(desktopgate.EnvOwner)),

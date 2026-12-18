@@ -182,8 +182,12 @@ func resolveStatsWindow(fromRaw, toRaw, rangeSpec string, loc *time.Location, no
 
 func runStatsTimeSeries(inv *invocation) int { return inv.statsObject("/stats/timeseries") }
 func runStatsBreakdown(inv *invocation) int  { return inv.statsObject("/stats/breakdown") }
-func runStatsRuns(inv *invocation) int       { return inv.statsPage("/stats/runs", "id topic_id agent_id machine_id state created_at") }
-func runStatsReleases(inv *invocation) int   { return inv.statsPage("/stats/releases", "id app_id environment_id state intent created_at") }
+func runStatsRuns(inv *invocation) int {
+	return inv.statsPage("/stats/runs", "id topic_id agent_id machine_id state created_at")
+}
+func runStatsReleases(inv *invocation) int {
+	return inv.statsPage("/stats/releases", "id app_id environment_id state intent created_at")
+}
 
 func (inv *invocation) statsObject(suffix string) int {
 	ws, err := inv.ws()
