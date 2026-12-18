@@ -14,68 +14,46 @@ import (
 	"github.com/podgents/podgents/daemon/desktopgate"
 )
 
-// Local desktop foreground lease commands: let agents request a single approval for a multi-step
-// foreground workflow and automatically switch focus back to the user's previous app on release.
+// Local desktop foreground lease commands.
 
-func runDesktopForegroundRequest(inv *invocation) int {
+func desktopClient(inv *invocation) (*desktopgate.Client, error) {
 	client, err := desktopgate.ClientFromEnv(inv.env)
 	if err != nil {
-		return inv.out.Error(&cli.LocalError{Err: err})
+		return nil, &cli.LocalError{Err: err}
 	}
 	if client == nil {
-		return inv.out.Error(&cli.LocalError{
-			Err: errors.New("desktop foreground approval bridge is not active in this environment"),
-		})
+		return nil, &cli.LocalError{Err: errors.New("desktop foreground approval bridge is not active in this environment")}
 	}
+	return client, nil
+}
 
-	appName := strings.TrimSpace(inv.flags.String("app"))
-	windowID := strings.TrimSpace(inv.flags.String("window-id"))
-	windowTitle := strings.TrimSpace(inv.flags.String("title"))
-	reason := strings.TrimSpace(inv.flags.String("reason"))
+func runDesktopForegroundRequest(inv *invocation) int {
+	client, err := desktopClient(inv)
+	if err != nil {
+		return inv.out.Error(err)
+	}
+	appName, windowID, windowTitle := strings.TrimSpace(inv.flags.String("app")), strings.TrimSpace(inv.flags.String("window-id")), strings.TrimSpace(inv.flags.String("title"))
 	if appName == "" && windowID == "" && windowTitle == "" {
-		return inv.out.Error(&cli.UsageError{
-			Code:    "cli.usage",
-			Reason:  "missing_target",
-			Message: "at least one of --app, --window-id, or --title is required",
-		})
+		return inv.out.Error(&cli.UsageError{Code: "cli.usage", Reason: "missing_target", Message: "at least one of --app, --window-id, or --title is required"})
 	}
-
-	waitTimeout := inv.flags.Duration("wait-timeout")
+	waitTimeout, ttl := inv.flags.Duration("wait-timeout"), inv.flags.Duration("ttl")
 	if waitTimeout <= 0 {
 		waitTimeout = 120 * time.Second
 	}
-	ttl := inv.flags.Duration("ttl")
 	if ttl <= 0 {
 		ttl = 90 * time.Second
 	}
-
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(sigCtx, waitTimeout+10*time.Second)
 	defer cancel()
-
-	firstEnvValue := func(keys ...string) string {
-		for _, k := range keys {
-			if v := strings.TrimSpace(inv.env(k)); v != "" {
-				return v
-			}
-		}
-		return ""
-	}
-
+	firstEnv := func(a, b string) string { return nonEmpty(strings.TrimSpace(inv.env(a)), strings.TrimSpace(inv.env(b))) }
 	resp, err := client.Acquire(ctx, desktopgate.AcquireRequest{
-		App:         appName,
-		WindowID:    windowID,
-		WindowTitle: windowTitle,
-		Reason:      reason,
-		Command:     "focus-window",
-		OwnerID:     strings.TrimSpace(inv.env(desktopgate.EnvOwner)),
-		AgentID:     firstEnvValue(desktopgate.EnvAgentID, "PODGENTS_AGENT_ID"),
-		AgentName:   firstEnvValue(desktopgate.EnvAgentName, "PODGENTS_AGENT_NAME"),
-		TopicID:     firstEnvValue(desktopgate.EnvTopicID, "PODGENTS_TOPIC_ID"),
-		TopicTitle:  firstEnvValue(desktopgate.EnvTopicTitle, "PODGENTS_TOPIC_TITLE"),
-		TimeoutMs:   waitTimeout.Milliseconds(),
-		TTLMs:       ttl.Milliseconds(),
+		App: appName, WindowID: windowID, WindowTitle: windowTitle, Reason: strings.TrimSpace(inv.flags.String("reason")),
+		Command: "focus-window", OwnerID: strings.TrimSpace(inv.env(desktopgate.EnvOwner)),
+		AgentID: firstEnv(desktopgate.EnvAgentID, "PODGENTS_AGENT_ID"), AgentName: firstEnv(desktopgate.EnvAgentName, "PODGENTS_AGENT_NAME"),
+		TopicID: firstEnv(desktopgate.EnvTopicID, "PODGENTS_TOPIC_ID"), TopicTitle: firstEnv(desktopgate.EnvTopicTitle, "PODGENTS_TOPIC_TITLE"),
+		TimeoutMs: waitTimeout.Milliseconds(), TTLMs: ttl.Milliseconds(),
 	})
 	if err != nil {
 		return inv.out.Error(&cli.LocalError{Err: err})
@@ -104,29 +82,16 @@ func runDesktopForegroundRequest(inv *invocation) int {
 }
 
 func runDesktopForegroundRelease(inv *invocation) int {
-	client, err := desktopgate.ClientFromEnv(inv.env)
+	client, err := desktopClient(inv)
 	if err != nil {
-		return inv.out.Error(&cli.LocalError{Err: err})
+		return inv.out.Error(err)
 	}
-	if client == nil {
-		return inv.out.Error(&cli.LocalError{
-			Err: errors.New("desktop foreground approval bridge is not active in this environment"),
-		})
-	}
-
-	leaseID := strings.TrimSpace(inv.flags.String("lease"))
-	if leaseID == "" {
-		leaseID = strings.TrimSpace(inv.env(desktopgate.EnvLease))
-	}
-	ownerID := strings.TrimSpace(inv.env(desktopgate.EnvOwner))
 	restore := !inv.flags.Bool("no-restore")
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	resp, err := client.Release(ctx, desktopgate.ReleaseRequest{
-		LeaseID: leaseID,
-		OwnerID: ownerID,
-		Restore: &restore,
+		LeaseID: nonEmpty(strings.TrimSpace(inv.flags.String("lease")), strings.TrimSpace(inv.env(desktopgate.EnvLease))),
+		OwnerID: strings.TrimSpace(inv.env(desktopgate.EnvOwner)), Restore: &restore,
 	})
 	if err != nil {
 		return inv.out.Error(&cli.LocalError{Err: err})
@@ -144,14 +109,9 @@ func runDesktopForegroundRelease(inv *invocation) int {
 }
 
 func runDesktopForegroundStatus(inv *invocation) int {
-	client, err := desktopgate.ClientFromEnv(inv.env)
+	client, err := desktopClient(inv)
 	if err != nil {
-		return inv.out.Error(&cli.LocalError{Err: err})
-	}
-	if client == nil {
-		return inv.out.Error(&cli.LocalError{
-			Err: errors.New("desktop foreground approval bridge is not active in this environment"),
-		})
+		return inv.out.Error(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
