@@ -163,7 +163,8 @@ async function sendRequest(config: ClientConfig, path: string, options: RequestO
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  if (!options.anonymous && config.token) headers.Authorization = `Bearer ${config.token}`;
+  const authToken = options.token ?? config.token;
+  if (!options.anonymous && authToken) headers.Authorization = `Bearer ${authToken}`;
   if (MUTATING_METHODS.has(method)) headers["Idempotency-Key"] = options.idempotencyKey ?? idempotencyKey();
   if (options.ifMatch !== undefined && options.ifMatch !== "") headers["If-Match"] = String(options.ifMatch);
 

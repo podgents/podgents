@@ -1,24 +1,24 @@
 import type { KubeResourceKind } from "./types";
 
-const EVENT_KIND_TO_RESOURCE: Record<string, KubeResourceKind> = {
-  pod: "pods",
-  deployment: "deployments",
-  statefulset: "statefulsets",
-  daemonset: "daemonsets",
-  job: "jobs",
-  cronjob: "cronjobs",
-  service: "services",
-  ingress: "ingresses",
-  configmap: "configmaps",
-  secret: "secrets",
-  persistentvolumeclaim: "pvcs",
-  node: "nodes",
-  namespace: "namespaces",
-};
+const EVENT_KIND_TO_RESOURCE = new Map<string, KubeResourceKind>([
+  ["pod", "pods"],
+  ["deployment", "deployments"],
+  ["statefulset", "statefulsets"],
+  ["daemonset", "daemonsets"],
+  ["job", "jobs"],
+  ["cronjob", "cronjobs"],
+  ["service", "services"],
+  ["ingress", "ingresses"],
+  ["configmap", "configmaps"],
+  ["secret", "secrets"],
+  ["persistentvolumeclaim", "pvcs"],
+  ["node", "nodes"],
+  ["namespace", "namespaces"],
+]);
 
 /** Maps a Kubernetes Event involvedObject.kind string to a navigable resource kind. */
 export function mapEventKindToResource(kind: string): KubeResourceKind | null {
-  return EVENT_KIND_TO_RESOURCE[kind.toLowerCase()] ?? null;
+  return EVENT_KIND_TO_RESOURCE.get(kind.toLowerCase()) ?? null;
 }
 
 /** Formats CPU millicores compactly as cores or millicores. */

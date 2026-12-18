@@ -67,7 +67,7 @@ describe("prepare-runtime packaging helpers", () => {
     expect(isStrippablePackageDir("/pkg/docs")).toBe(true);
     expect(isStrippablePackageDir("/pkg/examples")).toBe(true);
     expect(isIrrelevantPlatformEntry("/pkg/prebuilds/win32-x64/native.node", "darwin", "arm64")).toBe(true);
-    expect(isIrrelevantPlatformEntry("/pkg/prebuilds/darwin-arm64/native.node", "darwin", "arm64")).toBe(false);
+    expect(isIrrelevantPlatformEntry("/pkg/prebuilds/darwin-arm64/native.node", "DARWIN", "ARM64")).toBe(false);
 
     expect(isStrippablePackageFile("/pkg/dist/index.js")).toBe(false);
     expect(isStrippablePackageFile("/pkg/quickjs.wasm")).toBe(false);
@@ -82,7 +82,8 @@ describe("prepare-runtime packaging helpers", () => {
   it("stages Pi bundle, runtime assets, and external WASM packages without unbundled or dev files", () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-prepare-runtime-"));
     try {
-      const modulesDir = path.join(temp, "node_modules");
+      // Host build paths under a different platform segment (e.g. CI runner on linux-x64) must not skip staging.
+      const modulesDir = path.join(temp, "runner", "linux-x64", "node_modules");
       const targetDir = path.join(temp, "runtime", "pi");
 
       // Bundled entry and workers that must be preserved verbatim.

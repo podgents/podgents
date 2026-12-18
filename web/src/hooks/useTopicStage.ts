@@ -177,13 +177,29 @@ export function useTopicRemoteStage({
     let cancelled = false;
     const abort = new AbortController();
 
-    // Coalesce burst WebSocket frames and state messages per microtask into one React commit.
+    // Coalesce burst WebSocket frames and state messages per microtask into one React commit,
+    // flushing any buffered frame before state/error transitions so stale frames cannot overwrite them.
     const messageBatcher = createSseBatcher<Record<string, unknown>>((batch) => {
       if (cancelled) return;
       let latestFrame: BotStageFrame | null = null;
+      const flushLatestFrame = () => {
+        if (!latestFrame) return;
+        const frame = latestFrame;
+        latestFrame = null;
+        publishFrame(frame);
+        setHasFrame(true);
+        setStreamState("live");
+        setErrorReason(null);
+        if (frame.url) setFrameUrl(frame.url);
+        if (frame.title) setFrameTitle(frame.title);
+        if (frame.width > 0) setFrameWidth(frame.width);
+        if (frame.height > 0) setFrameHeight(frame.height);
+      };
+
       for (let i = 0; i < batch.length; i += 1) {
         const msg = batch[i]!;
         if (msg.type === "state") {
+          flushLatestFrame();
           const nextState = typeof msg.stream_state === "string" ? (msg.stream_state as BotStageStreamState) : "stopped";
           setStreamState(nextState);
           if (typeof msg.machine_name === "string" && msg.machine_name) setMachineName(msg.machine_name);
@@ -212,22 +228,14 @@ export function useTopicRemoteStage({
             onControlChangedRef.current?.();
           }
         } else if (msg.type === "error") {
+          flushLatestFrame();
           const code = typeof msg.code === "string" ? msg.code : "unavailable";
           if (code !== "stage_control_required" && code !== "stage_input_invalid") {
             setErrorReason(code);
           }
         }
       }
-      if (latestFrame) {
-        publishFrame(latestFrame);
-        setHasFrame(true);
-        setStreamState("live");
-        setErrorReason(null);
-        if (latestFrame.url) setFrameUrl(latestFrame.url);
-        if (latestFrame.title) setFrameTitle(latestFrame.title);
-        if (latestFrame.width > 0) setFrameWidth(latestFrame.width);
-        if (latestFrame.height > 0) setFrameHeight(latestFrame.height);
-      }
+      flushLatestFrame();
     });
 
     publishFrame(null);
@@ -290,7 +298,10 @@ export function useTopicRemoteStage({
         ws.addEventListener("message", (event) => {
           if (cancelled || wsRef.current !== ws || typeof event.data !== "string") return;
           try {
-            messageBatcher.push(JSON.parse(event.data) as Record<string, unknown>);
+            const parsed: unknown = JSON.parse(event.data);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              messageBatcher.push(parsed as Record<string, unknown>);
+            }
           } catch {
             /* Ignore malformed stage frames. */
           }

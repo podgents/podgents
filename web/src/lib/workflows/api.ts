@@ -39,6 +39,7 @@ export function listBotWorkflows(
   signal?: AbortSignal,
   archived = false,
 ) {
+  if (!botAgentId) return Promise.resolve<Workflow[]>([]);
   return automations.list<Workflow[]>(
     config,
     workspaceId,

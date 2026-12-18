@@ -88,28 +88,33 @@ export function isStrippablePackageFile(filePath) {
 }
 
 /**
- * Returns true when a directory or file under a platform-matrix folder (such as `prebuilds/<os>-<arch>`)
- * targets a different platform or architecture than the desktop runtime being staged.
+ * Returns true when a relative directory or file under a platform-matrix folder
+ * (such as `prebuilds/<os>-<arch>`) targets a different platform or architecture
+ * than the desktop runtime being staged.
  */
 export function isIrrelevantPlatformEntry(entryPath, targetPlatform, targetArch) {
-  if (!targetPlatform || !targetArch) return false;
+  if (!entryPath || !targetPlatform || !targetArch) return false;
+  const expectedPlatform = targetPlatform.toLowerCase();
+  const expectedArch = targetArch.toLowerCase();
   const segments = entryPath.split(/[\\/]+/);
   for (const segment of segments) {
     const match = PLATFORM_DIR_RE.exec(segment);
     if (!match) continue;
     const entryPlatform = match[1].toLowerCase();
     const entryArch = match[2].toLowerCase();
-    if (entryPlatform !== targetPlatform || entryArch !== targetArch) {
+    if (entryPlatform !== expectedPlatform || entryArch !== expectedArch) {
       return true;
     }
   }
   return false;
 }
 
-/** Builds a fs.cpSync filter that retains runtime artifacts and licenses while stripping dev/doc/foreign-platform files. */
-export function createRuntimeEntryFilter({ platform, arch } = {}) {
+/** Builds a fs.cpSync filter scoped to `rootDir` that strips dev/doc/foreign-platform files while preserving licenses. */
+export function createRuntimeEntryFilter({ platform, arch, rootDir } = {}) {
   return (src) => {
-    if (isIrrelevantPlatformEntry(src, platform, arch)) return false;
+    const rel = rootDir ? path.relative(rootDir, src) : src;
+    if (rootDir && rel === "") return true;
+    if (isIrrelevantPlatformEntry(rel, platform, arch)) return false;
     if (fs.lstatSync(src).isDirectory()) {
       return !isStrippablePackageDir(src);
     }
@@ -152,11 +157,12 @@ export function copyEntry(from, to, { mode, filter } = {}) {
 export function stagePiRuntime(modulesDir, piTargetDir, { platform, arch } = {}) {
   const piPkg = path.join(modulesDir, "@earendil-works", "pi-coding-agent");
   const piDist = path.join(piPkg, "dist");
-  const keepRuntimeEntry = createRuntimeEntryFilter({ platform, arch });
+  const copyFiltered = (from, to) =>
+    copyEntry(from, to, {
+      filter: createRuntimeEntryFilter({ platform, arch, rootDir: from }),
+    });
 
-  copyEntry(path.join(piDist, "bundle"), path.join(piTargetDir, "dist", "bundle"), {
-    filter: keepRuntimeEntry,
-  });
+  copyFiltered(path.join(piDist, "bundle"), path.join(piTargetDir, "dist", "bundle"));
   copyEntry(path.join(piPkg, "package.json"), path.join(piTargetDir, "package.json"));
 
   // Copy built-in theme definitions loaded by getThemesDir().
@@ -170,9 +176,7 @@ export function stagePiRuntime(modulesDir, piTargetDir, { platform, arch } = {})
   // Copy HTML export templates and vendor assets loaded by getExportTemplateDir().
   const exportDir = path.join(piDist, "core", "export-html");
   for (const asset of ["template.html", "template.css", "template.js", "vendor"]) {
-    copyEntry(path.join(exportDir, asset), path.join(piTargetDir, "dist", "core", "export-html", asset), {
-      filter: keepRuntimeEntry,
-    });
+    copyFiltered(path.join(exportDir, asset), path.join(piTargetDir, "dist", "core", "export-html", asset));
   }
 
   // Pi loads two dependencies from disk instead of bundling them: Photon decodes and resizes
@@ -180,10 +184,9 @@ export function stagePiRuntime(modulesDir, piTargetDir, { platform, arch } = {})
   // manifests, and license notices while omitting sourcemaps, type declarations, docs, tests,
   // and foreign-platform prebuilds.
   for (const dependency of ["@silvia-odwyer/photon-node", "quickjs-wasi"]) {
-    copyEntry(
+    copyFiltered(
       path.join(modulesDir, ...dependency.split("/")),
       path.join(piTargetDir, "node_modules", ...dependency.split("/")),
-      { filter: keepRuntimeEntry },
     );
   }
 }
@@ -362,8 +365,9 @@ async function main() {
     path.join(runtime, "bin", executable("agent-browser")),
     { mode: 0o755 },
   );
-  copyEntry(path.join(modules, "agent-browser", "skill-data"), path.join(runtime, "agent-browser", "skill-data"), {
-    filter: createRuntimeEntryFilter({ platform, arch }),
+  const skillDataFrom = path.join(modules, "agent-browser", "skill-data");
+  copyEntry(skillDataFrom, path.join(runtime, "agent-browser", "skill-data"), {
+    filter: createRuntimeEntryFilter({ platform, arch, rootDir: skillDataFrom }),
   });
 
   const [desktopBinary, ...helpers] = agentDesktopFiles;

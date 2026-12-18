@@ -1,5 +1,3 @@
-import { useEffect, useRef } from "react";
-
 export type SseBatchMode = "microtask" | "raf";
 
 export interface SseBatcherOptions {
@@ -141,41 +139,4 @@ export function createSseBatcher<T>(
       return { enqueued, flushes, maxBatchObserved };
     },
   };
-}
-
-/**
- * React hook wrapper for `createSseBatcher` with stable identity and automatic cancel on unmount.
- */
-export function useSseBatcher<T>(
-  onFlush: (batch: readonly T[]) => void,
-  options: SseBatcherOptions = {},
-): SseBatcher<T> {
-  const onFlushRef = useRef(onFlush);
-  onFlushRef.current = onFlush;
-
-  const mode = options.mode ?? "microtask";
-  const maxBatchSize = options.maxBatchSize;
-  const batcherRef = useRef<{ mode: SseBatchMode; maxBatchSize?: number; instance: SseBatcher<T> } | null>(null);
-
-  if (
-    !batcherRef.current ||
-    batcherRef.current.mode !== mode ||
-    batcherRef.current.maxBatchSize !== maxBatchSize
-  ) {
-    batcherRef.current?.instance.cancel();
-    batcherRef.current = {
-      mode,
-      maxBatchSize,
-      instance: createSseBatcher<T>((batch) => onFlushRef.current(batch), { mode, maxBatchSize }),
-    };
-  }
-
-  useEffect(() => {
-    const current = batcherRef.current?.instance;
-    return () => {
-      current?.cancel();
-    };
-  }, [mode, maxBatchSize]);
-
-  return batcherRef.current.instance;
 }

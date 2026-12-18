@@ -205,7 +205,9 @@ export class ForegroundGate {
       signal,
     );
     if (signal) {
-      signal.addEventListener("abort", () => this.pumpQueue(), { once: true });
+      const onAbort = () => this.pumpQueue();
+      signal.addEventListener("abort", onAbort, { once: true });
+      void promise.finally(() => signal.removeEventListener("abort", onAbort));
     }
     this.pumpQueue();
     return promise;

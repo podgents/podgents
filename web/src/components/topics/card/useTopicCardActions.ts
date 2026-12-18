@@ -132,6 +132,7 @@ export function useTopicCardActions({
     }
   }, [titleDraft, topic.title, topic.id, topic.version, config, conversation.actions, onTopicUpdated, toast, t]);
 
+  const resetAttachmentDraft = attachmentDraft.reset;
   const sendMessage = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
       acknowledge();
@@ -143,7 +144,7 @@ export function useTopicCardActions({
           clientMessageId: createClientMessageId(),
           deliveryMode,
         });
-        attachmentDraft.reset();
+        resetAttachmentDraft();
         if (deliveryMode === "interrupt") {
           void conversation.actions.sync("delta");
         }
@@ -156,7 +157,7 @@ export function useTopicCardActions({
         setSending(false);
       }
     },
-    [acknowledge, conversation.actions, attachmentDraft, onTopicUpdated, t],
+    [acknowledge, conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
   );
 
   const withdrawUserMessage = useCallback(
