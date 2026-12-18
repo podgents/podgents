@@ -1,286 +1,92 @@
 import { useEffect, useState } from "react";
-import { Plus, Send } from "lucide-react";
+import { Plus } from "lucide-react";
 
-import { AgentDelegationStage, useAgentDelegation } from "@/components/create/delegation";
-import { AgentFillBack, AgentFillEntry } from "@/components/agents/AgentPicker";
-import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { Button } from "@/components/ui/button";
-import { Modal } from "@/components/ui/modal";
-import { FormField } from "@/components/ui/form-field";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { RichTextInput } from "@/components/ui/rich-text-input";
+import { useAgentDelegation } from "@/components/create/delegation";
 import { Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
-import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
-import {
-  addEnvironmentCluster,
-  createEnvironment,
-  updateEnvironment,
-  type Cluster,
-  type Environment,
-} from "@/lib/infra";
+import { addEnvironmentCluster, createEnvironment, updateEnvironment, type Cluster, type Environment } from "@/lib/infra";
 import { useSession } from "@/lib/session";
-import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
-import { InfraError } from "./shared";
+import { ChecklistBox, FieldFormModal, FieldGrid, ModalLead, useAsyncAction } from "./primitives";
 
-/** Create / edit an environment: name and description; clusters can be mapped on create. */
-export function EnvironmentFormDialog({
-  open,
-  environment,
-  clusters,
-  onClose,
-  onDone,
-}: {
-  open: boolean;
-  environment: Environment | null;
-  clusters: Cluster[];
-  onClose: () => void;
-  onDone: (environment: Environment) => void;
+/** Creates or edits an environment with optional initial cluster mapping and agent delegation. */
+export function EnvironmentFormDialog({ open, environment, clusters, onClose, onDone }: {
+  open: boolean; environment: Environment | null; clusters: Cluster[]; onClose: () => void; onDone: (e: Environment) => void;
 }) {
-  const { t } = useI18n();
-  const session = useSession();
-  const { toast } = useToast();
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  // Minimum spinner display duration.
-  const busyVisible = useMinimumVisible(busy, MIN_ACTION_MS);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-  // Environment creation can also be delegated to the agent.
-  const delegation = useAgentDelegation();
+  const { t } = useI18n(), session = useSession(), { toast } = useToast(), action = useAsyncAction(), delegation = useAgentDelegation();
+  const [name, setName] = useState(""), [description, setDescription] = useState(""), [selected, setSelected] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
-    setName(environment?.name ?? "");
-    setDescription(environment?.description ?? "");
-    setSelected(environment?.cluster_ids ?? []);
-    setFailure(null);
-    delegation.reset();
+    setName(environment?.name ?? ""); setDescription(environment?.description ?? "");
+    setSelected(environment?.cluster_ids ?? []); action.setFailure(null); delegation.reset();
   }, [open, environment]);
 
-  const submit = async () => {
-    if (busy || !name.trim()) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const result = environment
-        ? await updateEnvironment(session.config, session.config.workspaceId ?? "", environment.id, {
-            name: name.trim(),
-            description: description.trim() || undefined,
-          })
-        : await createEnvironment(session.config, session.config.workspaceId ?? "", {
-            name: name.trim(),
-            description: description.trim() || undefined,
-            clusters: selected.map((clusterId) => ({ cluster_id: clusterId })),
-          });
-      toast({ message: environment ? t("infra.env.edit") : t("infra.env.create") });
-      onDone(result);
-      onClose();
-    } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const submit = () => !action.busy && name.trim() && void action.run(async () => {
+    const ws = session.config.workspaceId ?? "";
+    const result = environment
+      ? await updateEnvironment(session.config, ws, environment.id, { name: name.trim(), description: description.trim() || undefined })
+      : await createEnvironment(session.config, ws, { name: name.trim(), description: description.trim() || undefined, clusters: selected.map((cluster_id) => ({ cluster_id })) });
+    toast({ message: t(environment ? "infra.env.edit" : "infra.env.create") });
+    onDone(result); onClose();
+  });
 
-  const availableClusters = clusters.filter(
-    (cluster) => cluster.state === "ready" || cluster.state === "degraded",
-  );
-
+  const available = clusters.filter((c) => c.state === "ready" || c.state === "degraded");
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      parent={t("infra.title")}
-      title={environment ? t("infra.env.edit") : t("infra.env.createTitle")}
-      headerAction={
-        delegation.stage === "manual" ? (
-          <AgentFillEntry
-            onClick={delegation.openPicker}
-            disabled={busy}
-            label={environment ? t("create.agentEditEntry") : undefined}
-          />
-        ) : (
-          <AgentFillBack onClick={delegation.backToManual} disabled={delegation.busy} />
-        )
-      }
-      footer={
-        <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          {delegation.stage === "brief" ? (
-            <Button
-              variant="primary"
-              disabled={!delegation.ready || delegation.busy}
-              onClick={() =>
-                void delegation.submit({
-                  kind: "environment",
-                  editing: Boolean(environment),
-                  title: name.trim() ? `${t("infra.env.createTitle")}：${name.trim()}` : t("infra.env.createTitle"),
-                  fields: [
-                    { label: t("infra.env.name"), value: name },
-                    { label: t("infra.env.description"), value: description.slice(0, 200) },
-                    { label: t("infra.env.clusters"), value: String(selected.length) },
-                  ],
-                }).then(onClose)
-              }
-            >
-              <Send className="ic" aria-hidden="true" />
-              {t("create.submit")}
-            </Button>
-          ) : delegation.stage === "pick" ? null : (
-            <Button variant="primary" onClick={() => void submit()} disabled={busyVisible || !name.trim()}>
-              {busyVisible ? <MosaicSpinner size={14} /> : null}
-              {environment ? t("common.save") : t("infra.env.create")}
-            </Button>
-          )}
-        </>
-      }
+    <FieldFormModal
+      open={open} onClose={onClose} title={t(environment ? "infra.env.edit" : "infra.env.createTitle")}
+      submitLabel={t(environment ? "common.save" : "infra.env.create")} submitDisabled={!name.trim()}
+      busy={action.busyVisible} onSubmit={submit} failure={action.failure} onRetry={submit}
+      delegation={delegation} delegationLabel={environment ? t("create.agentEditEntry") : undefined}
+      onDelegateSubmit={() => void delegation.submit({
+        kind: "environment", editing: Boolean(environment),
+        title: name.trim() ? `${t("infra.env.createTitle")}：${name.trim()}` : t("infra.env.createTitle"),
+        fields: [{ label: t("infra.env.name"), value: name }, { label: t("infra.env.description"), value: description.slice(0, 200) }, { label: t("infra.env.clusters"), value: String(selected.length) }],
+      }).then(onClose)}
     >
-      {delegation.stage !== "manual" ? (
-        <AgentDelegationStage state={delegation} />
-      ) : (
-        <>
-      <FormField label={t("infra.env.name")} htmlFor="env-name">
-        <Input id="env-name" value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />
-      </FormField>
-      <FormField label={t("infra.env.description")} htmlFor="env-description">
-        <RichTextInput id="env-description" rows={3} value={description} onChange={setDescription} />
-      </FormField>
+      <FieldGrid cols={1} fields={[
+        { kind: "input", id: "env-name", label: t("infra.env.name"), value: name, onChange: setName },
+        { kind: "textarea", id: "env-description", label: t("infra.env.description"), value: description, onChange: setDescription },
+      ]} />
       {!environment ? (
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2">
-            <span className="text-mini font-medium text-ink-2">{t("infra.env.clusters")}</span>
-            <span className="text-tiny tabular-nums text-ink-4">{selected.length}</span>
-          </div>
-          <div className="flex max-h-48 flex-col gap-1 overflow-auto rounded-xl border border-line p-1.5">
-            {availableClusters.length === 0 ? (
-              <div className="px-2 py-2 text-tiny text-ink-3">{t("infra.env.noClusters")}</div>
-            ) : (
-              availableClusters.map((cluster) => (
-                <label key={cluster.id} className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-mini hover:bg-surface-2">
-                  <Checkbox
-                    checked={selected.includes(cluster.id)}
-                    onCheckedChange={(next) =>
-                      setSelected((current) => (next === true ? [...current, cluster.id] : current.filter((id) => id !== cluster.id)))
-                    }
-                  />
-                  <span className="min-w-0 flex-1 truncate font-medium text-ink">{cluster.name}</span>
-                  <Tag className="font-mono">{cluster.kubernetes_version ?? "—"}</Tag>
-                </label>
-              ))
-            )}
-          </div>
+          <div className="flex items-center gap-2"><span className="text-mini font-medium text-ink-2">{t("infra.env.clusters")}</span><span className="text-tiny tabular-nums text-ink-4">{selected.length}</span></div>
+          <ChecklistBox items={available} selected={selected} onChange={setSelected} emptyText={t("infra.env.noClusters")}
+            renderRow={(c) => <><span className="min-w-0 flex-1 truncate font-medium text-ink">{c.name}</span><Tag className="font-mono">{c.kubernetes_version ?? "—"}</Tag></>} />
         </div>
       ) : null}
-      {failure ? <InfraError failure={failure} onRetry={() => void submit()} /> : null}
-        </>
-      )}
-    </Modal>
+    </FieldFormModal>
   );
 }
 
-/** Add a cluster to an environment; an empty namespace is derived from the environment by the server. */
-export function AddEnvironmentClusterDialog({
-  open,
-  environment,
-  clusters,
-  onClose,
-  onDone,
-}: {
-  open: boolean;
-  environment: Environment;
-  clusters: Cluster[];
-  onClose: () => void;
-  onDone: () => void;
+/** Maps an additional cluster into an existing environment. */
+export function AddEnvironmentClusterDialog({ open, environment, clusters, onClose, onDone }: {
+  open: boolean; environment: Environment; clusters: Cluster[]; onClose: () => void; onDone: () => void;
 }) {
-  const { t } = useI18n();
-  const session = useSession();
-  const { toast } = useToast();
-  const [clusterId, setClusterId] = useState("");
-  const [namespace, setNamespace] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const { t } = useI18n(), session = useSession(), { toast } = useToast(), action = useAsyncAction();
+  const [clusterId, setClusterId] = useState(""), [namespace, setNamespace] = useState("");
+  const available = clusters.filter((c) => !environment.cluster_ids.includes(c.id) && (c.state === "ready" || c.state === "degraded"));
 
-  const available = clusters.filter(
-    (cluster) =>
-      !environment.cluster_ids.includes(cluster.id) &&
-      (cluster.state === "ready" || cluster.state === "degraded"),
-  );
+  useEffect(() => { if (open) { setClusterId(""); setNamespace(""); action.setFailure(null); } }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    setClusterId("");
-    setNamespace("");
-    setFailure(null);
-  }, [open]);
-
-  const submit = async () => {
-    if (busy || !clusterId) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      await addEnvironmentCluster(session.config, session.config.workspaceId ?? "", environment.id, {
-        cluster_id: clusterId,
-        namespace: namespace.trim() || undefined,
-      });
-      toast({ message: t("infra.env.addCluster") });
-      onDone();
-      onClose();
-    } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const submit = () => !action.busy && clusterId && void action.run(async () => {
+    await addEnvironmentCluster(session.config, session.config.workspaceId ?? "", environment.id, { cluster_id: clusterId, namespace: namespace.trim() || undefined });
+    toast({ message: t("infra.env.addCluster") }); onDone(); onClose();
+  });
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      parent={t("infra.title")}
-      title={t("infra.env.addClusterTitle")}
-      description={environment.name}
-      lead={<span className="grid h-9 w-9 place-items-center rounded-[10px] bg-sage-100 text-brand-500"><Plus className="ic" /></span>}
-      footer={
-        <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void submit()} disabled={busy || !clusterId}>{t("infra.env.addCluster")}</Button>
-        </>
-      }
+    <FieldFormModal
+      open={open} onClose={onClose} title={t("infra.env.addClusterTitle")} description={environment.name}
+      lead={<ModalLead icon={<Plus className="ic" />} />} submitLabel={t("infra.env.addCluster")}
+      submitDisabled={!clusterId} busy={action.busy} onSubmit={submit} failure={action.failure} onRetry={submit}
     >
       <div className="rounded-xl border border-line bg-surface-2 px-3.5 py-3 text-mini text-ink-2">{t("infra.env.addClusterBody")}</div>
-      <FormField label={t("infra.env.clusters")} htmlFor="env-add-cluster">
-        <Select value={clusterId} onValueChange={setClusterId}>
-          <SelectTrigger id="env-add-cluster">
-            <SelectValue placeholder={available.length === 0 ? t("infra.cluster.noClusters") : t("infra.env.clusters")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {available.map((cluster) => (
-                <SelectItem key={cluster.id} value={cluster.id}>{cluster.name}</SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      </FormField>
-      <FormField label={t("infra.env.namespace")} htmlFor="env-add-namespace">
-        <Input id="env-add-namespace" value={namespace} onChange={(event) => setNamespace(event.target.value)} autoComplete="off" spellCheck={false} />
-      </FormField>
-      {failure ? <InfraError failure={failure} onRetry={() => void submit()} /> : null}
-    </Modal>
+      <FieldGrid cols={1} fields={[
+        { kind: "select", id: "env-add-cluster", label: t("infra.env.clusters"), value: clusterId, onChange: setClusterId, placeholder: t(available.length === 0 ? "infra.cluster.noClusters" : "infra.env.clusters"), options: available.map((c) => ({ value: c.id, label: c.name })) },
+        { kind: "input", id: "env-add-namespace", label: t("infra.env.namespace"), value: namespace, onChange: setNamespace, spellCheck: false },
+      ]} />
+    </FieldFormModal>
   );
 }
 
-export {
-  CertificateDialog,
-  CertificateRowCard,
-  DeleteCertificateDialog,
-  DnsCredentialsDialog,
-  WorkspaceCertificatesDialog,
-  hasInFlightCertificate,
-} from "./CertificateDialogs";
-
+export { CertificateDialog, CertificateRowCard, DeleteCertificateDialog, DnsCredentialsDialog, WorkspaceCertificatesDialog, hasInFlightCertificate } from "./CertificateDialogs";
