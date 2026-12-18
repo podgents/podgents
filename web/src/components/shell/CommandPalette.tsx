@@ -627,6 +627,7 @@ export function CommandPalette({
       title={t("cmdk.title")}
     >
       <CommandInput
+        autoFocus
         value={query}
         onValueChange={setQuery}
         placeholder={t("cmdk.placeholder")}
