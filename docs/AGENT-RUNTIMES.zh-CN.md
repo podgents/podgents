@@ -25,7 +25,7 @@
 | OpenCode | `opencode` | OpenCode NDJSON | 已验证 | — | — | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | 已验证 | — | — | 厂商 CLI |
-| Antigravity | `agy` | ACP v1 | 已验证 | 1.5.32 | 2026-12-17 | 厂商 CLI |
+| Antigravity | `agy` | ACP v1 | 已验证 | 1.6.0 | 2026-12-18 | 厂商 CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | 已验证 | — | — | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | 已验证 | — | — | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | 已验证 | — | — | `@moonshot-ai/kimi-code` |

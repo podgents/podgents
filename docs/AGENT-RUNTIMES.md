@@ -29,7 +29,7 @@ Rules:
 | OpenCode | `opencode` | OpenCode NDJSON | verified | - | - | `opencode-ai` |
 | DevEco Code | `deveco` | OpenCode NDJSON | verified | - | - | vendor CLI |
 | CodeArts Agent | `codearts` | OpenCode NDJSON | verified | - | - | vendor CLI |
-| Antigravity | `agy` | ACP v1 | verified | 1.5.32 | 2026-12-17 | vendor CLI |
+| Antigravity | `agy` | ACP v1 | verified | 1.6.0 | 2026-12-18 | vendor CLI |
 | OpenClaw | `openclaw` | OpenClaw JSON | verified | - | - | `openclaw` |
 | CodeBuddy Code | `codebuddy` | Claude stream-json | verified | - | - | `@tencent-ai/codebuddy-code` |
 | Kimi Code CLI | `kimi` | ACP v1 | verified | - | - | `@moonshot-ai/kimi-code` |
