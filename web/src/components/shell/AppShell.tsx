@@ -1,10 +1,24 @@
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import {
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type LazyExoticComponent,
+  type ReactNode,
+} from "react"
 import {
   BookOpen,
   Check,
   ChevronDown,
   Compass,
   LogOut,
+  Loader2,
   Menu as MenuIcon,
   MonitorDown,
   Moon,
@@ -14,11 +28,13 @@ import {
   Search,
   Settings,
   Sun,
+  X,
 } from "lucide-react"
 
+import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { LogoMark } from "@/components/brand/Logo"
 import { CrumbContext, useCrumbEntity, usePageCrumb } from "@/components/shell/crumbs"
-import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPalette"
+import { useCommandShortcut } from "@/components/shell/commandRegistry"
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import {
   DesktopLiveStageProvider,
@@ -30,6 +46,8 @@ import { TopicDrawer } from "@/components/shell/TopicDrawer"
 import { DEFAULT_NAV, visibleNav } from "@/components/shell/nav"
 import { NewTopicButton } from "@/components/shell/NewTopicButton"
 import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { StatePanel } from "@/components/ui/state-panel"
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu"
 import {
@@ -62,6 +80,21 @@ import { cn } from "@/lib/cn"
 import { useDesktopDownloadTrigger } from "@/providers/desktopDownload"
 import { usePreferences } from "@/providers/preferences"
 import { useUnread } from "@/providers/unread"
+
+type CommandPaletteProps = {
+  open: boolean
+  onClose: () => void
+  value?: string
+  onValueChange?: (value: string) => void
+  onReady?: () => void
+}
+type LazyCommandPalette = LazyExoticComponent<ComponentType<CommandPaletteProps>>
+
+function createCommandPalette(): LazyCommandPalette {
+  return lazy(() =>
+    import("@/components/shell/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+  )
+}
 
 export interface AppFrameProps {
   /** Active nav item key (derived centrally from the route). */
@@ -97,10 +130,38 @@ export function AppFrame({
   children,
 }: AppFrameProps) {
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [paletteReady, setPaletteReady] = useState(false)
+  const [paletteFailed, setPaletteFailed] = useState(false)
+  const [paletteQuery, setPaletteQuery] = useState("")
+  const [CommandPalette, setCommandPalette] = useState<LazyCommandPalette | null>(null)
+  const [paletteVersion, setPaletteVersion] = useState(0)
   const { entity, setEntity } = useCrumbEntity(routeKey)
   const { t } = useI18n()
 
-  useCommandShortcut(useCallback(() => setPaletteOpen(true), []))
+  const openPalette = useCallback(() => {
+    if (paletteOpen) return
+    const retryFailedLoad = paletteFailed
+    setPaletteReady(false)
+    setPaletteFailed(false)
+    setCommandPalette((current: LazyCommandPalette | null) =>
+      retryFailedLoad || !current ? createCommandPalette() : current,
+    )
+    setPaletteOpen(true)
+  }, [paletteFailed, paletteOpen])
+  const closePalette = useCallback(() => {
+    setPaletteOpen(false)
+    setPaletteReady(false)
+    setPaletteQuery("")
+  }, [])
+  const retryPalette = useCallback(() => {
+    setPaletteReady(false)
+    setPaletteFailed(false)
+    setCommandPalette(() => createCommandPalette())
+    setPaletteVersion((current) => current + 1)
+    setPaletteOpen(true)
+  }, [])
+  const markPaletteReady = useCallback(() => setPaletteReady(true), [])
+  useCommandShortcut(openPalette)
 
   const crumbStore = useMemo(() => ({ routeKey, setEntity }), [routeKey, setEntity])
   const trail = useMemo(() => [...crumbs, ...entity], [crumbs, entity])
@@ -133,7 +194,7 @@ export function AppFrame({
                 </BreadcrumbList>
               </Breadcrumb>
               <span className="flex-1" />
-              <TopbarSearch onClick={() => setPaletteOpen(true)} />
+              <TopbarSearch onClick={openPalette} />
               <TopbarLiveStagePill />
               <TopbarBotDock />
               <NotificationBell />
@@ -159,7 +220,7 @@ export function AppFrame({
               <TopbarBotDock compact />
               <NotificationBell />
               <NewTopicButton iconOnly />
-              <Button size="icon" variant="ghost" aria-label={t("cmdk.open")} onClick={() => setPaletteOpen(true)}>
+              <Button size="icon" variant="ghost" aria-label={t("cmdk.open")} onClick={openPalette}>
                 <Search className="ic" aria-hidden="true" />
               </Button>
             </header>
@@ -168,7 +229,39 @@ export function AppFrame({
             <ForegroundRequestToastHost />
           </SidebarInset>
 
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          {paletteOpen ? (
+            <>
+              {!paletteReady && !paletteFailed ? (
+                <CommandPaletteFallback
+                  value={paletteQuery}
+                  onValueChange={setPaletteQuery}
+                  onClose={closePalette}
+                />
+              ) : null}
+              {CommandPalette ? (
+                <ErrorBoundary
+                  key={paletteVersion}
+                  fallback={
+                    <CommandPaletteFailure
+                      onClose={closePalette}
+                      onRetry={retryPalette}
+                      onShown={() => setPaletteFailed(true)}
+                    />
+                  }
+                >
+                  <Suspense fallback={null}>
+                    <CommandPalette
+                      open={paletteReady}
+                      value={paletteQuery}
+                      onValueChange={setPaletteQuery}
+                      onReady={markPaletteReady}
+                      onClose={closePalette}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              ) : null}
+            </>
+          ) : null}
           <NotificationDrawer />
           <BotDrawer />
           <TopicDrawer />
@@ -194,6 +287,88 @@ function TopbarSearch({ onClick }: { onClick: () => void }) {
       <span className="flex-1 truncate text-left">{t("shell.search")}</span>
       <kbd>⌘K</kbd>
     </button>
+  )
+}
+
+function CommandPaletteFallback({
+  value,
+  onValueChange,
+  onClose,
+}: {
+  value: string
+  onValueChange: (value: string) => void
+  onClose: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showClose={false}
+        className="w-full max-w-[620px] self-start gap-0 overflow-hidden rounded-[14px] border-line p-0 shadow-lg desk:self-center"
+      >
+        <DialogTitle className="sr-only">{t("cmdk.title")}</DialogTitle>
+        <div className="flex items-center gap-2.5 border-b border-line px-4 py-3 desk:px-[18px] desk:py-3.5">
+          <Search className="ic flex-none text-ink-3" aria-hidden="true" />
+          <input
+            autoFocus
+            value={value}
+            onChange={(event) => onValueChange(event.target.value)}
+            placeholder={t("cmdk.placeholder")}
+            aria-label={t("cmdk.title")}
+            className="flex h-6 w-full min-w-0 flex-1 rounded-none border-0 bg-transparent p-0 text-[16px] text-ink outline-none placeholder:text-ink-4 desk:text-[15px]"
+          />
+          <kbd className="hidden desk:inline">Esc</kbd>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="grid size-8 flex-none place-items-center rounded-[9px] text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring desk:hidden"
+          >
+            <X className="ic" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="grid min-h-[120px] place-items-center px-6 py-10 text-mini text-ink-3">
+          <Loader2 className="ic animate-spin" aria-hidden="true" />
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function CommandPaletteFailure({
+  onClose,
+  onRetry,
+  onShown,
+}: {
+  onClose: () => void
+  onRetry: () => void
+  onShown: () => void
+}) {
+  const { t } = useI18n()
+  useEffect(() => {
+    onShown()
+  }, [onShown])
+  return (
+    <div
+      role="alert"
+      className="fixed right-4 top-[calc(3.5rem+var(--safe-top))] z-50 w-[min(360px,calc(100vw-2rem))] rounded-xl border border-line bg-surface p-3 shadow-lg"
+    >
+      <StatePanel
+        kind="error"
+        size="sm"
+        title={t("state.error.title")}
+        action={
+          <div className="mt-3 flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              {t("common.close")}
+            </Button>
+            <Button size="sm" onClick={onRetry}>
+              {t("error.retry")}
+            </Button>
+          </div>
+        }
+      />
+    </div>
   )
 }
 

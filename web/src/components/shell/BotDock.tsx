@@ -5,7 +5,7 @@ import { AgentMark } from "@/components/agents/AgentMark";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { GentLoader } from "@/components/gent/GentLoader";
 import type { GentExpression } from "@/components/gent/geometry";
-import { useCommands, type CommandItem } from "@/components/shell/CommandPalette";
+import { useCommands, type CommandItem } from "@/components/shell/commandRegistry";
 import { Button } from "@/components/ui/button";
 import { StatusDot } from "@/components/ui/pill";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";

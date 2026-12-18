@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { CommandRegistryProvider } from "@/components/shell/CommandPalette";
+import { CommandRegistryProvider } from "@/components/shell/commandRegistry";
 import { AppFrame, PagePad } from "@/components/shell/AppShell";
 import { navPermission, visibleNav } from "@/components/shell/nav";
 import { DesktopPermissionHost } from "@/components/shell/DesktopPermissionHost";

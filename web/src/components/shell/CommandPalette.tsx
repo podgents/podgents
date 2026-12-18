@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
   BarChart3,
@@ -49,9 +40,9 @@ import {
 import {
   CommandDialog,
   CommandEmpty,
-  CommandGroup,
+  CommandGroup as CommandGroupPrimitive,
   CommandInput,
-  CommandItem,
+  CommandItem as CommandItemPrimitive,
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
@@ -66,76 +57,16 @@ import { navigate, type SettingsSection } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { usePreferences } from "@/providers/preferences";
 import { useOptionalOnboarding } from "@/providers/onboarding";
+import { useCommandRegistry } from "@/components/shell/commandRegistry";
+import type { CommandGroup, CommandItem } from "@/components/shell/commandRegistry";
+export { CommandRegistryProvider, useCommands, useCommandShortcut } from "@/components/shell/commandRegistry";
+export type { CommandGroup, CommandItem } from "@/components/shell/commandRegistry";
 
 /**
  * Command palette (`⌘K` / `Ctrl+K`): searches workspace objects, pages, and actions
  * filtered by the caller's live permissions and visibility.
  */
 
-export type CommandGroup =
-  | "actions"
-  | "topics"
-  | "agents"
-  | "projects"
-  | "apps"
-  | "groups"
-  | "automations"
-  | "infra"
-  | "monitoring"
-  | "resources"
-  | "pages"
-  | "workspace"
-  | "preferences"
-  | "session";
-
-export interface CommandItem {
-  id: string;
-  group: CommandGroup;
-  label: string;
-  /** Extra search terms (page name, English name, error code, etc.); not displayed. */
-  keywords?: string[];
-  icon?: ReactNode;
-  /** Right-side hint, e.g. the current language or entity sub-type. */
-  hint?: string;
-  /** Hidden when the search box is empty; shown once the user starts typing. */
-  searchOnly?: boolean;
-  run: () => void;
-}
-
-interface CommandRegistry {
-  extra: CommandItem[];
-  register: (items: CommandItem[]) => () => void;
-}
-
-const RegistryContext = createContext<CommandRegistry | null>(null);
-
-export function CommandRegistryProvider({ children }: { children: ReactNode }) {
-  const [entries, setEntries] = useState<{ owner: number; items: CommandItem[] }[]>([]);
-  const nextOwner = useRef(1);
-
-  const register = useCallback((items: CommandItem[]) => {
-    const owner = nextOwner.current++;
-    setEntries((current) => [...current, { owner, items }]);
-    return () => setEntries((current) => current.filter((entry) => entry.owner !== owner));
-  }, []);
-
-  const value = useMemo<CommandRegistry>(
-    () => ({ extra: entries.flatMap((entry) => entry.items), register }),
-    [entries, register],
-  );
-
-  return <RegistryContext.Provider value={value}>{children}</RegistryContext.Provider>;
-}
-
-/** Registers page-specific commands while the caller is mounted. */
-export function useCommands(items: CommandItem[]) {
-  const registry = useContext(RegistryContext);
-  const register = registry?.register;
-  useEffect(() => {
-    if (!register || items.length === 0) return;
-    return register(items);
-  }, [register, items]);
-}
 
 const SETTINGS_ENTRIES: {
   key: SettingsSection;
@@ -637,15 +568,33 @@ function useWorkspaceSearchResults(open: boolean, query: string): {
   return { results: items, resolvedQuery, loading, failed, retry };
 }
 
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CommandPalette({
+  open,
+  onClose,
+  value,
+  onValueChange,
+  onReady,
+}: {
+  open: boolean;
+  onClose: () => void;
+  value?: string;
+  onValueChange?: (value: string) => void;
+  onReady?: () => void;
+}) {
   const { t } = useI18n();
-  const registry = useContext(RegistryContext);
+  const registry = useCommandRegistry();
   const builtin = useBuiltinCommands();
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
+  const query = value ?? internalQuery;
+  const setQuery = onValueChange ?? setInternalQuery;
 
   useEffect(() => {
-    if (!open) setQuery("");
-  }, [open]);
+    onReady?.();
+  }, [onReady]);
+
+  useEffect(() => {
+    if (!open && value === undefined) setInternalQuery("");
+  }, [open, value]);
 
   const { results, resolvedQuery, loading, failed, retry } = useWorkspaceSearchResults(open, query);
   const groupLabel = useCallback((group: CommandGroup) => t(`cmdk.group.${group}`), [t]);
@@ -678,6 +627,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       title={t("cmdk.title")}
     >
       <CommandInput
+        autoFocus
         value={query}
         onValueChange={setQuery}
         placeholder={t("cmdk.placeholder")}
@@ -707,9 +657,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           )}
         </CommandEmpty>
         {grouped.map((entry) => (
-          <CommandGroup key={entry.group} heading={t(`cmdk.group.${entry.group}`)}>
+          <CommandGroupPrimitive key={entry.group} heading={t(`cmdk.group.${entry.group}`)}>
             {entry.items.map((item) => (
-              <CommandItem
+              <CommandItemPrimitive
                 key={item.id}
                 value={item.id}
                 keywords={[item.label, ...(item.keywords ?? [])]}
@@ -718,9 +668,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                 <span className="flex-none text-ink-3">{item.icon ?? <Bot className="ic" />}</span>
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.hint ? <CommandShortcut>{item.hint}</CommandShortcut> : null}
-              </CommandItem>
+              </CommandItemPrimitive>
             ))}
-          </CommandGroup>
+          </CommandGroupPrimitive>
         ))}
       </CommandList>
       {failed && grouped.length > 0 ? (
@@ -746,18 +696,4 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       </div>
     </CommandDialog>
   );
-}
-
-/** Shortcut to open the palette: ⌘K / Ctrl+K; also works inside input fields. */
-export function useCommandShortcut(onOpen: () => void) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        onOpen();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onOpen]);
 }
