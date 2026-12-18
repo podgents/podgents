@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
+import { TopicDrawerProvider, useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import type { WorkflowRun } from "@/lib/workflows";
 
 /**
@@ -18,6 +19,7 @@ const FAILED: WorkflowRun = {
   id: "run-failed",
   workspace_id: "w1",
   workflow_id: "wf1",
+  topic_id: "topic-failed",
   status: "failed",
   trigger: "manual",
   input: "",
@@ -45,6 +47,7 @@ const SUCCEEDED: WorkflowRun = {
   id: "run-succeeded",
   workspace_id: "w1",
   workflow_id: "wf1",
+  topic_id: "topic-succeeded",
   status: "succeeded",
   trigger: "schedule",
   input: "",
@@ -213,6 +216,109 @@ describe("运行记录", () => {
       expect(screen.getByRole("button", { name: /已完成/ })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /失败/ })).toBeNull();
       expect(screen.queryByText("workflow: run timed out")).toBeNull();
+    } finally {
+      listMock.mockResolvedValue([FAILED, SUCCEEDED]);
+      getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>
+        runId === SUCCEEDED.id ? SUCCEEDED : FAILED,
+      );
+    }
+  });
+
+  it("点击查看运行话题时在侧边话题弹窗打开，并保留运行记录弹窗", async () => {
+    const onClose = vi.fn();
+    function DrawerProbe() {
+      const drawer = useOptionalTopicDrawer();
+      return (
+        <div
+          data-testid="drawer-probe"
+          data-open={drawer?.open ? "true" : "false"}
+          data-topic-id={drawer?.topicId ?? ""}
+          data-detail-open={drawer?.defaultDetailOpen ? "true" : "false"}
+        />
+      );
+    }
+
+    wrap(
+      <TopicDrawerProvider scope="w1|u1">
+        <RunPanel
+          open
+          onClose={onClose}
+          config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+          workflowId="wf1"
+          workflowName="自动发版"
+        />
+        <DrawerProbe />
+      </TopicDrawerProvider>,
+    );
+
+    const link = await screen.findByRole("link", { name: "查看运行话题" });
+    expect(link.getAttribute("href")).toBe("#/topics/topic-failed");
+
+    // Modifier-click keeps native link behavior for opening in a new tab.
+    const metaClick = new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true });
+    link.dispatchEvent(metaClick);
+    expect(metaClick.defaultPrevented).toBe(false);
+    expect(screen.getByTestId("drawer-probe").getAttribute("data-open")).toBe("false");
+
+    // Regular click opens the side topic drawer without closing the run panel.
+    const regularClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(regularClick);
+    expect(regularClick.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      const probe = screen.getByTestId("drawer-probe");
+      expect(probe.getAttribute("data-open")).toBe("true");
+      expect(probe.getAttribute("data-topic-id")).toBe("topic-failed");
+      expect(probe.getAttribute("data-detail-open")).toBe("false");
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("等待人工审批的运行点击前往话题处理也在侧边话题弹窗打开", async () => {
+    const { listWorkflowRuns, getWorkflowRun } = await import("@/lib/workflows");
+    const listMock = vi.mocked(listWorkflowRuns);
+    const getMock = vi.mocked(getWorkflowRun);
+    const waitingRun: WorkflowRun = {
+      ...SUCCEEDED,
+      id: "run-waiting",
+      topic_id: "topic-waiting",
+      status: "waiting",
+      finished_at: undefined,
+    };
+    listMock.mockResolvedValue([waitingRun]);
+    getMock.mockResolvedValue(waitingRun);
+
+    function DrawerProbe() {
+      const drawer = useOptionalTopicDrawer();
+      return (
+        <div
+          data-testid="drawer-probe-waiting"
+          data-open={drawer?.open ? "true" : "false"}
+          data-topic-id={drawer?.topicId ?? ""}
+        />
+      );
+    }
+
+    try {
+      wrap(
+        <TopicDrawerProvider scope="w1|u1">
+          <RunPanel
+            open
+            onClose={() => undefined}
+            config={{ baseUrl: "", workspaceId: "w1", token: "t" }}
+            workflowId="wf1"
+            workflowName="自动发版"
+          />
+          <DrawerProbe />
+        </TopicDrawerProvider>,
+      );
+
+      const link = await screen.findByRole("link", { name: "前往话题处理" });
+      fireEvent.click(link);
+      await waitFor(() => {
+        const probe = screen.getByTestId("drawer-probe-waiting");
+        expect(probe.getAttribute("data-open")).toBe("true");
+        expect(probe.getAttribute("data-topic-id")).toBe("topic-waiting");
+      });
     } finally {
       listMock.mockResolvedValue([FAILED, SUCCEEDED]);
       getMock.mockImplementation(async (_config, _workspaceId, _workflowId, runId: string) =>

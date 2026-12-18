@@ -24,6 +24,7 @@ import { formatDuration } from "@/lib/conversationFormat";
 import { useI18n } from "@/lib/i18n";
 import { useFormat } from "@/lib/useFormat";
 import { useVisiblePolling } from "@/hooks/usePolling";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 import type { ClientConfig } from "@/lib/api";
 import {
   getWorkflowRun,
@@ -93,6 +94,7 @@ export function RunPanel({
 }) {
   const { t } = useI18n();
   const format = useFormat();
+  const topicDrawer = useOptionalTopicDrawer();
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<WorkflowRun | null>(null);
@@ -300,7 +302,21 @@ export function RunPanel({
                     {selected.topic_id ? (
                       <a
                         href={`#/topics/${selected.topic_id}`}
-                        className="ml-auto inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-micro text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink"
+                        onClick={(event) => {
+                          if (
+                            !topicDrawer ||
+                            event.metaKey ||
+                            event.ctrlKey ||
+                            event.shiftKey ||
+                            event.altKey ||
+                            event.button !== 0
+                          ) {
+                            return;
+                          }
+                          event.preventDefault();
+                          topicDrawer.openTopic(selected.topic_id!);
+                        }}
+                        className="ml-auto inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-micro text-ink-3 transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
                       >
                         <MessageSquareText className="h-3 w-3" aria-hidden="true" />
                         {t(selected.status === "waiting" ? "automation.gate.respond" : "automation.run.openTopic")}
