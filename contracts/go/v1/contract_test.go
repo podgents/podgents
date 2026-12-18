@@ -420,10 +420,21 @@ func TestRoundSilence(t *testing.T) {
 // TestAnimationParametersMatchStyles checks animation parameters against frontend stylesheets.
 func TestAnimationParametersMatchStyles(t *testing.T) {
 	root := repoRoot(t)
-	var css string
-	for _, name := range []string{"tokens.css", "gent.css", "presence.css", "conversation.css", "catalog.css", "infra.css", "base.css"} {
-		css += string(readFile(t, filepath.Join(root, "web", "src", "styles", name)))
+	var cssBuilder strings.Builder
+	stylesDir := filepath.Join(root, "web", "src", "styles")
+	if err := filepath.WalkDir(stylesDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".css") {
+			cssBuilder.Write(readFile(t, path))
+			cssBuilder.WriteByte('\n')
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk styles: %v", err)
 	}
+	css := cssBuilder.String()
 
 	for _, spec := range v1.AnimationSpecs() {
 		for _, name := range strings.Split(spec.Keyframes, " + ") {

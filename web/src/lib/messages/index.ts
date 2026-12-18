@@ -1,4 +1,4 @@
 export * from "./locale";
-export { messages } from "./catalog";
-export type { MessageKey } from "./catalog";
+export { isLocaleLoaded, loadLocaleMessages, messages, registerLocaleMessages, type MessageTable } from "./registry";
+export type { MessageKey } from "./catalog/types";
 export * from "./helpers";

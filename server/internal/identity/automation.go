@@ -252,9 +252,10 @@ func (s *Service) RevokeAutomationToken(ctx context.Context, userID, tokenID str
 	var owner string
 	var revokedAt *time.Time
 	var label, workspaceID string
+	var tokenHash []byte
 	err = tx.QueryRow(ctx,
-		`SELECT user_id, revoked_at, label, workspace_id FROM automation_tokens WHERE id = $1 FOR UPDATE`,
-		tokenID).Scan(&owner, &revokedAt, &label, &workspaceID)
+		`SELECT user_id, revoked_at, label, workspace_id, token_hash FROM automation_tokens WHERE id = $1 FOR UPDATE`,
+		tokenID).Scan(&owner, &revokedAt, &label, &workspaceID, &tokenHash)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return v1.NewAPIError(v1.ErrNotFound, nil)
@@ -287,6 +288,8 @@ func (s *Service) RevokeAutomationToken(ctx context.Context, userID, tokenID str
 	if err := tx.Commit(ctx); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	s.InvalidateToken(tokenHash)
+	s.InvalidateCredential(tokenID)
 	return nil
 }
 
@@ -295,9 +298,34 @@ func IsAutomationToken(token string) bool {
 	return strings.HasPrefix(strings.TrimSpace(token), automationTokenPrefix)
 }
 
-// ResolveAutomationToken resolves a delegated credential and re-reads user and membership state each time.
+// ResolveAutomationToken resolves a delegated credential using the short-TTL auth cache with synchronous invalidation.
 // The returned principal contains only the bound workspace; other workspaces are rejected with workspace_scope_mismatch.
 func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (auth.Principal, error) {
+	digest := tokenDigestArray(token)
+	now := s.now()
+	var cacheGen uint64
+	if s.authCache != nil {
+		var principal auth.Principal
+		var ok bool
+		if principal, cacheGen, ok = s.authCache.get(digest, now); ok {
+			return principal, nil
+		}
+	}
+	loader := s.loadAutomationToken
+	if s.automationLoader != nil {
+		loader = s.automationLoader
+	}
+	principal, expiresAt, err := loader(ctx, digest[:], now)
+	if err != nil {
+		return auth.Principal{}, err
+	}
+	if s.authCache != nil {
+		s.authCache.set(digest, principal, expiresAt.UTC(), now, cacheGen)
+	}
+	return principal, nil
+}
+
+func (s *Service) loadAutomationToken(ctx context.Context, digest []byte, now time.Time) (auth.Principal, time.Time, error) {
 	var principal auth.Principal
 	var credentialID, workspaceID, label string
 	var scopes []string
@@ -307,24 +335,24 @@ func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (aut
 		SELECT t.id, t.workspace_id, t.label, t.scopes, t.expires_at, t.revoked_at,
 		       u.id, u.display_name, u.disabled_at
 		FROM automation_tokens t JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash = $1`, TokenDigest(token),
+		WHERE t.token_hash = $1`, digest,
 	).Scan(&credentialID, &workspaceID, &label, &scopes, &expiresAt, &revokedAt,
 		&principal.UserID, &principal.DisplayName, &disabledAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return auth.Principal{}, auth.ErrUnauthenticated
+			return auth.Principal{}, time.Time{}, auth.ErrUnauthenticated
 		}
-		return auth.Principal{}, err
+		return auth.Principal{}, time.Time{}, err
 	}
 	switch {
 	case revokedAt != nil, disabledAt != nil:
-		return auth.Principal{}, auth.ExpiredError{Reason: "token_revoked"}
-	case !s.now().Before(expiresAt.UTC()):
-		return auth.Principal{}, auth.ExpiredError{Reason: "token_expired"}
+		return auth.Principal{}, time.Time{}, auth.ExpiredError{Reason: "token_revoked"}
+	case !now.Before(expiresAt.UTC()):
+		return auth.Principal{}, time.Time{}, auth.ExpiredError{Reason: "token_expired"}
 	}
 	memberships, err := s.Memberships(ctx, principal.UserID)
 	if err != nil {
-		return auth.Principal{}, err
+		return auth.Principal{}, time.Time{}, err
 	}
 	bound := make([]auth.Membership, 0, 1)
 	for _, membership := range memberships {
@@ -335,7 +363,7 @@ func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (aut
 	}
 	if len(bound) == 0 {
 		// Revoked membership invalidates the credential without per-token revocation; whether the original workspace still exists is not leaked.
-		return auth.Principal{}, auth.ExpiredError{Reason: "workspace_membership_revoked"}
+		return auth.Principal{}, time.Time{}, auth.ExpiredError{Reason: "workspace_membership_revoked"}
 	}
 	principal.Memberships = bound
 	principal.Credential = &auth.Credential{
@@ -345,7 +373,7 @@ func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (aut
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE automation_tokens SET last_used_at = now()
 		WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')`, credentialID)
-	return principal, nil
+	return principal, expiresAt.UTC(), nil
 }
 
 // CreateCLILoginCode generates a 60-second single-use pairing code for a logged-in browser session.

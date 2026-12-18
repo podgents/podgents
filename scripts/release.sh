@@ -73,6 +73,13 @@ sha256_file() {
   fi
 }
 
+# Packages a directory with maximum gzip compression and strips macOS AppleDouble metadata.
+pack_tar_gz() {
+  local output=$1 dir=$2
+  shift 2
+  COPYFILE_DISABLE=1 tar -cf - -C "$dir" "$@" | gzip -9n >"$output"
+}
+
 cleanup() { rm -rf "$OUT"/staging-*; }
 trap cleanup EXIT
 
@@ -126,6 +133,8 @@ for platform in $BUILD_PLATFORMS; do
     "$staging/agent/podgents" cli ./cmd/podgents "$DAEMON_LDFLAGS"
 
   cp -R "$WEB_DIST" "$staging/controlplane/web"
+  # Remove sourcemaps and OS metadata files if present in the built web assets.
+  find "$staging/controlplane/web" -type f \( -name '*.map' -o -name '.DS_Store' \) -delete
   # The binary bundle runs from its extraction directory; container-only absolute paths would
   # fail config validation, so the packaged sample points web and files at relative directories.
   sed -E 's#^([[:space:]]*web_dir:[[:space:]]*).*#\1"web"#; s#^([[:space:]]*files_dir:[[:space:]]*).*#\1"data/files"#' \
@@ -134,11 +143,11 @@ for platform in $BUILD_PLATFORMS; do
   cp "$ROOT/CHANGELOG.md" "$staging/controlplane/CHANGELOG.md"
   cp "$ROOT/versions.env" "$staging/controlplane/versions.env"
 
-  tar -czf "$OUT/podgents-${CONTROLPLANE_VERSION}-${os}-${arch}.tar.gz" -C "$staging/controlplane" .
+  pack_tar_gz "$OUT/podgents-${CONTROLPLANE_VERSION}-${os}-${arch}.tar.gz" "$staging/controlplane" .
 
   for target in $INSTALL_TARGETS; do
     if [ "$target" = "$platform" ]; then
-      tar -czf "$OUT/podgents-agent-${DAEMON_VERSION}-${os}-${arch}.tar.gz" -C "$staging/agent" podgents
+      pack_tar_gz "$OUT/podgents-agent-${DAEMON_VERSION}-${os}-${arch}.tar.gz" "$staging/agent" podgents
     fi
   done
   rm -rf "$staging"

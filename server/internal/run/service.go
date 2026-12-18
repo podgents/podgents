@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/podgents/podgents/server/internal/identity"
 	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/modelquota"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
@@ -157,14 +157,12 @@ func notFound() error { return v1.NewAPIError(v1.ErrNotFound, nil) }
 func unavailable() error { return v1.NewAPIError(v1.ErrUnavailable, nil) }
 
 // requireMachine checks the registration is still valid (credentials already verified by machine.Authenticate).
-func (s *Service) requireMachine(ctx context.Context, db interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, m machine.Credential) error {
-	var exists bool
-	if err := db.QueryRow(ctx, `
+func (s *Service) requireMachine(ctx context.Context, db sqlkit.Querier, m machine.Credential) error {
+	exists, err := sqlkit.QueryScalar[bool](ctx, db, `
 		SELECT EXISTS (SELECT 1 FROM machines
 		 WHERE workspace_id = $1 AND id = $2 AND revoked_at IS NULL)`,
-		m.WorkspaceID, m.MachineID).Scan(&exists); err != nil {
+		m.WorkspaceID, m.MachineID)
+	if err != nil {
 		return unavailable()
 	}
 	if !exists {
@@ -175,9 +173,7 @@ func (s *Service) requireMachine(ctx context.Context, db interface {
 
 // loadRun loads a run and checks workspace ownership. forUpdate adds a row lock,
 // serializing concurrent reports for the same run.
-func (s *Service) loadRun(ctx context.Context, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, workspaceID, runID string, forUpdate bool) (Run, error) {
+func (s *Service) loadRun(ctx context.Context, q sqlkit.Querier, workspaceID, runID string, forUpdate bool) (Run, error) {
 	if _, err := uuid.Parse(runID); err != nil {
 		return Run{}, notFound()
 	}
@@ -185,8 +181,8 @@ func (s *Service) loadRun(ctx context.Context, q interface {
 	if forUpdate {
 		query += ` FOR UPDATE`
 	}
-	item, err := scanRun(q.QueryRow(ctx, query, workspaceID, runID))
-	if errors.Is(err, pgx.ErrNoRows) {
+	item, err := sqlkit.QueryOne(ctx, q, query, scanRun, workspaceID, runID)
+	if sqlkit.IsNotFound(err) {
 		return Run{}, notFound()
 	}
 	if err != nil {
@@ -215,10 +211,10 @@ func (s *Service) loadAttempt(ctx context.Context, tx pgx.Tx, workspaceID, runID
 	if _, err := uuid.Parse(attemptID); err != nil {
 		return Attempt{}, notFound()
 	}
-	item, err := scanAttempt(tx.QueryRow(ctx, `SELECT `+attemptColumns+`
+	item, err := sqlkit.QueryOne(ctx, tx, `SELECT `+attemptColumns+`
 		FROM run_attempts WHERE workspace_id = $1 AND run_id = $2 AND id = $3`,
-		workspaceID, runID, attemptID))
-	if errors.Is(err, pgx.ErrNoRows) {
+		scanAttempt, workspaceID, runID, attemptID)
+	if sqlkit.IsNotFound(err) {
 		return Attempt{}, notFound()
 	}
 	if err != nil {
@@ -268,11 +264,7 @@ func leaseLost(runID string) error {
 }
 
 func mustPayload(value any) json.RawMessage {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return json.RawMessage(`{}`)
-	}
-	return payload
+	return json.RawMessage(sqlkit.MarshalJSONOr(value, []byte(`{}`)))
 }
 
 func traceOr(values ...string) string {

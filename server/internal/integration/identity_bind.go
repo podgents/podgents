@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"strings"
 	"time"
 
@@ -14,36 +13,37 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/feishu"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
+
+const externalIdentityColumns = `
+	id::text, workspace_id::text, user_id::text, provider,
+	external_user_id, external_union_id, external_tenant_key,
+	display_name, avatar_url, created_at, updated_at`
+
+func scanExternalIdentity(sc sqlkit.Scanner) (ExternalIdentity, error) {
+	var item ExternalIdentity
+	err := sc.Scan(
+		&item.ID, &item.WorkspaceID, &item.UserID, &item.Provider,
+		&item.ExternalUserID, &item.ExternalUnionID, &item.ExternalTenantKey,
+		&item.DisplayName, &item.AvatarURL, &item.CreatedAt, &item.UpdatedAt,
+	)
+	item.CreatedAt = item.CreatedAt.UTC()
+	item.UpdatedAt = item.UpdatedAt.UTC()
+	return item, err
+}
 
 // ListMyExternalIdentities returns external accounts (e.g. Feishu) bound to the caller in a workspace.
 func (s *Service) ListMyExternalIdentities(ctx context.Context, workspaceID, userID string) ([]ExternalIdentity, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, workspace_id::text, user_id::text, provider,
-		       external_user_id, external_union_id, external_tenant_key,
-		       display_name, avatar_url, created_at, updated_at
+	out, err := sqlkit.QueryAll(ctx, s.pool, `
+		SELECT `+externalIdentityColumns+`
 		FROM workspace_external_identities
 		WHERE workspace_id = $1 AND user_id = $2
-		ORDER BY created_at ASC`, workspaceID, userID)
+		ORDER BY created_at ASC`, scanExternalIdentity, workspaceID, userID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	defer rows.Close()
-	out := make([]ExternalIdentity, 0)
-	for rows.Next() {
-		var item ExternalIdentity
-		if err := rows.Scan(
-			&item.ID, &item.WorkspaceID, &item.UserID, &item.Provider,
-			&item.ExternalUserID, &item.ExternalUnionID, &item.ExternalTenantKey,
-			&item.DisplayName, &item.AvatarURL, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		item.CreatedAt = item.CreatedAt.UTC()
-		item.UpdatedAt = item.UpdatedAt.UTC()
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // DeleteMyExternalIdentity unlinks one external account binding owned by the caller.
@@ -83,7 +83,7 @@ func (s *Service) PreviewBindToken(ctx context.Context, rawToken string) (BindTo
 		&out.Provider, &out.WorkspaceID, &out.WorkspaceName,
 		&out.AgentName, &out.ExternalUserID, &out.DisplayName,
 		&out.ExpiresAt, &consumedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if sqlkit.IsNotFound(err) {
 		return BindTokenPreview{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	if err != nil {
@@ -106,97 +106,121 @@ func (s *Service) CompleteBindToken(ctx context.Context, userID, rawToken string
 	if len(hash) == 0 {
 		return ExternalIdentity{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "token"})
 	}
-	tx, err := s.pool.Begin(ctx)
+
+	type completeResult struct {
+		bound         ExternalIdentity
+		provider      string
+		integrationID string
+		extChatID     string
+	}
+	res, err := withTxValue(ctx, s.pool, func(tx pgx.Tx) (completeResult, error) {
+		var workspaceID, integrationID, provider, extUserID, extUnionID, extTenantKey, extChatID, displayName string
+		var expiresAt time.Time
+		var consumedAt *time.Time
+		err := tx.QueryRow(ctx, `
+			SELECT workspace_id::text, coalesce(integration_id::text, ''), provider,
+			       external_user_id, external_union_id, external_tenant_key,
+			       external_chat_id, display_name, expires_at, consumed_at
+			FROM external_identity_bind_tokens
+			WHERE token_hash = $1
+			FOR UPDATE`, hash).Scan(
+			&workspaceID, &integrationID, &provider,
+			&extUserID, &extUnionID, &extTenantKey,
+			&extChatID, &displayName, &expiresAt, &consumedAt)
+		if sqlkit.IsNotFound(err) {
+			return completeResult{}, v1.NewAPIError(v1.ErrNotFound, nil)
+		}
+		if err != nil {
+			return completeResult{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if consumedAt != nil {
+			return completeResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "bind_token_used"})
+		}
+		now := s.now().UTC()
+		if !now.Before(expiresAt.UTC()) {
+			return completeResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "bind_token_expired"})
+		}
+
+		isMember, err := sqlkit.QueryScalar[bool](ctx, tx, `
+			SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND removed_at IS NULL)`,
+			workspaceID, userID)
+		if err != nil {
+			return completeResult{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		if !isMember {
+			return completeResult{}, v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+		}
+
+		bound, err := sqlkit.QueryOne(ctx, tx, `
+			INSERT INTO workspace_external_identities (
+				workspace_id, user_id, provider, external_user_id,
+				external_union_id, external_tenant_key, display_name, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			ON CONFLICT (workspace_id, provider, external_user_id) DO UPDATE
+			SET user_id = EXCLUDED.user_id,
+			    external_union_id = CASE WHEN EXCLUDED.external_union_id <> '' THEN EXCLUDED.external_union_id ELSE workspace_external_identities.external_union_id END,
+			    external_tenant_key = CASE WHEN EXCLUDED.external_tenant_key <> '' THEN EXCLUDED.external_tenant_key ELSE workspace_external_identities.external_tenant_key END,
+			    display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE workspace_external_identities.display_name END,
+			    updated_at = EXCLUDED.updated_at
+			RETURNING `+externalIdentityColumns,
+			scanExternalIdentity, workspaceID, userID, provider, extUserID, extUnionID, extTenantKey, displayName, now)
+		if err != nil {
+			return completeResult{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE external_identity_bind_tokens SET consumed_at = $2, consumed_by = $3 WHERE token_hash = $1`,
+			hash, now, userID); err != nil {
+			return completeResult{}, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		return completeResult{bound: bound, provider: provider, integrationID: integrationID, extChatID: extChatID}, nil
+	})
 	if err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return ExternalIdentity{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var workspaceID, integrationID, provider, extUserID, extUnionID, extTenantKey, extChatID, displayName string
-	var expiresAt time.Time
-	var consumedAt *time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT workspace_id::text, coalesce(integration_id::text, ''), provider,
-		       external_user_id, external_union_id, external_tenant_key,
-		       external_chat_id, display_name, expires_at, consumed_at
-		FROM external_identity_bind_tokens
-		WHERE token_hash = $1
-		FOR UPDATE`, hash).Scan(
-		&workspaceID, &integrationID, &provider,
-		&extUserID, &extUnionID, &extTenantKey,
-		&extChatID, &displayName, &expiresAt, &consumedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrNotFound, nil)
-	}
-	if err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if consumedAt != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "bind_token_used"})
-	}
-	now := s.now().UTC()
-	if !now.Before(expiresAt.UTC()) {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "bind_token_expired"})
-	}
-
-	var isMember bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 AND removed_at IS NULL)`,
-		workspaceID, userID).Scan(&isMember); err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if !isMember {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrWorkspaceScope, nil)
-	}
-
-	var bound ExternalIdentity
-	err = tx.QueryRow(ctx, `
-		INSERT INTO workspace_external_identities (
-			workspace_id, user_id, provider, external_user_id,
-			external_union_id, external_tenant_key, display_name, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		ON CONFLICT (workspace_id, provider, external_user_id) DO UPDATE
-		SET user_id = EXCLUDED.user_id,
-		    external_union_id = CASE WHEN EXCLUDED.external_union_id <> '' THEN EXCLUDED.external_union_id ELSE workspace_external_identities.external_union_id END,
-		    external_tenant_key = CASE WHEN EXCLUDED.external_tenant_key <> '' THEN EXCLUDED.external_tenant_key ELSE workspace_external_identities.external_tenant_key END,
-		    display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE workspace_external_identities.display_name END,
-		    updated_at = EXCLUDED.updated_at
-		RETURNING id::text, workspace_id::text, user_id::text, provider,
-		          external_user_id, external_union_id, external_tenant_key,
-		          display_name, avatar_url, created_at, updated_at`,
-		workspaceID, userID, provider, extUserID, extUnionID, extTenantKey, displayName, now).Scan(
-		&bound.ID, &bound.WorkspaceID, &bound.UserID, &bound.Provider,
-		&bound.ExternalUserID, &bound.ExternalUnionID, &bound.ExternalTenantKey,
-		&bound.DisplayName, &bound.AvatarURL, &bound.CreatedAt, &bound.UpdatedAt)
-	if err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE external_identity_bind_tokens SET consumed_at = $2, consumed_by = $3 WHERE token_hash = $1`,
-		hash, now, userID); err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return ExternalIdentity{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	bound.CreatedAt = bound.CreatedAt.UTC()
-	bound.UpdatedAt = bound.UpdatedAt.UTC()
 
 	// Send best-effort confirmation back to the user's Feishu chat.
-	if provider == ProviderFeishu && integrationID != "" && extChatID != "" {
+	if res.provider == ProviderFeishu && res.integrationID != "" && res.extChatID != "" {
 		go func() {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			if row, secrets, err := s.loadIntegrationByID(bgCtx, integrationID); err == nil && row.Enabled {
+			if row, secrets, err := s.loadIntegrationByID(bgCtx, res.integrationID); err == nil && row.Enabled {
 				client := s.clientForRow(row, secrets)
 				card := feishu.BuildNotificationCard("success", "飞书账号绑定成功", "已成功绑定你的 PodGents 账号，后续消息和审批将以你的身份执行。", s.resolveDeepLink("settings/notifications"), "管理通知设置")
-				_, _ = client.SendMessage(bgCtx, "chat_id", extChatID, "interactive", feishu.CardJSON(card))
+				_, _ = client.SendMessage(bgCtx, "chat_id", res.extChatID, "interactive", feishu.CardJSON(card))
 			}
 		}()
 	}
 
-	return bound, nil
+	return res.bound, nil
+}
+
+func (s *Service) sendBindPrompt(ctx context.Context, row integrationRow, client *feishu.Client, chatID, msgID, senderOpenID, senderUnionID, tenantKey string, replyInThread bool) error {
+	displayName := ""
+	if profile, err := client.GetUserProfile(ctx, senderOpenID); err == nil {
+		displayName = profile.Name
+		if senderUnionID == "" {
+			senderUnionID = profile.UnionID
+		}
+	}
+	rawToken, err := s.createBindToken(ctx, row.WorkspaceID, row.ID, ProviderFeishu, senderOpenID, senderUnionID, tenantKey, chatID, displayName)
+	if err != nil {
+		return err
+	}
+	workspaceName, _ := sqlkit.QueryScalar[string](ctx, s.pool, `SELECT name FROM workspaces WHERE id = $1`, row.WorkspaceID)
+	if workspaceName == "" {
+		workspaceName = "PodGents"
+	}
+	bindURL := ""
+	if s.publicURL != "" {
+		bindURL = s.publicURL + "/#/integrations/feishu/bind?token=" + rawToken
+	}
+	card := feishu.BuildBindPromptCard(row.AgentName, workspaceName, bindURL)
+	if bindURL == "" {
+		card = feishu.BuildNotificationCard("info", "绑定 PodGents 账号", "当前服务未配置公网地址 (`http.public_url`)，请先在管理员配置中设置公网访问地址，或在浏览器打开 `/#/integrations/feishu/bind?token="+rawToken+"` 完成绑定。", "", "")
+	}
+	_, err = client.ReplyMessage(ctx, msgID, "interactive", feishu.CardJSON(card), replyInThread)
+	return err
 }
 
 func (s *Service) createBindToken(ctx context.Context, workspaceID, integrationID, provider, extUserID, extUnionID, extTenantKey, extChatID, displayName string) (string, error) {
@@ -244,50 +268,32 @@ func (s *Service) upsertExternalIdentity(ctx context.Context, workspaceID, userI
 }
 
 func (s *Service) findBoundUserID(ctx context.Context, workspaceID, provider, extUserID, extUnionID string) (string, bool) {
-	var userID string
-	if extUserID != "" {
-		err := s.pool.QueryRow(ctx, `
-			SELECT i.user_id::text
-			FROM workspace_external_identities i
-			JOIN workspace_members wm ON wm.workspace_id = i.workspace_id AND wm.user_id = i.user_id AND wm.removed_at IS NULL
-			WHERE i.workspace_id = $1 AND i.provider = $2 AND i.external_user_id = $3`,
-			workspaceID, provider, extUserID).Scan(&userID)
-		if err == nil && userID != "" {
-			return userID, true
-		}
+	if extUserID == "" && extUnionID == "" {
+		return "", false
 	}
-	if extUnionID != "" {
-		err := s.pool.QueryRow(ctx, `
-			SELECT i.user_id::text
-			FROM workspace_external_identities i
-			JOIN workspace_members wm ON wm.workspace_id = i.workspace_id AND wm.user_id = i.user_id AND wm.removed_at IS NULL
-			WHERE i.workspace_id = $1 AND i.provider = $2 AND i.external_union_id = $3
-			LIMIT 1`,
-			workspaceID, provider, extUnionID).Scan(&userID)
-		if err == nil && userID != "" {
-			return userID, true
-		}
+	userID, err := sqlkit.QueryScalar[string](ctx, s.pool, `
+		SELECT i.user_id::text
+		FROM workspace_external_identities i
+		JOIN workspace_members wm ON wm.workspace_id = i.workspace_id AND wm.user_id = i.user_id AND wm.removed_at IS NULL
+		WHERE i.workspace_id = $1 AND i.provider = $2
+		  AND (($3 <> '' AND i.external_user_id = $3) OR ($4 <> '' AND i.external_union_id = $4))
+		ORDER BY ($3 <> '' AND i.external_user_id = $3) DESC
+		LIMIT 1`, workspaceID, provider, extUserID, extUnionID)
+	if err != nil || userID == "" {
+		return "", false
 	}
-	return "", false
+	return userID, true
 }
 
 func (s *Service) findExternalIdentityByUser(ctx context.Context, workspaceID, userID, provider string) (ExternalIdentity, bool) {
-	var item ExternalIdentity
-	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, workspace_id::text, user_id::text, provider,
-		       external_user_id, external_union_id, external_tenant_key,
-		       display_name, avatar_url, created_at, updated_at
+	item, err := sqlkit.QueryOne(ctx, s.pool, `
+		SELECT `+externalIdentityColumns+`
 		FROM workspace_external_identities
 		WHERE workspace_id = $1 AND user_id = $2 AND provider = $3
-		ORDER BY updated_at DESC LIMIT 1`, workspaceID, userID, provider).Scan(
-		&item.ID, &item.WorkspaceID, &item.UserID, &item.Provider,
-		&item.ExternalUserID, &item.ExternalUnionID, &item.ExternalTenantKey,
-		&item.DisplayName, &item.AvatarURL, &item.CreatedAt, &item.UpdatedAt)
+		ORDER BY updated_at DESC LIMIT 1`, scanExternalIdentity, workspaceID, userID, provider)
 	if err != nil {
 		return ExternalIdentity{}, false
 	}
-	item.CreatedAt = item.CreatedAt.UTC()
-	item.UpdatedAt = item.UpdatedAt.UTC()
 	return item, true
 }
 

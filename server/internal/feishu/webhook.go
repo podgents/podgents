@@ -16,8 +16,21 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var (
+	defaultSafeHTTPClientOnce sync.Once
+	defaultSafeHTTPClient     *http.Client
+)
+
+func sharedSafeHTTPClient() *http.Client {
+	defaultSafeHTTPClientOnce.Do(func() {
+		defaultSafeHTTPClient = NewSafeHTTPClient(defaultHTTPTimeout)
+	})
+	return defaultSafeHTTPClient
+}
 
 var blockedWebhookPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
@@ -178,7 +191,7 @@ func SendWebhook(ctx context.Context, httpClient *http.Client, webhookURL, signS
 		if _, err := ValidateWebhookURL(webhookURL); err != nil {
 			return err
 		}
-		httpClient = NewSafeHTTPClient(defaultHTTPTimeout)
+		httpClient = sharedSafeHTTPClient()
 	}
 	bodyMap := make(map[string]any, len(payload)+2)
 	for k, v := range payload {

@@ -3,19 +3,7 @@ import { targetToneOf, worstTone } from "@/components/apps/shared";
 import type { AppEnvironmentIndex } from "@/components/console/ConsoleDataContext";
 import { clusterTone, environmentTone, machineTone } from "@/components/console/widgets/InfraWidgets";
 import type { Agent, Machine } from "@/lib/catalog";
-import {
-  arrangeZoneWidgets,
-  findFirstFreeSlot,
-  widgetDimensions,
-  type DesktopWidget,
-  type FocusZoneSettings,
-  type InfraZoneSettings,
-  type MonitoringZoneSettings,
-  type OverviewZoneSettings,
-  type PresetZoneId,
-  type PresetZoneSettings,
-  type WidgetSize,
-} from "@/lib/console";
+import { arrangeZoneWidgets, findFirstFreeSlot, widgetDimensions, type DesktopWidget, type FocusZoneSettings, type InfraZoneSettings, type MonitoringZoneSettings, type OverviewZoneSettings, type PresetZoneId, type PresetZoneSettings, type WidgetSize } from "@/lib/console";
 import type { Topic } from "@/lib/conversation";
 import type { App } from "@/lib/delivery";
 import type { Cluster, Environment } from "@/lib/infra";
@@ -25,561 +13,121 @@ import type { StatsBreakdownRow } from "@/lib/stats";
 import type { Workflow } from "@/lib/workflows";
 
 export interface PresetResolutionInput {
-  topics: Topic[];
-  apps: App[];
-  workflows: Workflow[];
-  agents: Agent[];
-  machines: Machine[];
-  clusters: Cluster[];
-  environments: Environment[];
-  envIndex?: AppEnvironmentIndex;
-  agentRunsById: Map<string, StatsBreakdownRow>;
-  runningTopicsByAgentId: Map<string, Topic[]>;
-  isUnread: (topicId: string, watermark: number) => boolean;
-  currentUserId: string;
-  locale: Locale;
-  canReadMonitoring: boolean;
+  topics: Topic[]; apps: App[]; workflows: Workflow[]; agents: Agent[]; machines: Machine[]; clusters: Cluster[]; environments: Environment[];
+  envIndex?: AppEnvironmentIndex; agentRunsById: Map<string, StatsBreakdownRow>; runningTopicsByAgentId: Map<string, Topic[]>;
+  isUnread: (topicId: string, watermark: number) => boolean; currentUserId: string; locale: Locale; canReadMonitoring: boolean;
 }
+type WidgetSpec = { id: string; kind: DesktopWidget["kind"]; targetId?: string; size: WidgetSize; options?: DesktopWidget["options"] };
 
-const APP_TONE_SCORE: Record<AppHealthTone, number> = {
-  err: 10000,
-  run: 8000,
-  warn: 5000,
-  ok: 1000,
-  off: 200,
-};
-
-function parseTs(value?: string): number {
-  if (!value) return 0;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : 0;
-}
-
-function topicStatusRank(status: string): number {
-  switch (status) {
-    case "in_progress":
-      return 3;
-    case "awaiting_feedback":
-      return 2;
-    case "todo":
-      return 1;
-    default:
-      return 0;
-  }
-}
-
-function packWidgets(
-  items: { id: string; kind: DesktopWidget["kind"]; targetId?: string; size: WidgetSize; options?: DesktopWidget["options"] }[],
-  minCols = 4,
-): DesktopWidget[] {
-  if (items.length === 0) return [];
-  const totalCells = items.reduce((acc, item) => {
-    const dim = widgetDimensions(item.size);
-    return acc + dim.w * dim.h;
-  }, 0);
-  const preferredCols = totalCells <= 24 ? Math.max(minCols, 4) : totalCells <= 36 ? 6 : Math.ceil(totalCells / 6);
-
-  const list: DesktopWidget[] = [];
-  for (const item of items) {
-    const slot = findFirstFreeSlot(list, item.size, 0, 0, preferredCols);
-    list.push({
-      id: item.id,
-      kind: item.kind,
-      targetId: item.targetId,
-      size: item.size,
-      x: slot.x,
-      y: slot.y,
-      options: item.options,
-    });
-  }
-  return arrangeZoneWidgets(list);
-}
-
-/**
- * Dynamically selects and arranges active workspace items for the Focus preset zone
- * based on user filter, sort mode, and per-category quantity policy.
- */
-export function buildFocusPresetWidgets(
-  input: PresetResolutionInput,
-  settings: FocusZoneSettings,
-): DesktopWidget[] {
-  const {
-    topics,
-    apps,
-    workflows,
-    agents,
-    machines,
-    clusters,
-    envIndex,
-    agentRunsById,
-    runningTopicsByAgentId,
-    isUnread,
-    currentUserId,
-  } = input;
-
-  const isMyTopic = (topic: Topic) =>
-    Boolean(currentUserId) &&
-    (topic.created_by === currentUserId ||
-      topic.owner.id === currentUserId ||
-      topic.participants.some((p) => p.kind === "user" && p.id === currentUserId));
-
-  const appToneOf = (app: App): AppHealthTone => {
-    const perEnv = envIndex?.byApp.get(app.id);
-    if (!perEnv || perEnv.size === 0) return "off";
-    const tones: AppHealthTone[] = [];
-    for (const entry of perEnv.values()) {
-      tones.push(targetToneOf(entry.states));
-    }
-    return worstTone(tones);
-  };
-
-  // 1. Topics
-  let selectedTopics: Topic[] = [];
-  if (settings.policy.topics.enabled && settings.policy.topics.limit > 0) {
-    const activeTopics = topics.filter((topic) => !topic.archived_at);
-    const filteredTopics = activeTopics.filter((topic) => {
-      if (settings.filter === "mine") return isMyTopic(topic);
-      if (settings.filter === "active") {
-        return (
-          (topic.running_agents?.length ?? 0) > 0 ||
-          isUnread(topic.id, topic.watermark) ||
-          topic.status === "in_progress" ||
-          topic.status === "awaiting_feedback"
-        );
-      }
-      return true;
-    });
-
-    const scoreTopic = (topic: Topic): number => {
-      const running = (topic.running_agents?.length ?? 0) > 0 ? 10000 : 0;
-      const unreadBonus = isUnread(topic.id, topic.watermark) ? 3000 : 0;
-      const pendingBonus = (topic.pending_work ?? 0) > 0 ? 2200 : 0;
-      const awaitingBonus = topic.status === "awaiting_feedback" ? 1200 : 0;
-      const statusBonus = topicStatusRank(topic.status) * 800;
-      const pinnedBonus = topic.pinned_at ? 1200 : 0;
-      const mineBonus = isMyTopic(topic) ? 400 : 0;
-      const recency = parseTs(topic.updated_at) / 1e11;
-      if (settings.sort === "recent") return parseTs(topic.updated_at);
-      if (settings.sort === "status") return running + statusBonus * 10 + awaitingBonus + unreadBonus + recency;
-      return running + unreadBonus + pendingBonus + awaitingBonus + statusBonus + pinnedBonus + mineBonus + recency;
-    };
-
-    selectedTopics = [...filteredTopics]
-      .sort((a, b) => scoreTopic(b) - scoreTopic(a))
-      .slice(0, settings.policy.topics.limit);
-  }
-
-  // 2. Agents
-  let selectedAgents: Agent[] = [];
-  if (settings.policy.agents.enabled && settings.policy.agents.limit > 0) {
-    const activeAgents = agents.filter((agent) => !agent.archived_at);
-    const filteredAgents = activeAgents.filter((agent) => {
-      if (settings.filter === "mine") {
-        return (
-          Boolean(currentUserId) &&
-          (agent.created_by === currentUserId ||
-            (runningTopicsByAgentId.get(agent.id) ?? []).some((topic) => isMyTopic(topic)))
-        );
-      }
-      if (settings.filter === "active") {
-        return (
-          (runningTopicsByAgentId.get(agent.id)?.length ?? 0) > 0 ||
-          (agent.runtime?.blockers?.length ?? 0) > 0 ||
-          (agentRunsById.get(agent.id)?.runs ?? 0) > 0
-        );
-      }
-      return true;
-    });
-
-    const scoreAgent = (agent: Agent): number => {
-      const running = (runningTopicsByAgentId.get(agent.id)?.length ?? 0) > 0 ? 10000 : 0;
-      const blockers = (agent.runtime?.blockers?.length ?? 0) > 0 ? 2500 : 0;
-      const enabled = agent.enabled ? 1500 : 0;
-      const runs = (agentRunsById.get(agent.id)?.runs ?? 0) * 10;
-      const recency = parseTs(agent.updated_at) / 1e11;
-      if (settings.sort === "recent") return parseTs(agent.updated_at);
-      if (settings.sort === "status") return running + blockers + enabled + recency;
-      return running + blockers + enabled + runs + recency;
-    };
-
-    selectedAgents = [...filteredAgents]
-      .sort((a, b) => scoreAgent(b) - scoreAgent(a))
-      .slice(0, settings.policy.agents.limit);
-  }
-
-  // 3. Apps
-  let selectedApps: App[] = [];
-  if (settings.policy.apps.enabled && settings.policy.apps.limit > 0) {
-    const filteredApps = apps.filter((app) => {
-      if (settings.filter === "mine") {
-        return Boolean(currentUserId) && (app.owner_id === currentUserId || app.created_by === currentUserId);
-      }
-      if (settings.filter === "active") {
-        const tone = appToneOf(app);
-        return tone === "err" || tone === "warn" || tone === "run" || Boolean(app.latest_version);
-      }
-      return true;
-    });
-
-    const scoreApp = (app: App): number => {
-      const tone = appToneOf(app);
-      const toneScore = APP_TONE_SCORE[tone];
-      const mineBonus = currentUserId && app.owner_id === currentUserId ? 400 : 0;
-      const ts = parseTs(app.latest_version?.created_at ?? app.updated_at);
-      if (settings.sort === "recent") return ts;
-      if (settings.sort === "status") return toneScore + ts / 1e11;
-      return toneScore + mineBonus + ts / 1e11;
-    };
-
-    selectedApps = [...filteredApps]
-      .sort((a, b) => scoreApp(b) - scoreApp(a))
-      .slice(0, settings.policy.apps.limit);
-  }
-
-  // 4. Automations
-  let selectedWorkflows: Workflow[] = [];
-  if (settings.policy.automations.enabled && settings.policy.automations.limit > 0) {
-    const activeWorkflows = workflows.filter((wf) => !wf.archived_at);
-    const filteredWorkflows = activeWorkflows.filter((wf) => {
-      if (settings.filter === "mine") return Boolean(currentUserId) && wf.created_by === currentUserId;
-      if (settings.filter === "active") {
-        return (
-          wf.enabled ||
-          wf.last_run_status === "failed" ||
-          wf.last_run_status === "running" ||
-          wf.last_run_status === "waiting" ||
-          wf.last_run_status === "queued"
-        );
-      }
-      return true;
-    });
-
-    const scoreWorkflow = (wf: Workflow): number => {
-      const runScore =
-        wf.last_run_status === "failed"
-          ? 10000
-          : wf.last_run_status === "running" || wf.last_run_status === "waiting"
-            ? 8000
-            : wf.last_run_status === "queued"
-              ? 6000
-              : 0;
-      const enabledScore = wf.enabled ? 1500 : 0;
-      const ts = parseTs(wf.last_run_at ?? wf.updated_at);
-      if (settings.sort === "recent") return ts;
-      if (settings.sort === "status") return runScore + enabledScore + ts / 1e11;
-      return runScore + enabledScore + ts / 1e11;
-    };
-
-    selectedWorkflows = [...filteredWorkflows]
-      .sort((a, b) => scoreWorkflow(b) - scoreWorkflow(a))
-      .slice(0, settings.policy.automations.limit);
-  }
-
-  // 5. Infrastructure (clusters + machines)
-  type InfraEntry =
-    | { kind: "cluster"; id: string; tone: AppHealthTone; ts: number }
-    | { kind: "machine"; id: string; tone: AppHealthTone; ts: number };
-  let selectedInfra: InfraEntry[] = [];
-  if (settings.policy.infra.enabled && settings.policy.infra.limit > 0) {
-    const myAgentMachineIds = new Set(
-      agents
-        .filter(
-          (agent) =>
-            !agent.archived_at &&
-            Boolean(currentUserId) &&
-            agent.machine_id &&
-            (agent.created_by === currentUserId ||
-              (runningTopicsByAgentId.get(agent.id) ?? []).some((topic) => isMyTopic(topic))),
-        )
-        .map((agent) => agent.machine_id!),
-    );
-    const entries: InfraEntry[] = [];
-    for (const cluster of clusters) {
-      if (cluster.state === "detached" || cluster.state === "destroyed") continue;
-      if (settings.filter === "mine") continue;
-      const tone = clusterTone(cluster);
-      if (settings.filter === "active" && tone !== "err" && tone !== "warn" && tone !== "run" && tone !== "ok") continue;
-      entries.push({ kind: "cluster", id: cluster.id, tone, ts: parseTs(cluster.updated_at) });
-    }
-    for (const machine of machines) {
-      if (machine.registrations?.some((r) => r.state === "revoked")) continue;
-      if (
-        settings.filter === "mine" &&
-        (!currentUserId || (machine.owner_user_id !== currentUserId && !myAgentMachineIds.has(machine.id)))
-      ) {
-        continue;
-      }
-      const tone = machineTone(machine);
-      if (settings.filter === "active" && tone !== "err" && tone !== "warn" && tone !== "ok") continue;
-      entries.push({ kind: "machine", id: machine.id, tone, ts: parseTs(machine.last_seen_at ?? machine.created_at) });
-    }
-
-    const scoreInfra = (entry: InfraEntry): number => {
-      const toneScore =
-        entry.tone === "err" ? 10000 : entry.tone === "warn" ? 7000 : entry.tone === "run" ? 5000 : entry.tone === "ok" ? 1000 : 200;
-      if (settings.sort === "recent") return entry.ts;
-      return toneScore + entry.ts / 1e11;
-    };
-
-    selectedInfra = entries.sort((a, b) => scoreInfra(b) - scoreInfra(a)).slice(0, settings.policy.infra.limit);
-  }
-
-  // Assemble bento cards in balanced priority order.
-  const widgets: {
-    id: string;
-    kind: DesktopWidget["kind"];
-    targetId?: string;
-    size: WidgetSize;
-  }[] = [];
-
-  selectedTopics.forEach((topic, idx) => {
-    widgets.push({
-      id: `preset_focus_topic_${topic.id}`,
-      kind: "topic",
-      targetId: topic.id,
-      size: idx === 0 ? "3x4" : idx < 3 ? "3x2" : "2x1",
-    });
-  });
-
-  selectedApps.forEach((app, idx) => {
-    widgets.push({
-      id: `preset_focus_app_${app.id}`,
-      kind: "app",
-      targetId: app.id,
-      size: idx === 0 ? "2x2" : "2x1",
-    });
-  });
-
-  selectedWorkflows.forEach((wf) => {
-    widgets.push({
-      id: `preset_focus_wf_${wf.id}`,
-      kind: "automation",
-      targetId: wf.id,
-      size: "2x1",
-    });
-  });
-
-  selectedAgents.forEach((agent) => {
-    widgets.push({
-      id: `preset_focus_agent_${agent.id}`,
-      kind: "agent",
-      targetId: agent.id,
-      size: "2x1",
-    });
-  });
-
-  selectedInfra.forEach((entry) => {
-    widgets.push({
-      id: `preset_focus_${entry.kind}_${entry.id}`,
-      kind: entry.kind,
-      targetId: entry.id,
-      size: "2x1",
-    });
-  });
-
-  return packWidgets(widgets, 4);
-}
-
-const MONITORING_ALL_CURATED_IDS: readonly { id: string; size: WidgetSize }[] = [
-  { id: "host-cpu-area", size: "3x2" },
-  { id: "host-mem-area", size: "3x2" },
-  { id: "cluster-cpu-util-gauge", size: "2x2" },
-  { id: "cluster-mem-util-gauge", size: "2x2" },
-  { id: "host-load-stat", size: "2x1" },
-  { id: "host-processes-stat", size: "2x1" },
-  { id: "app-cpu-line", size: "3x2" },
-  { id: "probe-http-latency", size: "3x2" },
+const APP_SCORE: Record<AppHealthTone, number> = { err: 10000, run: 8000, warn: 5000, ok: 1000, off: 200 };
+const INFRA_SCORE: Record<AppHealthTone, number> = { err: 10000, warn: 7000, run: 5000, ok: 1000, off: 200 };
+const TONE_RANK: Record<AppHealthTone, number> = { err: 4, warn: 3, run: 2, ok: 1, off: 0 };
+const TOPIC_RANK: Record<string, number> = { in_progress: 3, awaiting_feedback: 2, todo: 1 };
+const WF_SCORE: Record<string, number> = { failed: 10000, running: 8000, waiting: 8000, queued: 6000 };
+const CURATED_MON: readonly [string, WidgetSize][] = [
+  ["host-cpu-area", "3x2"], ["host-mem-area", "3x2"], ["cluster-cpu-util-gauge", "2x2"], ["cluster-mem-util-gauge", "2x2"],
+  ["host-load-stat", "2x1"], ["host-processes-stat", "2x1"], ["app-cpu-line", "3x2"], ["probe-http-latency", "3x2"],
 ];
 
-/** Builds dynamic telemetry cards for the Monitoring preset zone. */
-export function buildMonitoringPresetWidgets(
-  locale: Locale,
-  canReadMonitoring: boolean,
-  settings: MonitoringZoneSettings,
-): DesktopWidget[] {
-  if (!canReadMonitoring) return [];
+const parseTs = (v?: string) => { const ms = v ? Date.parse(v) : NaN; return Number.isFinite(ms) ? ms : 0; };
+const appToneOf = (app: App, idx?: AppEnvironmentIndex): AppHealthTone => {
+  const m = idx?.byApp.get(app.id);
+  return m?.size ? worstTone([...m.values()].map((e) => targetToneOf(e.states))) : "off";
+};
+function packWidgets(items: WidgetSpec[], minCols = 4, fixedCols?: number): DesktopWidget[] {
+  if (!items.length) return [];
+  const cells = items.reduce((s, it) => { const d = widgetDimensions(it.size); return s + d.w * d.h; }, 0);
+  const cols = fixedCols ?? (cells <= 24 ? Math.max(minCols, 4) : cells <= 36 ? 6 : Math.ceil(cells / 6));
+  const list: DesktopWidget[] = [];
+  for (const it of items) { const slot = findFirstFreeSlot(list, it.size, 0, 0, cols); list.push({ ...it, x: slot.x, y: slot.y }); }
+  return arrangeZoneWidgets(list);
+}
+const pickTop = <T,>(items: readonly T[], pol: { enabled: boolean; limit: number }, filter: (x: T) => boolean, score: (x: T) => number) =>
+  pol.enabled && pol.limit > 0 ? items.filter(filter).sort((a, b) => score(b) - score(a)).slice(0, pol.limit) : [];
 
-  if (settings.category === "all") {
-    const items = MONITORING_ALL_CURATED_IDS.map((entry) => {
-      const preset = MONITORING_PRESETS.find((p) => p.id === entry.id);
-      if (!preset) return null;
-      return {
-        id: `preset_mon_${preset.id}`,
-        kind: "monitoring" as const,
-        size: entry.size,
-        options: {
-          monitoring: presetToPanelConfig(preset, locale, {
-            id: `preset_panel_${preset.id}`,
-            range: settings.range,
-          }),
-        },
-      };
-    }).filter((item): item is NonNullable<typeof item> => item !== null);
-    // Use 6 columns so the 8 curated panels tile cleanly into a 6x6 grid with no gaps.
-    const list: DesktopWidget[] = [];
-    for (const item of items) {
-      const slot = findFirstFreeSlot(list, item.size, 0, 0, 6);
-      list.push({ id: item.id, kind: item.kind, size: item.size, x: slot.x, y: slot.y, options: item.options });
+export function buildFocusPresetWidgets(input: PresetResolutionInput, { filter, sort, policy }: FocusZoneSettings): DesktopWidget[] {
+  const { topics, apps, workflows, agents, machines, clusters, envIndex, agentRunsById, runningTopicsByAgentId, isUnread, currentUserId: uid } = input;
+  const isMine = (t: Topic) => Boolean(uid) && (t.created_by === uid || t.owner.id === uid || t.participants.some((p) => p.kind === "user" && p.id === uid));
+  const isMyAgent = (a: Agent) => Boolean(uid) && (a.created_by === uid || (runningTopicsByAgentId.get(a.id) ?? []).some(isMine));
+
+  const selTopics = pickTop(topics, policy.topics, (t) => !t.archived_at && (filter === "mine" ? isMine(t) : filter === "active" ? Boolean(t.running_agents?.length || isUnread(t.id, t.watermark) || t.status === "in_progress" || t.status === "awaiting_feedback") : true), (t) => {
+    const ts = parseTs(t.updated_at);
+    if (sort === "recent") return ts;
+    const run = t.running_agents?.length ? 10000 : 0, unread = isUnread(t.id, t.watermark) ? 3000 : 0, aw = t.status === "awaiting_feedback" ? 1200 : 0, st = (TOPIC_RANK[t.status] ?? 0) * 800;
+    return sort === "status" ? run + st * 10 + aw + unread + ts / 1e11 : run + unread + ((t.pending_work ?? 0) > 0 ? 2200 : 0) + aw + st + (t.pinned_at ? 1200 : 0) + (isMine(t) ? 400 : 0) + ts / 1e11;
+  });
+  const selAgents = pickTop(agents, policy.agents, (a) => !a.archived_at && (filter === "mine" ? isMyAgent(a) : filter === "active" ? Boolean(runningTopicsByAgentId.get(a.id)?.length || a.runtime?.blockers?.length || agentRunsById.get(a.id)?.runs) : true), (a) => {
+    const ts = parseTs(a.updated_at);
+    if (sort === "recent") return ts;
+    return (runningTopicsByAgentId.get(a.id)?.length ? 10000 : 0) + (a.runtime?.blockers?.length ? 2500 : 0) + (a.enabled ? 1500 : 0) + (sort === "status" ? 0 : (agentRunsById.get(a.id)?.runs ?? 0) * 10) + ts / 1e11;
+  });
+  const selApps = pickTop(apps, policy.apps, (app) => filter === "mine" ? Boolean(uid) && (app.owner_id === uid || app.created_by === uid) : filter === "active" ? ["err", "warn", "run"].includes(appToneOf(app, envIndex)) || Boolean(app.latest_version) : true, (app) => {
+    const ts = parseTs(app.latest_version?.created_at ?? app.updated_at);
+    return sort === "recent" ? ts : APP_SCORE[appToneOf(app, envIndex)] + (sort === "status" ? 0 : uid && app.owner_id === uid ? 400 : 0) + ts / 1e11;
+  });
+  const selWorkflows = pickTop(workflows, policy.automations, (wf) => !wf.archived_at && (filter === "mine" ? Boolean(uid) && wf.created_by === uid : filter === "active" ? wf.enabled || Boolean(WF_SCORE[wf.last_run_status ?? ""]) : true), (wf) => {
+    const ts = parseTs(wf.last_run_at ?? wf.updated_at);
+    return sort === "recent" ? ts : (WF_SCORE[wf.last_run_status ?? ""] ?? 0) + (wf.enabled ? 1500 : 0) + ts / 1e11;
+  });
+
+  const myMachines = new Set(agents.filter((a) => !a.archived_at && a.machine_id && isMyAgent(a)).map((a) => a.machine_id!));
+  const infra: { kind: "cluster" | "machine"; id: string; tone: AppHealthTone; ts: number }[] = [];
+  if (policy.infra.enabled && policy.infra.limit > 0) {
+    if (filter !== "mine") for (const c of clusters) {
+      if (c.state === "detached" || c.state === "destroyed") continue;
+      const tone = clusterTone(c);
+      if (filter !== "active" || tone !== "off") infra.push({ kind: "cluster", id: c.id, tone, ts: parseTs(c.updated_at) });
     }
-    return arrangeZoneWidgets(list);
+    for (const m of machines) {
+      if (m.registrations?.some((r) => r.state === "revoked") || (filter === "mine" && (!uid || (m.owner_user_id !== uid && !myMachines.has(m.id))))) continue;
+      const tone = machineTone(m);
+      if (filter !== "active" || tone === "err" || tone === "warn" || tone === "ok") infra.push({ kind: "machine", id: m.id, tone, ts: parseTs(m.last_seen_at ?? m.created_at) });
+    }
   }
+  const selInfra = pickTop(infra, policy.infra, () => true, (e) => (sort === "recent" ? e.ts : INFRA_SCORE[e.tone] + e.ts / 1e11));
 
-  const matching = MONITORING_PRESETS.filter((preset) => preset.category === settings.category);
-  const items = matching.map((preset) => ({
-    id: `preset_mon_${preset.id}`,
-    kind: "monitoring" as const,
-    size: preset.recommendedSizes[0] ?? "3x2",
-    options: {
-      monitoring: presetToPanelConfig(preset, locale, {
-        id: `preset_panel_${preset.id}`,
-        range: settings.range,
-      }),
-    },
-  }));
+  return packWidgets([
+    ...selTopics.map((t, i): WidgetSpec => ({ id: `preset_focus_topic_${t.id}`, kind: "topic", targetId: t.id, size: i === 0 ? "3x4" : i < 3 ? "3x2" : "2x1" })),
+    ...selApps.map((a, i): WidgetSpec => ({ id: `preset_focus_app_${a.id}`, kind: "app", targetId: a.id, size: i === 0 ? "2x2" : "2x1" })),
+    ...selWorkflows.map((w): WidgetSpec => ({ id: `preset_focus_wf_${w.id}`, kind: "automation", targetId: w.id, size: "2x1" })),
+    ...selAgents.map((a): WidgetSpec => ({ id: `preset_focus_agent_${a.id}`, kind: "agent", targetId: a.id, size: "2x1" })),
+    ...selInfra.map((e): WidgetSpec => ({ id: `preset_focus_${e.kind}_${e.id}`, kind: e.kind, targetId: e.id, size: "2x1" })),
+  ], 4);
+}
+
+export function buildMonitoringPresetWidgets(locale: Locale, canRead: boolean, settings: MonitoringZoneSettings): DesktopWidget[] {
+  if (!canRead) return [];
+  const toW = (p: (typeof MONITORING_PRESETS)[number], size: WidgetSize): WidgetSpec => ({
+    id: `preset_mon_${p.id}`, kind: "monitoring", size, options: { monitoring: presetToPanelConfig(p, locale, { id: `preset_panel_${p.id}`, range: settings.range }) },
+  });
+  if (settings.category === "all") {
+    const byId = new Map(MONITORING_PRESETS.map((p) => [p.id, p]));
+    return packWidgets(CURATED_MON.flatMap(([id, size]) => (byId.has(id) ? [toW(byId.get(id)!, size)] : [])), 4, 6);
+  }
+  return packWidgets(MONITORING_PRESETS.filter((p) => p.category === settings.category).map((p) => toW(p, p.recommendedSizes[0] ?? "3x2")), 4);
+}
+
+export function buildInfraPresetWidgets({ apps, clusters, machines, environments, envIndex }: PresetResolutionInput, { filter, sort }: InfraZoneSettings): DesktopWidget[] {
+  const clustersById = new Map(clusters.map((c) => [c.id, c]));
+  const items: (WidgetSpec & { name: string; tone: AppHealthTone })[] = [];
+  const add = (kind: DesktopWidget["kind"], pfx: string, id: string, name: string, size: WidgetSize, tone: AppHealthTone, allowRun: boolean) => {
+    if (filter !== "attention" || tone === "err" || tone === "warn" || (allowRun && tone === "run")) items.push({ id: `preset_infra_${pfx}_${id}`, kind, targetId: id, size, name, tone });
+  };
+  if (filter === "all" || filter === "attention" || filter === "apps") for (const a of apps) add("app", "app", a.id, a.name, "2x2", appToneOf(a, envIndex), true);
+  if (filter === "all" || filter === "attention" || filter === "clusters") for (const c of clusters) if (c.state !== "detached" && c.state !== "destroyed") add("cluster", "cluster", c.id, c.name, "2x2", clusterTone(c), true);
+  if (filter === "all" || filter === "attention" || filter === "machines") for (const m of machines) if (!m.registrations?.some((r) => r.state === "revoked")) add("machine", "machine", m.id, m.name, "2x1", machineTone(m), false);
+  if (filter === "all" || filter === "attention") for (const e of environments) add("environment", "env", e.id, e.name, "2x1", environmentTone(e, clustersById), false);
+  items.sort((a, b) => (sort === "name" ? 0 : TONE_RANK[b.tone] - TONE_RANK[a.tone]) || a.name.localeCompare(b.name));
   return packWidgets(items, 4);
 }
 
-/** Builds live health & topology cards for the Services & Infra preset zone. */
-export function buildInfraPresetWidgets(
-  input: PresetResolutionInput,
-  settings: InfraZoneSettings,
-): DesktopWidget[] {
-  const { apps, clusters, machines, environments, envIndex } = input;
+export const buildOverviewPresetWidgets = (s: OverviewZoneSettings): DesktopWidget[] => packWidgets([
+  { id: "preset_overview_stats", kind: "stats", size: "4x4", options: { range: s.range } },
+  { id: "preset_overview_topics", kind: "list_topics", size: "6x4", options: { view: "board", filter: s.topicsFilter ?? "all", sort: "recent" } },
+  { id: "preset_overview_automations", kind: "list_automations", size: "4x2", options: { filter: s.automationsFilter ?? "all", sort: "next" } },
+  { id: "preset_overview_agents", kind: "list_agents", size: "4x2" },
+], 6);
 
-  const appToneOf = (app: App): AppHealthTone => {
-    const perEnv = envIndex?.byApp.get(app.id);
-    if (!perEnv || perEnv.size === 0) return "off";
-    const tones: AppHealthTone[] = [];
-    for (const entry of perEnv.values()) {
-      tones.push(targetToneOf(entry.states));
-    }
-    return worstTone(tones);
-  };
-
-  const clustersById = new Map(clusters.map((c) => [c.id, c]));
-
-  type InfraWidgetCandidate = {
-    id: string;
-    kind: DesktopWidget["kind"];
-    targetId: string;
-    size: WidgetSize;
-    name: string;
-    tone: AppHealthTone;
-  };
-
-  const candidates: InfraWidgetCandidate[] = [];
-
-  if (settings.filter === "all" || settings.filter === "attention" || settings.filter === "apps") {
-    for (const app of apps) {
-      const tone = appToneOf(app);
-      if (settings.filter === "attention" && tone !== "err" && tone !== "warn" && tone !== "run") continue;
-      candidates.push({ id: `preset_infra_app_${app.id}`, kind: "app", targetId: app.id, size: "2x2", name: app.name, tone });
-    }
-  }
-
-  if (settings.filter === "all" || settings.filter === "attention" || settings.filter === "clusters") {
-    for (const cluster of clusters) {
-      if (cluster.state === "detached" || cluster.state === "destroyed") continue;
-      const tone = clusterTone(cluster);
-      if (settings.filter === "attention" && tone !== "err" && tone !== "warn" && tone !== "run") continue;
-      candidates.push({
-        id: `preset_infra_cluster_${cluster.id}`,
-        kind: "cluster",
-        targetId: cluster.id,
-        size: "2x2",
-        name: cluster.name,
-        tone,
-      });
-    }
-  }
-
-  if (settings.filter === "all" || settings.filter === "attention" || settings.filter === "machines") {
-    for (const machine of machines) {
-      if (machine.registrations?.some((r) => r.state === "revoked")) continue;
-      const tone = machineTone(machine);
-      if (settings.filter === "attention" && tone !== "err" && tone !== "warn") continue;
-      candidates.push({
-        id: `preset_infra_machine_${machine.id}`,
-        kind: "machine",
-        targetId: machine.id,
-        size: "2x1",
-        name: machine.name,
-        tone,
-      });
-    }
-  }
-
-  if (settings.filter === "all" || settings.filter === "attention") {
-    for (const env of environments) {
-      const tone = environmentTone(env, clustersById);
-      if (settings.filter === "attention" && tone !== "err" && tone !== "warn") continue;
-      candidates.push({
-        id: `preset_infra_env_${env.id}`,
-        kind: "environment",
-        targetId: env.id,
-        size: "2x1",
-        name: env.name,
-        tone,
-      });
-    }
-  }
-
-  const toneRank: Record<AppHealthTone, number> = { err: 4, warn: 3, run: 2, ok: 1, off: 0 };
-  candidates.sort((a, b) => {
-    if (settings.sort === "name") return a.name.localeCompare(b.name);
-    const diff = toneRank[b.tone] - toneRank[a.tone];
-    return diff !== 0 ? diff : a.name.localeCompare(b.name);
-  });
-
-  return packWidgets(candidates, 4);
-}
-
-/** Builds workspace statistics and board widgets for the Overview preset zone. */
-export function buildOverviewPresetWidgets(settings: OverviewZoneSettings): DesktopWidget[] {
-  return packWidgets(
-    [
-      {
-        id: "preset_overview_stats",
-        kind: "stats",
-        size: "4x4",
-        options: { range: settings.range },
-      },
-      {
-        id: "preset_overview_topics",
-        kind: "list_topics",
-        size: "6x4",
-        options: { view: "board", filter: settings.topicsFilter ?? "all", sort: "recent" },
-      },
-      {
-        id: "preset_overview_automations",
-        kind: "list_automations",
-        size: "4x2",
-        options: { filter: settings.automationsFilter ?? "all", sort: "next" },
-      },
-      {
-        id: "preset_overview_agents",
-        kind: "list_agents",
-        size: "4x2",
-      },
-    ],
-    6,
-  );
-}
-
-/** Resolves the live widget list for any preset zone. */
-export function resolvePresetZoneWidgets(
-  presetId: PresetZoneId,
-  input: PresetResolutionInput,
-  settings: PresetZoneSettings,
-): DesktopWidget[] {
-  switch (presetId) {
-    case "focus":
-      return buildFocusPresetWidgets(input, settings.focus);
-    case "monitoring":
-      return buildMonitoringPresetWidgets(input.locale, input.canReadMonitoring, settings.monitoring);
-    case "infra":
-      return buildInfraPresetWidgets(input, settings.infra);
-    case "overview":
-      return buildOverviewPresetWidgets(settings.overview);
-  }
-}
+export const resolvePresetZoneWidgets = (id: PresetZoneId, input: PresetResolutionInput, s: PresetZoneSettings): DesktopWidget[] =>
+  id === "focus" ? buildFocusPresetWidgets(input, s.focus) : id === "monitoring" ? buildMonitoringPresetWidgets(input.locale, input.canReadMonitoring, s.monitoring)
+    : id === "infra" ? buildInfraPresetWidgets(input, s.infra) : buildOverviewPresetWidgets(s.overview);

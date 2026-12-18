@@ -459,6 +459,7 @@ func TestTriageAggregationPermissionsAndActions(t *testing.T) {
 		WHERE workspace_id = $1 AND user_id = $2`, wsID, restrictedID, appAID); err != nil {
 		t.Fatalf("grant appA to restricted member: %v", err)
 	}
+	env.apiServer.Identity.InvalidateUser(restrictedID)
 
 	for _, ev := range []struct {
 		id, name, scopeKind, scopeID, target, severity string

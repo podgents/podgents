@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/golang/snappy"
-	"github.com/prometheus/prometheus/prompb"
 )
 
 func writeTestFile(t *testing.T, name, content string) {
@@ -56,7 +55,7 @@ func TestCategrafCollectorWritesAndKeepsLastValidRevision(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		var req prompb.WriteRequest
+		var req WriteRequest
 		if err := req.Unmarshal(data); err != nil {
 			t.Error(err)
 			return
@@ -193,14 +192,14 @@ func TestControlPlaneWriterSendsGzipJSON(t *testing.T) {
 	defer srv.Close()
 
 	w := newControlPlaneWriter(srv.URL, "mt_test", "machine-1")
-	err := w.write(context.Background(), []prompb.TimeSeries{
+	err := w.write(context.Background(), []TimeSeries{
 		{
-			Labels: []prompb.Label{
+			Labels: []Label{
 				{Name: "__name__", Value: "cpu_usage_active"},
 				{Name: "podgents_plugin", Value: "cpu"},
 				{Name: "cpu", Value: "cpu-total"},
 			},
-			Samples: []prompb.Sample{{Value: 42.5, Timestamp: time.Now().UnixMilli()}},
+			Samples: []Sample{{Value: 42.5, Timestamp: time.Now().UnixMilli()}},
 		},
 	})
 	if err != nil {

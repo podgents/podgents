@@ -1,85 +1,45 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react"
-import { toast as sonnerToast } from "sonner"
-
+import { createContext, useCallback, useContext, useMemo, type ComponentProps, type CSSProperties, type ReactNode } from "react"
+import { toast as sonnerToast, Toaster as Sonner } from "sonner"
 import { Gent } from "@/components/gent/Gent"
 import type { GentExpression } from "@/components/gent/geometry"
-import { Toaster } from "@/components/ui/sonner"
+import { usePreferences } from "@/providers/preferences"
 import { cn } from "@/lib/cn"
 
-/**
- * Toast: bottom-centered stack, each item slides up, gone after 2.6s.
- * Backed by shadcn's Sonner, which handles queueing, timing, `role=status`
- * announcements, and reduced motion; this layer only supplies PodGents
- * content (Gent expression + one line) and semantic colors.
- */
-export interface ToastOptions {
-  message: string
-  expression?: GentExpression
-  tone?: "default" | "error"
-  /** Milliseconds; defaults to 2600. */
-  duration?: number
-  /** Optional inline action button rendered inside the toast (e.g., Undo). */
-  action?: {
-    label: string
-    onClick: () => void
-  }
-}
+export interface ToastOptions { message: string; expression?: GentExpression; tone?: "default" | "error"; duration?: number; action?: { label: string; onClick: () => void } }
+const ToastContext = /*#__PURE__*/ createContext<{ toast: (options: ToastOptions | string) => void } | null>(null)
 
-interface ToastContextValue {
-  toast: (options: ToastOptions | string) => void
-}
-
-const ToastContext = createContext<ToastContextValue | null>(null)
-
-export function ToastProvider({ children }: { children: ReactNode }) {
-  const toast = useCallback((options: ToastOptions | string) => {
-    const value: ToastOptions = typeof options === "string" ? { message: options } : options
-    const expression = value.expression ?? (value.tone === "error" ? "worried" : "happy")
-
-    sonnerToast.custom(
-      (id) => (
-        <div
-          role="status"
-          aria-live="polite"
-          className={cn(
-            // Override only the pop duration; keyframes and easing stay unchanged.
-            "flex animate-pop items-center gap-2.5 rounded-[10px] py-2 pl-2 pr-3.5 text-body shadow-lg [animation-duration:350ms]",
-            value.tone === "error" ? "bg-err text-white" : "bg-brand-900 text-[#E9F0EC]",
-          )}
-        >
-          <span className="w-[26px] flex-none">
-            <Gent expression={expression} />
-          </span>
-          <span>{value.message}</span>
-          {value.action ? (
-            <button
-              type="button"
-              onClick={() => {
-                sonnerToast.dismiss(id)
-                value.action?.onClick()
-              }}
-              className="ml-1 rounded-md bg-white/15 px-2 py-0.5 text-tiny font-semibold text-white transition-colors duration-150 hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
-            >
-              {value.action.label}
-            </button>
-          ) : null}
-        </div>
-      ),
-      { duration: value.duration ?? (value.action ? 4200 : 2600), position: "bottom-center" },
-    )
-  }, [])
-
-  const value = useMemo<ToastContextValue>(() => ({ toast }), [toast])
-
+export function Toaster(props: ComponentProps<typeof Sonner>) {
+  const { resolvedTheme } = usePreferences()
   return (
-    <ToastContext.Provider value={value}>
-      {children}
-      <Toaster />
-    </ToastContext.Provider>
+    <Sonner
+      theme={resolvedTheme} position="bottom-center" offset={24} gap={8} duration={2600} visibleToasts={3} closeButton={false}
+      className="podgents-toaster [@media(max-width:600px)]:!w-auto"
+      toastOptions={{ unstyled: false, classNames: { toast: "!bg-transparent !border-0 !shadow-none !p-0 !rounded-none !min-h-0 !text-ink-2 !left-0 !right-0 !w-fit !mx-auto", title: "!text-body", description: "!text-tiny" } }}
+      style={{ "--normal-bg": "transparent", "--normal-border": "transparent" } as CSSProperties}
+      {...props}
+    />
   )
 }
 
-export function useToast(): ToastContextValue {
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const toast = useCallback((options: ToastOptions | string) => {
+    const v: ToastOptions = typeof options === "string" ? { message: options } : options
+    sonnerToast.custom(
+      (id) => (
+        <div role="status" aria-live="polite" className={cn("flex animate-pop items-center gap-2.5 rounded-[10px] py-2 pl-2 pr-3.5 text-body shadow-lg [animation-duration:350ms]", v.tone === "error" ? "bg-err text-white" : "bg-brand-900 text-[#E9F0EC]")}>
+          <span className="w-[26px] flex-none"><Gent expression={v.expression ?? (v.tone === "error" ? "worried" : "happy")} /></span>
+          <span>{v.message}</span>
+          {v.action ? <button type="button" onClick={() => { sonnerToast.dismiss(id); v.action?.onClick() }} className="ml-1 rounded-md bg-white/15 px-2 py-0.5 text-tiny font-semibold text-white transition-colors duration-150 hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50">{v.action.label}</button> : null}
+        </div>
+      ),
+      { duration: v.duration ?? (v.action ? 4200 : 2600), position: "bottom-center" },
+    )
+  }, [])
+  const value = useMemo(() => ({ toast }), [toast])
+  return <ToastContext.Provider value={value}>{children}<Toaster /></ToastContext.Provider>
+}
+
+export function useToast() {
   const value = useContext(ToastContext)
   if (!value) throw new Error("useToast must be used inside <ToastProvider>")
   return value

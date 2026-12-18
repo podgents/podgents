@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,31 +9,20 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/audit"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
-// Agent operation grants are stored per (agent, user).
-//
-// Rules:
-//   - Grants follow the user: for the same agent, each user only sees and edits their own;
-//     the creator's grant is not shared publicly, other users must grant themselves.
-//   - A grant cannot exceed the user's own permissions: points must be in the user's effective role permissions;
-//     app-related points are checked again against the user's app grant at execution time,
-//     and missing qualification goes through one-time escalation.
-//   - Grants are not part of config versions: revocation applies to subsequent tool requests
-//     immediately; config versions describe the execution surface only.
+// PermissionGrant represents a user's personal operation grant for one agent.
 type PermissionGrant struct {
-	AgentID string `json:"agent_id"`
-	UserID  string `json:"user_id"`
-	// PermissionPoints is the user's grant for this agent; empty when not granted.
-	PermissionPoints []string `json:"permission_points"`
-	// GrantablePermissionPoints lists points the user's role may select; the UI uses it to disable points outside the user's permissions.
-	GrantablePermissionPoints []string `json:"grantable_permission_points"`
-	// CanUse reports whether the user can trigger this agent (public in the same workspace / private creator or work assigned by the creator).
-	CanUse    bool       `json:"can_use"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	AgentID                   string     `json:"agent_id"`
+	UserID                    string     `json:"user_id"`
+	PermissionPoints          []string   `json:"permission_points"`
+	GrantablePermissionPoints []string   `json:"grantable_permission_points"`
+	CanUse                    bool       `json:"can_use"`
+	UpdatedAt                 *time.Time `json:"updated_at,omitempty"`
 }
 
-// GrantWrite is the request body for updating the user's own grant.
+// GrantWrite is the request body for updating the caller's own grant.
 type GrantWrite struct {
 	PermissionPoints []string `json:"permission_points"`
 }
@@ -71,7 +59,7 @@ func (s *Service) PermissionGrant(ctx context.Context, workspaceID, agentID, use
 	}, nil
 }
 
-// SetPermissionGrant overwrites the user's own grant for this agent; it only changes the caller's own grant and cannot exceed the caller's role.
+// SetPermissionGrant overwrites the caller's own grant for this agent within the caller's role bounds.
 func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, userID string,
 	in GrantWrite, meta RequestMeta) (PermissionGrant, error) {
 	row, err := s.loadAgent(ctx, workspaceID, agentID)
@@ -87,7 +75,6 @@ func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, 
 			"reason": "requester is not an active member",
 		})
 	}
-	// The grant UI assigns the user's own permissions: anyone who cannot use this agent (admins included) has nothing to grant.
 	if !canUseAgent(row, userID) {
 		return PermissionGrant{}, v1.NewAPIError(v1.ErrAgentUsageDenied, map[string]any{
 			"reason": "agent_usage_denied",
@@ -101,36 +88,31 @@ func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, 
 		return PermissionGrant{}, err
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return PermissionGrant{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	var updatedAt time.Time
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO agent_permission_grants (workspace_id, agent_id, user_id, permission_points)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (agent_id, user_id) DO UPDATE
-		SET permission_points = EXCLUDED.permission_points, updated_at = now()
-		RETURNING updated_at`, workspaceID, row.ID, userID, points).Scan(&updatedAt); err != nil {
-		return PermissionGrant{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if err := audit.Write(ctx, tx, audit.Entry{
-		WorkspaceID: workspaceID, ActorKind: "user", ActorID: userID,
-		Action: "agent.permission_grant.update", TargetKind: "agent", TargetID: row.ID,
-		RequestID: meta.RequestID, TraceID: meta.TraceID,
-		Details: map[string]any{"permission_points": points, "count": len(points)},
-	}); err != nil {
-		return PermissionGrant{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	// Revoking a point immediately voids pending escalation requests for it: a late approval cannot revive them.
-	voided, err := voidRevokedOperations(ctx, tx, workspaceID, row.ID, userID, points, row.Enabled)
+	var voided []operationRef
+	err = s.withTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO agent_permission_grants (workspace_id, agent_id, user_id, permission_points)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (agent_id, user_id) DO UPDATE
+			SET permission_points = EXCLUDED.permission_points, updated_at = now()
+			RETURNING updated_at`, workspaceID, row.ID, userID, points).Scan(&updatedAt); err != nil {
+			return v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if err := audit.Write(ctx, tx, audit.Entry{
+			WorkspaceID: workspaceID, ActorKind: "user", ActorID: userID,
+			Action: "agent.permission_grant.update", TargetKind: "agent", TargetID: row.ID,
+			RequestID: meta.RequestID, TraceID: meta.TraceID,
+			Details: map[string]any{"permission_points": points, "count": len(points)},
+		}); err != nil {
+			return v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		var voidErr error
+		voided, voidErr = voidRevokedOperations(ctx, tx, workspaceID, row.ID, userID, points, row.Enabled)
+		return voidErr
+	})
 	if err != nil {
 		return PermissionGrant{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return PermissionGrant{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	s.emitVoided(ctx, workspaceID, voided, "permission_revoked", meta)
 
@@ -144,7 +126,7 @@ func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, 
 	}, nil
 }
 
-// grantPoints returns a user's personal grant for an agent; empty slice when there is no record.
+// grantPoints returns a user's personal grant for an agent, or an empty slice when absent.
 func (s *Service) grantPoints(ctx context.Context, workspaceID, agentID, userID string) ([]string, error) {
 	points, _, err := s.loadGrant(ctx, s.pool, workspaceID, agentID, userID)
 	if err != nil {
@@ -155,37 +137,27 @@ func (s *Service) grantPoints(ctx context.Context, workspaceID, agentID, userID 
 
 // grantsFor returns the user's grants for all agents in the workspace, keyed by agent_id.
 func (s *Service) grantsFor(ctx context.Context, workspaceID, userID string) (map[string][]string, error) {
-	rows, err := s.pool.Query(ctx, `
+	out, err := sqlkit.QueryMap(ctx, s.pool, `
 		SELECT agent_id::text, permission_points FROM agent_permission_grants
-		WHERE workspace_id = $1 AND user_id = $2`, workspaceID, userID)
+		WHERE workspace_id = $1 AND user_id = $2`,
+		func(sc sqlkit.Scanner) (string, []string, error) {
+			var agentID string
+			var points []string
+			if err := sc.Scan(&agentID, &points); err != nil {
+				return "", nil, err
+			}
+			if points == nil {
+				points = []string{}
+			}
+			return agentID, points, nil
+		}, workspaceID, userID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := make(map[string][]string)
-	for rows.Next() {
-		var agentID string
-		var points []string
-		if err := rows.Scan(&agentID, &points); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		if points == nil {
-			points = []string{}
-		}
-		out[agentID] = points
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return out, nil
 }
 
-// grantQuerier lets the same read logic work over the pool and a transaction.
-type grantQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-func (s *Service) loadGrant(ctx context.Context, db grantQuerier, workspaceID, agentID, userID string) ([]string, *time.Time, error) {
+func (s *Service) loadGrant(ctx context.Context, db sqlkit.Querier, workspaceID, agentID, userID string) ([]string, *time.Time, error) {
 	var points []string
 	var updatedAt time.Time
 	err := db.QueryRow(ctx, `
@@ -193,7 +165,7 @@ func (s *Service) loadGrant(ctx context.Context, db grantQuerier, workspaceID, a
 		WHERE workspace_id = $1 AND agent_id = $2 AND user_id = $3`, workspaceID, agentID, userID).
 		Scan(&points, &updatedAt)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if sqlkit.IsNotFound(err) {
 			return []string{}, nil, nil
 		}
 		return nil, nil, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -204,7 +176,7 @@ func (s *Service) loadGrant(ctx context.Context, db grantQuerier, workspaceID, a
 	return points, &updatedAt, nil
 }
 
-// membership reads the member's effective role, permissions and app grants; removed members lose access immediately.
+// membership reads the member's effective role, permissions, and app grants.
 func (s *Service) membership(ctx context.Context, workspaceID, userID string) (v1.UserRole, []v1.PermissionPoint, []string, bool, error) {
 	if userID == "" {
 		return "", nil, nil, false, nil
@@ -219,7 +191,7 @@ func (s *Service) membership(ctx context.Context, workspaceID, userID string) (v
 		WHERE m.workspace_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL`, workspaceID, userID).
 		Scan(&role, &roleID, &appIDs, &points)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if sqlkit.IsNotFound(err) {
 			return "", nil, nil, false, nil
 		}
 		return "", nil, nil, false, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -230,7 +202,6 @@ func (s *Service) membership(ctx context.Context, workspaceID, userID string) (v
 	return v1.UserRole(role), effectivePermissions(v1.UserRole(role), roleID, points), appIDs, true, nil
 }
 
-// effectivePermissions uses the built-in preset unless a custom role is assigned.
 func effectivePermissions(role v1.UserRole, roleID string, custom []string) []v1.PermissionPoint {
 	if roleID == "" {
 		return v1.PresetPermissionPoints(role)
@@ -242,9 +213,6 @@ func effectivePermissions(role v1.UserRole, roleID string, custom []string) []v1
 	return out
 }
 
-// canUseAgent is the display-time usage eligibility: public agents are usable in the same
-// workspace, private agents only by the creator.
-// Run triggering additionally considers work assigned by the creator (CheckUsage); not guessed here.
 func canUseAgent(row agentRow, userID string) bool {
 	return authz.CanUseAgent(authz.UsageEligibility{
 		AgentWorkspaceID: row.WorkspaceID, AgentPublic: row.Visibility == "public",
@@ -260,15 +228,32 @@ func grantablePoints(permissions []v1.PermissionPoint) []string {
 	return out
 }
 
-// requireGrantable rejects points outside the user's own permissions: a grant must not become a path to privilege escalation.
+// requireGrantable rejects points outside the user's own permissions.
 func requireGrantable(permissions []v1.PermissionPoint, points []string) error {
+	if len(points) == 0 {
+		return nil
+	}
+	var allowedSet map[v1.PermissionPoint]struct{}
+	if len(points)*len(permissions) > 512 {
+		allowedSet = make(map[v1.PermissionPoint]struct{}, len(permissions))
+		for _, p := range permissions {
+			allowedSet[p] = struct{}{}
+		}
+	}
 	for _, raw := range points {
-		if _, ok := v1.PermissionSpecFor(v1.PermissionPoint(raw)); !ok {
+		pt := v1.PermissionPoint(raw)
+		if _, ok := v1.PermissionSpecFor(pt); !ok {
 			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 				"field": "permission_points", "reason": "unknown_permission_point", "point": raw,
 			})
 		}
-		if !v1.HasPermission(permissions, v1.PermissionPoint(raw)) {
+		var allowed bool
+		if allowedSet != nil {
+			_, allowed = allowedSet[pt]
+		} else {
+			allowed = v1.HasPermission(permissions, pt)
+		}
+		if !allowed {
 			return v1.NewAPIError(v1.ErrRoleRequired, map[string]any{
 				"field": "permission_points", "permission_point": raw,
 				"reason": "permission_not_in_role",
@@ -279,7 +264,6 @@ func requireGrantable(permissions []v1.PermissionPoint, points []string) error {
 }
 
 // viewerAccess holds the caller's workspace eligibility and per-agent grants for one read.
-// It is only used to build responses, not for authorization: tool requests are still checked live per call.
 type viewerAccess struct {
 	workspaceID string
 	userID      string
@@ -303,7 +287,6 @@ func (s *Service) viewerAccess(ctx context.Context, workspaceID, userID string) 
 	}, nil
 }
 
-// agentAccess is the display-time view of a single agent for the current caller.
 type agentAccess struct {
 	points    []string
 	grantable []string

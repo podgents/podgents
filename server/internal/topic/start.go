@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // startMessageRef identifies the newest pre-start message used as the start trigger input.
@@ -108,7 +109,7 @@ func (s *Service) Start(ctx context.Context, workspaceID, topicID string, actor 
 
 // canStart allows the creator (when the originating user can see the topic), owner, or an active
 // child participant, so a delegating agent can start a private subtopic it created without joining it.
-func (s *Service) canStart(ctx context.Context, q rowQuerier, item topicRow, actor Actor, actorUserID string) (bool, error) {
+func (s *Service) canStart(ctx context.Context, q sqlkit.Querier, item topicRow, actor Actor, actorUserID string) (bool, error) {
 	kind, id := participantIsAgent(actor, actorUserID)
 	if item.CreatorKind == kind && item.CreatorID == id {
 		if err := s.authorizeVisible(ctx, q, item, actorUserID); err != nil {
@@ -125,7 +126,7 @@ func (s *Service) canStart(ctx context.Context, q rowQuerier, item topicRow, act
 	return isParticipant(ctx, q, item.WorkspaceID, item.ID, kind, id)
 }
 
-func (s *Service) latestMessageRef(ctx context.Context, q rowQuerier, workspaceID, topicID string) (startMessageRef, error) {
+func (s *Service) latestMessageRef(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string) (startMessageRef, error) {
 	var ref startMessageRef
 	err := q.QueryRow(ctx, `
 		SELECT id::text, sequence FROM topic_messages
@@ -252,10 +253,8 @@ func (s *Service) startTargetsTx(ctx context.Context, tx pgx.Tx, item topicRow, 
 }
 
 // startMentionsTx returns distinct agent or user IDs mentioned before start, ignoring agent self-mentions.
-func (s *Service) startMentionsTx(ctx context.Context, q interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, workspaceID, topicID string) ([]string, error) {
-	rows, err := q.Query(ctx, `
+func (s *Service) startMentionsTx(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string) ([]string, error) {
+	out, err := sqlkit.QueryScalars[string](ctx, q, `
 		SELECT DISTINCT mention::text
 		FROM topic_messages m, unnest(m.mentions) AS mention
 		WHERE m.workspace_id = $1 AND m.topic_id = $2
@@ -263,18 +262,6 @@ func (s *Service) startMentionsTx(ctx context.Context, q interface {
 		ORDER BY mention`, workspaceID, topicID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		out = append(out, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return out, nil
 }

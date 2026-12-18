@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { lazy, Suspense, useMemo } from "react";
 
 import type { ClientConfig } from "@/lib/api";
 import type { Message } from "@/lib/conversation";
@@ -6,7 +6,6 @@ import { splitBodyWithBlocks, type MessageBlock, type MessageInteraction } from 
 import type { MarkdownAttachmentContext } from "./InlineAttachment";
 import { Markdown } from "./Markdown";
 import { ActionsBlockBar, ConfirmBlockCard } from "./blocks/ConfirmAndActionsBlocks";
-import { MonitoringBlockCard, StatsBlockCard } from "./blocks/ConsoleAnalyticsBlocks";
 import { ChartBlockCard, MetricsBlockCard } from "./blocks/DataVizBlocks";
 import {
   CalloutBlockCard,
@@ -17,8 +16,20 @@ import {
   TabsBlockCard,
   TimelineBlockCard,
 } from "./blocks/EngineeringBlocks";
-import { CardGridBlockView, EntityCardBlockView } from "./blocks/EntityCardBlock";
 import { InteractiveFormBlock } from "./blocks/InteractiveFormBlock";
+
+const EntityCardBlockView = lazy(() =>
+  import("./blocks/EntityCardBlock").then((mod) => ({ default: mod.EntityCardBlockView })),
+);
+const CardGridBlockView = lazy(() =>
+  import("./blocks/EntityCardBlock").then((mod) => ({ default: mod.CardGridBlockView })),
+);
+const MonitoringBlockCard = lazy(() =>
+  import("./blocks/ConsoleAnalyticsBlocks").then((mod) => ({ default: mod.MonitoringBlockCard })),
+);
+const StatsBlockCard = lazy(() =>
+  import("./blocks/ConsoleAnalyticsBlocks").then((mod) => ({ default: mod.StatsBlockCard })),
+);
 
 export interface MessageBlocksProps {
   message: Message;
@@ -128,13 +139,29 @@ function RichBlockRenderer({
 
   switch (block.type) {
     case "entity_card":
-      return <EntityCardBlockView block={block} config={config} compactLayout={compactLayout} />;
+      return (
+        <Suspense fallback={null}>
+          <EntityCardBlockView block={block} config={config} compactLayout={compactLayout} />
+        </Suspense>
+      );
     case "card_grid":
-      return <CardGridBlockView block={block} config={config} compactLayout={compactLayout} />;
+      return (
+        <Suspense fallback={null}>
+          <CardGridBlockView block={block} config={config} compactLayout={compactLayout} />
+        </Suspense>
+      );
     case "monitoring":
-      return <MonitoringBlockCard block={block} compactLayout={compactLayout} />;
+      return (
+        <Suspense fallback={null}>
+          <MonitoringBlockCard block={block} compactLayout={compactLayout} />
+        </Suspense>
+      );
     case "stats":
-      return <StatsBlockCard block={block} config={config} compactLayout={compactLayout} />;
+      return (
+        <Suspense fallback={null}>
+          <StatsBlockCard block={block} config={config} compactLayout={compactLayout} />
+        </Suspense>
+      );
     case "form":
       return (
         <InteractiveFormBlock

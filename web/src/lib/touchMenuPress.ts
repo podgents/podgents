@@ -1,165 +1,48 @@
 import { useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 
-const MOVE_CANCEL_PX = 8;
-const RECENT_TOUCH_MS = 600;
-const RECENT_MOUSE_MS = 400;
+const MOVE_CANCEL_PX = 8, RECENT_TOUCH_MS = 600, RECENT_MOUSE_MS = 400;
+interface TouchGesture { pointerId: number; startX: number; startY: number; moved: boolean; scrolled: boolean }
+export interface TouchMenuPressOptions { onInteractStart?: () => void; onInteractEnd?: () => void; onKeepOpen?: () => void }
 
-interface ActiveTouchGesture {
-  pointerId: number;
-  startX: number;
-  startY: number;
-  moved: boolean;
-  scrolled: boolean;
-}
-
-export interface TouchMenuPressOptions {
-  /** Called when an active pointer press starts inside the popover. */
-  onInteractStart?: () => void;
-  /** Called when the active pointer press ends, cancels, or the popover unmounts. */
-  onInteractEnd?: () => void;
-  /** Called on scroll activity inside the popover to cancel pending blur timers without locking interaction state. */
-  onKeepOpen?: () => void;
-}
-
-/**
- * Coordinates pointer, mouse, scroll, and click events for floating composer menus.
- *
- * Desktop mouse presses activate on mousedown with `preventDefault()` so the editor keeps focus,
- * while touch and pen interactions defer activation to click after verifying the gesture did not
- * drag or scroll the menu container. Window-level pointerup/pointercancel and unmount cleanup
- * guarantee interaction guards never stay stuck after momentum scrolls or immediate menu close.
- */
 export function useTouchSafeMenuPress(options?: TouchMenuPressOptions) {
-  const gestureRef = useRef<ActiveTouchGesture | null>(null);
-  const activePointerIdRef = useRef<number | null>(null);
-  const lastTouchDownAtRef = useRef(0);
-  const lastMouseHandledAtRef = useRef(0);
-  const suppressClickUntilRef = useRef(0);
-  const callbacksRef = useRef(options);
-  callbacksRef.current = options;
+  const st = useRef({ gesture: null as TouchGesture | null, pointerId: null as number | null, touchAt: 0, mouseAt: 0, suppressUntil: 0, cleanup: null as (() => void) | null });
+  const cbRef = useRef(options);
+  cbRef.current = options;
 
-  const suppressUpcomingClick = useCallback(() => {
-    suppressClickUntilRef.current = Date.now() + RECENT_MOUSE_MS;
+  const finishInteraction = useCallback(() => {
+    st.current.cleanup?.(); st.current.cleanup = null;
+    if (st.current.pointerId !== null) { st.current.pointerId = null; cbRef.current?.onInteractEnd?.(); }
   }, []);
+  useEffect(() => finishInteraction, [finishInteraction]);
 
-  const cleanupWindowListenersRef = useRef<(() => void) | null>(null);
-
-  const finishPointerInteraction = useCallback(() => {
-    cleanupWindowListenersRef.current?.();
-    cleanupWindowListenersRef.current = null;
-    if (activePointerIdRef.current !== null) {
-      activePointerIdRef.current = null;
-      callbacksRef.current?.onInteractEnd?.();
-    }
-  }, []);
-
-  useEffect(() => finishPointerInteraction, [finishPointerInteraction]);
-
-  const markScrolled = useCallback(() => {
-    if (gestureRef.current) {
-      gestureRef.current.scrolled = true;
-      suppressUpcomingClick();
-    }
-    callbacksRef.current?.onKeepOpen?.();
-  }, [suppressUpcomingClick]);
+  const finishGesture = useCallback((pointerId: number, cancelled: boolean) => {
+    const g = st.current.gesture;
+    if (g && pointerId === g.pointerId) { if (cancelled || g.moved || g.scrolled) st.current.suppressUntil = Date.now() + RECENT_MOUSE_MS; st.current.gesture = null; }
+    if (st.current.pointerId === pointerId) finishInteraction();
+  }, [finishInteraction]);
 
   const containerProps = {
-    onPointerDownCapture: (event: ReactPointerEvent<HTMLElement>) => {
-      cleanupWindowListenersRef.current?.();
-      cleanupWindowListenersRef.current = null;
-
-      activePointerIdRef.current = event.pointerId;
-      callbacksRef.current?.onInteractStart?.();
-
-      const onWindowEnd = (endEvent: PointerEvent) => {
-        if (activePointerIdRef.current !== null && endEvent.pointerId !== activePointerIdRef.current) return;
-        const gesture = gestureRef.current;
-        if (gesture && endEvent.pointerId === gesture.pointerId) {
-          if (endEvent.type === "pointercancel" || gesture.moved || gesture.scrolled) {
-            suppressUpcomingClick();
-          }
-          gestureRef.current = null;
-        }
-        finishPointerInteraction();
-      };
-
-      window.addEventListener("pointerup", onWindowEnd, true);
-      window.addEventListener("pointercancel", onWindowEnd, true);
-      cleanupWindowListenersRef.current = () => {
-        window.removeEventListener("pointerup", onWindowEnd, true);
-        window.removeEventListener("pointercancel", onWindowEnd, true);
-      };
-
-      if (event.pointerType === "mouse") {
-        lastTouchDownAtRef.current = 0;
-        gestureRef.current = null;
-        suppressClickUntilRef.current = 0;
-        return;
-      }
-      lastTouchDownAtRef.current = Date.now();
-      suppressClickUntilRef.current = 0;
-      gestureRef.current = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        moved: false,
-        scrolled: false,
-      };
+    onPointerDownCapture: (e: ReactPointerEvent<HTMLElement>) => {
+      st.current.cleanup?.(); st.current.cleanup = null; st.current.pointerId = e.pointerId; cbRef.current?.onInteractStart?.();
+      const onEnd = (end: PointerEvent) => { if (st.current.pointerId === null || end.pointerId === st.current.pointerId) finishGesture(end.pointerId, end.type === "pointercancel"); };
+      window.addEventListener("pointerup", onEnd, true); window.addEventListener("pointercancel", onEnd, true);
+      st.current.cleanup = () => { window.removeEventListener("pointerup", onEnd, true); window.removeEventListener("pointercancel", onEnd, true); };
+      st.current.suppressUntil = 0;
+      if (e.pointerType === "mouse") { st.current.touchAt = 0; st.current.gesture = null; return; }
+      st.current.touchAt = Date.now();
+      st.current.gesture = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false, scrolled: false };
     },
-    onPointerMoveCapture: (event: ReactPointerEvent<HTMLElement>) => {
-      const gesture = gestureRef.current;
-      if (!gesture || event.pointerId !== gesture.pointerId) return;
-      if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > MOVE_CANCEL_PX) {
-        gesture.moved = true;
-        suppressUpcomingClick();
-      }
+    onPointerMoveCapture: (e: ReactPointerEvent<HTMLElement>) => {
+      const g = st.current.gesture;
+      if (g && e.pointerId === g.pointerId && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > MOVE_CANCEL_PX) { g.moved = true; st.current.suppressUntil = Date.now() + RECENT_MOUSE_MS; }
     },
-    onPointerCancelCapture: (event: ReactPointerEvent<HTMLElement>) => {
-      const gesture = gestureRef.current;
-      if (gesture && event.pointerId === gesture.pointerId) {
-        gestureRef.current = null;
-        suppressUpcomingClick();
-      }
-      if (activePointerIdRef.current === event.pointerId) {
-        finishPointerInteraction();
-      }
-    },
-    onPointerUpCapture: (event: ReactPointerEvent<HTMLElement>) => {
-      const gesture = gestureRef.current;
-      if (gesture && event.pointerId === gesture.pointerId) {
-        if (gesture.moved || gesture.scrolled) {
-          suppressUpcomingClick();
-        }
-        gestureRef.current = null;
-      }
-      if (activePointerIdRef.current === event.pointerId) {
-        finishPointerInteraction();
-      }
-    },
-    onScrollCapture: markScrolled,
+    onPointerCancelCapture: (e: ReactPointerEvent<HTMLElement>) => finishGesture(e.pointerId, true),
+    onPointerUpCapture: (e: ReactPointerEvent<HTMLElement>) => finishGesture(e.pointerId, false),
+    onScrollCapture: () => { if (st.current.gesture) { st.current.gesture.scrolled = true; st.current.suppressUntil = Date.now() + RECENT_MOUSE_MS; } cbRef.current?.onKeepOpen?.(); },
   };
-
-  const itemProps = useCallback((action: () => void) => {
-    return {
-      onMouseDown: (event: ReactMouseEvent<HTMLElement>) => {
-        if (Date.now() - lastTouchDownAtRef.current < RECENT_TOUCH_MS) {
-          event.preventDefault();
-          return;
-        }
-        event.preventDefault();
-        lastMouseHandledAtRef.current = Date.now();
-        action();
-      },
-      onClick: () => {
-        if (Date.now() - lastMouseHandledAtRef.current < RECENT_MOUSE_MS) return;
-        if (Date.now() < suppressClickUntilRef.current) {
-          suppressClickUntilRef.current = 0;
-          return;
-        }
-        action();
-      },
-    };
-  }, []);
-
+  const itemProps = useCallback((action: () => void) => ({
+    onMouseDown: (e: ReactMouseEvent<HTMLElement>) => { e.preventDefault(); if (Date.now() - st.current.touchAt < RECENT_TOUCH_MS) return; st.current.mouseAt = Date.now(); action(); },
+    onClick: () => { const now = Date.now(); if (now - st.current.mouseAt < RECENT_MOUSE_MS) return; if (now < st.current.suppressUntil) { st.current.suppressUntil = 0; return; } action(); },
+  }), []);
   return { containerProps, itemProps };
 }

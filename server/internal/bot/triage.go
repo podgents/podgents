@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // ActiveTakeover enriches an open Bot human takeover card with agent/topic metadata and caller capabilities.
@@ -40,8 +40,7 @@ const activeTakeoverJoinsAndWhere = `
 		  )`
 
 // ListActiveTakeovers returns unexpired pending or in-control Bot takeover requests across the workspace
-// that are visible to the caller under both agent access and topic visibility rules, along with the total
-// matching count before applying limit. Passing limit <= 0 returns only the exact count.
+// visible to the caller, along with the total matching count before applying limit.
 func (s *Service) ListActiveTakeovers(ctx context.Context, workspaceID string, actor Actor, limit int) ([]ActiveTakeover, int, error) {
 	if _, err := uuid.Parse(actor.UserID); err != nil {
 		return []ActiveTakeover{}, 0, nil
@@ -52,17 +51,18 @@ func (s *Service) ListActiveTakeovers(ctx context.Context, workspaceID string, a
 	now := s.now().UTC()
 
 	if limit <= 0 {
-		var total int
-		if err := s.pool.QueryRow(ctx, `
+		total, err := sqlkit.QueryScalar[int](ctx, s.pool, `
 			SELECT COUNT(*)::int
 			FROM agent_bot_takeovers tk
-			`+activeTakeoverJoinsAndWhere, workspaceID, now, actor.UserID, actor.ManagesAny).Scan(&total); err != nil {
+			`+activeTakeoverJoinsAndWhere, workspaceID, now, actor.UserID, actor.ManagesAny)
+		if err != nil {
 			return nil, 0, unavailable()
 		}
 		return nil, total, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	total := 0
+	out, err := sqlkit.QueryAll(ctx, s.pool, `
 		SELECT `+takeoverSelectColumns+`,
 		       coalesce(a.name, ''), coalesce(a.avatar, ''),
 		       a.visibility, coalesce(a.created_by::text, ''),
@@ -70,48 +70,41 @@ func (s *Service) ListActiveTakeovers(ctx context.Context, workspaceID string, a
 		       COUNT(*) OVER()::int
 		`+takeoverFromClause+activeTakeoverJoinsAndWhere+`
 		ORDER BY tk.created_at DESC, tk.id::text ASC
-		LIMIT $5`, workspaceID, now, actor.UserID, actor.ManagesAny, limit)
+		LIMIT $5`,
+		func(sc sqlkit.Scanner) (ActiveTakeover, error) {
+			var item ActiveTakeover
+			var agentVisibility, agentCreatedBy string
+			if err := sc.Scan(
+				&item.ID, &item.WorkspaceID, &item.AgentID, &item.TopicID,
+				&item.RunID, &item.MessageID,
+				&item.Reason, &item.TargetURL, &item.SessionName, &item.Status,
+				&item.ControllerUserID, &item.ControllerName,
+				&item.ResolvedByUserID, &item.ResolvedByName,
+				&item.Note, &item.ResumeWakeupID, &item.Provenance,
+				&item.CreatedByKind, &item.CreatedByID, &item.OriginUserID,
+				&item.Version, &item.ExpiresAt, &item.TakenOverAt, &item.ResolvedAt,
+				&item.CreatedAt, &item.UpdatedAt,
+				&item.AgentName, &item.AgentAvatar,
+				&agentVisibility, &agentCreatedBy,
+				&item.TopicTitle,
+				&total,
+			); err != nil {
+				return ActiveTakeover{}, err
+			}
+			item.ExpiresAt = item.ExpiresAt.UTC()
+			item.TakenOverAt = utcPtr(item.TakenOverAt)
+			item.ResolvedAt = utcPtr(item.ResolvedAt)
+			item.CreatedAt = item.CreatedAt.UTC()
+			item.UpdatedAt = item.UpdatedAt.UTC()
+
+			canUse := agentVisibility == "public" || agentCreatedBy == actor.UserID
+			canManage := actor.ManagesAny || agentCreatedBy == actor.UserID
+			controlledByOther := item.Status == TakeoverInControl && item.ControllerUserID != "" && item.ControllerUserID != actor.UserID
+			item.CanManage = canManage
+			item.CanAct = actor.Kind == "user" && canUse && (!controlledByOther || canManage)
+			return item, nil
+		}, workspaceID, now, actor.UserID, actor.ManagesAny, limit)
 	if err != nil {
-		return nil, 0, unavailable()
-	}
-	defer rows.Close()
-
-	out := make([]ActiveTakeover, 0)
-	total := 0
-	for rows.Next() {
-		var item ActiveTakeover
-		var agentVisibility, agentCreatedBy string
-		if err := rows.Scan(
-			&item.ID, &item.WorkspaceID, &item.AgentID, &item.TopicID,
-			&item.RunID, &item.MessageID,
-			&item.Reason, &item.TargetURL, &item.SessionName, &item.Status,
-			&item.ControllerUserID, &item.ControllerName,
-			&item.ResolvedByUserID, &item.ResolvedByName,
-			&item.Note, &item.ResumeWakeupID, &item.Provenance,
-			&item.CreatedByKind, &item.CreatedByID, &item.OriginUserID,
-			&item.Version, &item.ExpiresAt, &item.TakenOverAt, &item.ResolvedAt,
-			&item.CreatedAt, &item.UpdatedAt,
-			&item.AgentName, &item.AgentAvatar,
-			&agentVisibility, &agentCreatedBy,
-			&item.TopicTitle,
-			&total,
-		); err != nil {
-			return nil, 0, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		item.ExpiresAt = item.ExpiresAt.UTC()
-		item.TakenOverAt = utcPtr(item.TakenOverAt)
-		item.ResolvedAt = utcPtr(item.ResolvedAt)
-		item.CreatedAt = item.CreatedAt.UTC()
-		item.UpdatedAt = item.UpdatedAt.UTC()
-
-		canUse := agentVisibility == "public" || agentCreatedBy == actor.UserID
-		canManage := actor.ManagesAny || agentCreatedBy == actor.UserID
-		controlledByOther := item.Status == TakeoverInControl && item.ControllerUserID != "" && item.ControllerUserID != actor.UserID
-		item.CanManage = canManage
-		item.CanAct = actor.Kind == "user" && canUse && (!controlledByOther || canManage)
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, 0, unavailable()
 	}
 	return out, total, nil

@@ -5,103 +5,55 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/field"
-	"github.com/podgents/podgents/server/internal/identity"
 )
 
-// handleListFields returns workspace custom field definitions (readable by members).
+// handleListFields returns workspace custom field definitions.
 func (s *Server) handleListFields(w http.ResponseWriter, r *http.Request) {
-	if s.Fields == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	items, err := s.Fields.List(r.Context(), pathParam(r, "workspace_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	start, end, ok := s.pageSlice(w, r, len(items))
+	wsID, _, ok := s.guard(w, r, s.Fields != nil, "")
 	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items[start:end])
+	items, err := s.Fields.List(r.Context(), wsID)
+	respondPaged(s, w, r, items, err)
 }
 
-// handleCreateField creates a field definition; superadmin/admin only.
+// handleCreateField creates a custom field definition.
 func (s *Server) handleCreateField(w http.ResponseWriter, r *http.Request) {
-	if s.Fields == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Fields != nil, v1.PermFieldDefine)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermFieldDefine, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[field.Write](s, w, r)
+	if !ok {
 		return
 	}
-	var body field.Write
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Fields.Create(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body,
-		identity.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, item)
+	item, err := s.Fields.Create(r.Context(), wsID, principal.UserID, body, reqMeta(r))
+	s.respondCreated(w, r, item, err)
 }
 
-// handleUpdateField updates a definition; existing values stay as snapshots and are not rewritten.
+// handleUpdateField updates a field definition while keeping existing snapshots intact.
 func (s *Server) handleUpdateField(w http.ResponseWriter, r *http.Request) {
-	if s.Fields == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Fields != nil, v1.PermFieldDefine)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermFieldDefine, ""); err != nil {
-		s.failErr(w, r, err)
+	ifMatch, ok := s.parseIfMatch(w, r)
+	if !ok {
 		return
 	}
-	ifMatch, err := ifMatchVersion(r)
-	if err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[field.Update](s, w, r)
+	if !ok {
 		return
 	}
-	var body field.Update
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Fields.Update(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		pathParam(r, "field_id"), body, ifMatch,
-		identity.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Fields.Update(r.Context(), wsID, principal.UserID, pathParam(r, "field_id"), body, ifMatch, reqMeta(r))
+	s.respondOK(w, r, item, err)
 }
 
-// handleDeleteField soft-deletes a definition; existing values and snapshots are kept.
+// handleDeleteField soft-deletes a field definition while keeping existing snapshots.
 func (s *Server) handleDeleteField(w http.ResponseWriter, r *http.Request) {
-	if s.Fields == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Fields != nil, v1.PermFieldDefine)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermFieldDefine, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Fields.Delete(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		pathParam(r, "field_id"),
-		identity.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())}); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Fields.Delete(r.Context(), wsID, principal.UserID, pathParam(r, "field_id"), reqMeta(r)))
 }

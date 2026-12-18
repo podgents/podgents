@@ -1,937 +1,334 @@
-import type { Run, RunAttempt, RunFileChange, RunFileChanges, RunToolCall } from "./conversation";
 import { splitToolText, stepDurationMs, type RunLogStep } from "@/components/topics/runLogSteps";
+import type { Run, RunAttempt, RunFileChange, RunFileChanges, RunToolCall } from "./conversation";
 
-/**
- * Pure domain helpers for incremental change review, tool-call latency waterfalls,
- * review checkpoints, and source-attributed draft citations.
- */
+/** Incremental file review, checkpoint persistence, tool-call latency waterfalls, and citations. */
 
-export interface ReviewRound {
-  /** 1-based completion-order index among runs that recorded file changes in this topic. */
-  index: number;
-  run: Run;
-  attempt: RunAttempt;
-  changes: RunFileChanges;
-  /** Stable completion timestamp used for ordering concurrent runs. */
-  completedAt: string;
-  fileCount: number;
-  totalAdded: number;
-  totalRemoved: number;
-}
-
+export interface ReviewRound { index: number; run: Run; attempt: RunAttempt; changes: RunFileChanges; completedAt: string; fileCount: number; totalAdded: number; totalRemoved: number; }
 export type IncrementalFileStatus = "new" | "updated";
-
-export interface IncrementalFileEntry {
-  path: string;
-  fromPath?: string;
-  added: number;
-  removed: number;
-  binary: boolean;
-  untracked: boolean;
-  /** Whether the file was newly introduced after the baseline or re-edited since the baseline. */
-  status: IncrementalFileStatus;
-  /** Number of rounds in the active window that touched this path. */
-  touches: number;
-  /** Distinct chronological round indices in the active window that modified this path. */
-  roundIndices: number[];
-  /** Distinct agent IDs in the active window that modified this path. */
-  agentIds: string[];
-  /** Most recent round index (1-based) in the active window that modified this path. */
-  latestRoundIndex: number;
-  /** Most recent run ID in the active window that modified this path. */
-  latestRunId: string;
-  /** Most recent agent ID in the active window that modified this path. */
-  latestAgentId: string;
-  /** Previous line additions/removals up through the baseline, when status is "updated". */
-  priorAdded?: number;
-  priorRemoved?: number;
-}
-
-export interface IncrementalReviewSummary {
-  mode: "incremental" | "all";
-  targetRound: ReviewRound | null;
-  baselineRound: ReviewRound | null;
-  /** True when the saved review checkpoint is not present in the loaded run window. */
-  checkpointMissing: boolean;
-  /** True when every round up to the target has already been reviewed in the saved checkpoint. */
-  upToDate: boolean;
-  /** Rounds included in the current view window (completion order). */
-  includedRounds: ReviewRound[];
-  files: IncrementalFileEntry[];
-  totalAdded: number;
-  totalRemoved: number;
-  newFileCount: number;
-  updatedFileCount: number;
-  truncated: boolean;
-}
-
-export interface ReviewCheckpoint {
-  runId: string;
-  reviewedAt: string;
-  base?: string;
-  /** Exact set of run IDs already reviewed when this checkpoint was recorded (prevents concurrent-run omissions). */
-  reviewedRunIds?: string[];
-}
-
 export type WaterfallStatus = "ok" | "error" | "running" | "denied";
 export type WaterfallTimingMode = "timeline" | "duration";
-
+export interface IncrementalFileEntry {
+  path: string; fromPath?: string; added: number; removed: number; binary: boolean; untracked: boolean; status: IncrementalFileStatus;
+  touches: number; roundIndices: number[]; agentIds: string[]; latestRoundIndex: number; latestRunId: string; latestAgentId: string;
+  priorAdded?: number; priorRemoved?: number;
+}
+export interface IncrementalReviewSummary {
+  mode: "incremental" | "all"; targetRound: ReviewRound | null; baselineRound: ReviewRound | null; checkpointMissing: boolean;
+  upToDate: boolean; includedRounds: ReviewRound[]; files: IncrementalFileEntry[]; totalAdded: number; totalRemoved: number;
+  newFileCount: number; updatedFileCount: number; truncated: boolean;
+}
+export interface ReviewCheckpoint { runId: string; reviewedAt: string; base?: string; reviewedRunIds?: string[]; }
 export interface WaterfallItem {
-  key: string;
-  index: number;
-  name: string;
-  summary?: string;
-  status: WaterfallStatus;
-  rawStatus?: string;
-  startMs: number;
-  durationMs: number;
-  offsetPct: number;
-  widthPct: number;
-  isSlow: boolean;
-  argsDigest?: string;
-  resultDigest?: string;
-  output?: string;
+  key: string; index: number; name: string; summary?: string; status: WaterfallStatus; rawStatus?: string; startMs: number;
+  durationMs: number; offsetPct: number; widthPct: number; isSlow: boolean; argsDigest?: string; resultDigest?: string; output?: string;
 }
-
 export interface WaterfallSummary {
-  items: WaterfallItem[];
-  totalSpanMs: number;
-  totalToolMs: number;
-  failedCount: number;
-  slowestMs: number;
-  /** "timeline" plots real start offsets from logs (showing concurrency); "duration" plots durations from 0%. */
-  timingMode: WaterfallTimingMode;
-  source: "structured" | "merged" | "logs";
+  items: WaterfallItem[]; totalSpanMs: number; totalToolMs: number; failedCount: number; slowestMs: number;
+  timingMode: WaterfallTimingMode; source: "structured" | "merged" | "logs";
 }
 
-const CHECKPOINT_PREFIX = "podgents.reviewCheckpoint.";
-const FAILURE_STATUSES = new Set(["failed", "error", "errored", "timeout", "timed_out"]);
-const DENIED_STATUSES = new Set(["denied", "rejected", "blocked"]);
-const RUNNING_STATUSES = new Set(["running", "pending", "in_progress"]);
-const SLOW_DURATION_MS = 3000;
-const SLOW_SHARE_RATIO = 0.3;
+// Checkpoint localStorage & pub/sub
+const CP_PREFIX = "podgents.reviewCheckpoint.";
+const cpListeners = new Map<string, Set<() => void>>();
 
-const checkpointListeners = new Map<string, Set<() => void>>();
-
-function checkpointKey(scope: string): string {
-  return `${CHECKPOINT_PREFIX}${scope}`;
-}
-
-/** Pads RFC3339 fractional seconds to 9 digits so lexicographical comparison matches chronological order. */
-function normalizeTimestamp(raw: string): string {
-  return raw.replace(/(?:\.(\d+))?Z$/, (_match, fraction: string | undefined) => `.${(fraction ?? "").padEnd(9, "0")}Z`);
-}
-
-/** Builds a storage scope key for a topic's review checkpoint. */
-export function reviewCheckpointScope(workspaceId: string | undefined, topicId: string): string {
-  return `${workspaceId ?? "default"}:${topicId}`;
-}
-
-/** Reads the last reviewed run checkpoint for a topic. */
+export const reviewCheckpointScope = (workspaceId: string | undefined, topicId: string): string => `${workspaceId ?? "default"}:${topicId}`;
 export function readReviewCheckpoint(scope: string): ReviewCheckpoint | null {
   try {
-    const raw = window.localStorage.getItem(checkpointKey(scope));
+    const raw = window.localStorage.getItem(`${CP_PREFIX}${scope}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ReviewCheckpoint>;
-    if (!parsed || typeof parsed.runId !== "string" || !parsed.runId) return null;
-    const reviewedRunIds = Array.isArray(parsed.reviewedRunIds)
-      ? parsed.reviewedRunIds.filter((id): id is string => typeof id === "string" && id.length > 0)
-      : undefined;
-    return {
-      runId: parsed.runId,
-      reviewedAt: typeof parsed.reviewedAt === "string" ? parsed.reviewedAt : new Date().toISOString(),
-      base: typeof parsed.base === "string" ? parsed.base : undefined,
-      ...(reviewedRunIds && reviewedRunIds.length > 0 ? { reviewedRunIds } : {}),
-    };
-  } catch {
-    return null;
-  }
+    const p = JSON.parse(raw) as Partial<ReviewCheckpoint>;
+    if (!p || typeof p.runId !== "string" || !p.runId) return null;
+    const ids = Array.isArray(p.reviewedRunIds) ? p.reviewedRunIds.filter((id): id is string => typeof id === "string" && id.length > 0) : undefined;
+    return { runId: p.runId, reviewedAt: typeof p.reviewedAt === "string" ? p.reviewedAt : new Date().toISOString(), base: typeof p.base === "string" ? p.base : undefined, ...(ids?.length ? { reviewedRunIds: ids } : {}) };
+  } catch { return null; }
 }
-
-/** Persists the last reviewed run checkpoint and notifies in-page listeners. */
 export function writeReviewCheckpoint(scope: string, checkpoint: ReviewCheckpoint | null): void {
   try {
-    if (checkpoint) {
-      window.localStorage.setItem(checkpointKey(scope), JSON.stringify(checkpoint));
-    } else {
-      window.localStorage.removeItem(checkpointKey(scope));
-    }
-  } catch {
-    /* Storage unavailable in private mode or quota exceeded */
-  }
-  const listeners = checkpointListeners.get(scope);
-  if (listeners) {
-    for (const listener of listeners) listener();
-  }
+    if (checkpoint) window.localStorage.setItem(`${CP_PREFIX}${scope}`, JSON.stringify(checkpoint));
+    else window.localStorage.removeItem(`${CP_PREFIX}${scope}`);
+  } catch { /* Storage unavailable */ }
+  cpListeners.get(scope)?.forEach((fn) => fn());
 }
-
-/** Subscribes to review checkpoint updates for the given topic scope. */
 export function subscribeReviewCheckpoint(scope: string, listener: () => void): () => void {
-  let set = checkpointListeners.get(scope);
-  if (!set) {
-    set = new Set();
-    checkpointListeners.set(scope, set);
-  }
+  let set = cpListeners.get(scope);
+  if (!set) cpListeners.set(scope, (set = new Set()));
   set.add(listener);
-  return () => {
-    const current = checkpointListeners.get(scope);
-    if (!current) return;
-    current.delete(listener);
-    if (current.size === 0) checkpointListeners.delete(scope);
-  };
+  return () => { const cur = cpListeners.get(scope); cur?.delete(listener); if (cur && !cur.size) cpListeners.delete(scope); };
 }
-
-/**
- * Creates a checkpoint snapshot:
- * - On the first checkpoint (no `previous`), establishes the baseline through `targetRunId`.
- * - On subsequent checkpoints, merges only the exact `includedRounds` shown to the reviewer so
- *   skipped intermediate rounds remain unreviewed.
- */
 export function createReviewCheckpoint(
-  includedRounds: readonly ReviewRound[],
-  targetRunId: string,
-  previous?: ReviewCheckpoint | null,
-  base?: string,
-  allRounds?: readonly ReviewRound[],
+  included: readonly ReviewRound[], targetRunId: string, prev?: ReviewCheckpoint | null, base?: string, allRounds?: readonly ReviewRound[],
 ): ReviewCheckpoint {
-  const reviewed = new Set<string>(previous?.reviewedRunIds ?? []);
-  if (previous?.runId) reviewed.add(previous.runId);
-  if (!previous && allRounds && allRounds.length > 0) {
-    const targetIdx = allRounds.findIndex((round) => round.run.id === targetRunId);
-    const end = targetIdx >= 0 ? targetIdx : allRounds.length - 1;
-    for (let i = 0; i <= end; i += 1) {
-      reviewed.add(allRounds[i]!.run.id);
-    }
-  } else {
-    for (const round of includedRounds) {
-      reviewed.add(round.run.id);
-    }
-  }
+  const reviewed = new Set<string>(prev?.reviewedRunIds ?? []);
+  if (prev?.runId) reviewed.add(prev.runId);
+  if (!prev && allRounds?.length) {
+    const idx = allRounds.findIndex((r) => r.run.id === targetRunId);
+    for (let i = 0; i <= (idx >= 0 ? idx : allRounds.length - 1); i += 1) reviewed.add(allRounds[i]!.run.id);
+  } else for (const r of included) reviewed.add(r.run.id);
   reviewed.add(targetRunId);
-  return {
-    runId: targetRunId,
-    reviewedAt: new Date().toISOString(),
-    base,
-    reviewedRunIds: [...reviewed],
-  };
+  return { runId: targetRunId, reviewedAt: new Date().toISOString(), base, reviewedRunIds: [...reviewed] };
 }
+export const isCheckpointOutsideWindow = (rounds: readonly ReviewRound[], cp: ReviewCheckpoint | null): boolean =>
+  Boolean(cp && !rounds.some((r) => r.run.id === cp.runId));
 
-/** Selects the primary attempt for a run: prefers current_attempt_id, otherwise the last attempt. */
+// Review rounds and incremental diff
+const normTs = (raw: string) => raw.replace(/(?:\.(\d+))?Z$/, (_m, f: string | undefined) => `.${(f ?? "").padEnd(9, "0")}Z`);
 export function latestAttemptOf(run: Run): RunAttempt | undefined {
-  const attempts = run.attempts ?? [];
-  if (attempts.length === 0) return undefined;
-  if (run.current_attempt_id) {
-    const matched = attempts.find((item) => item.attempt_id === run.current_attempt_id);
-    if (matched) return matched;
-  }
-  return attempts[attempts.length - 1];
+  const list = run.attempts ?? [];
+  return (run.current_attempt_id && list.find((a) => a.attempt_id === run.current_attempt_id)) || list[list.length - 1];
 }
-
-/** Returns the latest attempt that reported file_changes along with those stats. */
 export function fileChangesOf(run: Run): { attempt: RunAttempt; changes: RunFileChanges } | null {
-  const attempts = run.attempts ?? [];
-  for (let i = attempts.length - 1; i >= 0; i -= 1) {
-    const attempt = attempts[i];
-    if (attempt?.file_changes) {
-      return { attempt, changes: attempt.file_changes };
-    }
+  for (let i = (run.attempts?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const a = run.attempts![i];
+    if (a?.file_changes) return { attempt: a, changes: a.file_changes };
   }
   return null;
 }
-
-/** Returns structured tool calls from the latest attempt that recorded them. */
 export function toolCallsOf(run: Run): RunToolCall[] {
-  const attempts = run.attempts ?? [];
-  for (let i = attempts.length - 1; i >= 0; i -= 1) {
-    const attempt = attempts[i];
-    if (attempt?.tool_calls && attempt.tool_calls.length > 0) {
-      return attempt.tool_calls;
-    }
+  for (let i = (run.attempts?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const tc = run.attempts![i]?.tool_calls;
+    if (tc?.length) return tc;
   }
   return [];
 }
+export const runCompletedAt = (run: Run, attempt?: RunAttempt): string => attempt?.finished_at || run.updated_at || run.created_at;
 
-/** Resolves a stable completion timestamp for ordering runs so late-finishing concurrent runs appear after earlier completions. */
-export function runCompletedAt(run: Run, attempt?: RunAttempt): string {
-  return attempt?.finished_at || run.updated_at || run.created_at;
-}
-
-/** Orders topic runs by completion time (tie-broken by run ID) and extracts rounds carrying file change items. */
 export function buildReviewRounds(runs: readonly Run[]): ReviewRound[] {
-  const candidates: Array<{ run: Run; attempt: RunAttempt; changes: RunFileChanges; completedAt: string }> = [];
+  const rows: Array<{ run: Run; attempt: RunAttempt; changes: RunFileChanges; completedAt: string; key: string }> = [];
   for (const run of runs) {
     const found = fileChangesOf(run);
-    if (!found) continue;
-    const { attempt, changes } = found;
-    if (changes.items.length === 0) continue;
-    candidates.push({
-      run,
-      attempt,
-      changes,
-      completedAt: runCompletedAt(run, attempt),
-    });
+    if (!found || !found.changes.items.length) continue;
+    const completedAt = runCompletedAt(run, found.attempt);
+    rows.push({ run, attempt: found.attempt, changes: found.changes, completedAt, key: normTs(completedAt) });
   }
-
-  candidates.sort((a, b) => {
-    const cmp = normalizeTimestamp(a.completedAt).localeCompare(normalizeTimestamp(b.completedAt));
-    return cmp !== 0 ? cmp : a.run.id.localeCompare(b.run.id);
-  });
-
-  return candidates.map((entry, idx) => ({
-    index: idx + 1,
-    run: entry.run,
-    attempt: entry.attempt,
-    changes: entry.changes,
-    completedAt: entry.completedAt,
-    fileCount: entry.changes.items.length,
-    totalAdded: entry.changes.total_added,
-    totalRemoved: entry.changes.total_removed,
+  rows.sort((a, b) => a.key.localeCompare(b.key) || a.run.id.localeCompare(b.run.id));
+  return rows.map((c, i) => ({
+    index: i + 1, run: c.run, attempt: c.attempt, changes: c.changes, completedAt: c.completedAt,
+    fileCount: c.changes.items.length, totalAdded: c.changes.total_added, totalRemoved: c.changes.total_removed,
   }));
 }
 
-/** Reports whether the saved review checkpoint falls outside the currently loaded rounds window. */
-export function isCheckpointOutsideWindow(
-  rounds: readonly ReviewRound[],
-  checkpoint: ReviewCheckpoint | null,
-): boolean {
-  if (!checkpoint) return false;
-  return !rounds.some((round) => round.run.id === checkpoint.runId);
-}
-
-/** Resolves the default baseline round ID: returns null if the saved checkpoint is outside the loaded window (never silently drops intermediate rounds). */
-export function resolveDefaultBaselineId(
-  rounds: readonly ReviewRound[],
-  targetRunId: string | null,
-  checkpoint: ReviewCheckpoint | null,
-): string | null {
-  if (rounds.length === 0 || !targetRunId) return null;
-  const targetIdx = rounds.findIndex((round) => round.run.id === targetRunId);
-  if (targetIdx < 0) return null;
-
-  if (checkpoint) {
-    const cpIdx = rounds.findIndex((round) => round.run.id === checkpoint.runId);
-    if (cpIdx < 0) return null;
-    if (cpIdx <= targetIdx) return rounds[cpIdx]!.run.id;
+export function resolveDefaultBaselineId(rounds: readonly ReviewRound[], targetRunId: string | null, cp: ReviewCheckpoint | null): string | null {
+  if (!rounds.length || !targetRunId) return null;
+  const tIdx = rounds.findIndex((r) => r.run.id === targetRunId);
+  if (tIdx < 0) return null;
+  if (cp) {
+    const cIdx = rounds.findIndex((r) => r.run.id === cp.runId);
+    if (cIdx < 0) return null;
+    if (cIdx <= tIdx) return rounds[cIdx]!.run.id;
   }
-
-  if (targetIdx === 0) return null;
-  return rounds[targetIdx - 1]!.run.id;
+  return tIdx > 0 ? rounds[tIdx - 1]!.run.id : null;
 }
 
-function addFileChangeToMap(
-  map: Map<string, IncrementalFileEntry>,
-  item: RunFileChange,
-  round: ReviewRound,
-  priorMap: Map<string, { added: number; removed: number }> | null,
-) {
-  const existing = map.get(item.path);
-  const prior = priorMap?.get(item.path);
-  if (!existing) {
-    map.set(item.path, {
-      path: item.path,
-      fromPath: item.from_path,
-      added: item.added,
-      removed: item.removed,
-      binary: Boolean(item.binary),
-      untracked: Boolean(item.untracked),
-      status: prior ? "updated" : "new",
-      touches: 1,
-      roundIndices: [round.index],
-      agentIds: [round.run.agent_id],
-      latestRoundIndex: round.index,
-      latestRunId: round.run.id,
-      latestAgentId: round.run.agent_id,
-      ...(prior ? { priorAdded: prior.added, priorRemoved: prior.removed } : {}),
-    });
-    return;
-  }
-
-  existing.added += item.added;
-  existing.removed += item.removed;
-  existing.binary = existing.binary || Boolean(item.binary);
-  existing.untracked = existing.untracked && Boolean(item.untracked);
-  if (item.from_path && !existing.fromPath) existing.fromPath = item.from_path;
-  existing.touches += 1;
-  if (!existing.roundIndices.includes(round.index)) existing.roundIndices.push(round.index);
-  if (!existing.agentIds.includes(round.run.agent_id)) existing.agentIds.push(round.run.agent_id);
-  existing.latestRoundIndex = round.index;
-  existing.latestRunId = round.run.id;
-  existing.latestAgentId = round.run.agent_id;
-}
-
-/**
- * Computes the incremental or cumulative file change view up to `targetRunId`.
- *
- * When `checkpoint` is active in incremental mode:
- * - If the checkpoint is outside the loaded run window, `checkpointMissing` is flagged and all loaded rounds
- *   up to the target are shown rather than silently falling back to the previous round.
- * - If the checkpoint records `reviewedRunIds`, every round not in that set is included in the delta so
- *   concurrent runs that started earlier and finished later are never missed.
- */
 export function computeIncrementalReview(
   rounds: readonly ReviewRound[],
-  options: {
-    mode: "incremental" | "all";
-    targetRunId?: string | null;
-    baselineRunId?: string | null;
-    checkpoint?: ReviewCheckpoint | null;
-    /** When true and no explicit baselineRunId override is set, evaluates against `checkpoint` membership. */
-    useCheckpoint?: boolean;
-  },
+  options: { mode: "incremental" | "all"; targetRunId?: string | null; baselineRunId?: string | null; checkpoint?: ReviewCheckpoint | null; useCheckpoint?: boolean },
 ): IncrementalReviewSummary {
-  if (rounds.length === 0) {
-    return {
-      mode: options.mode,
-      targetRound: null,
-      baselineRound: null,
-      checkpointMissing: Boolean(options.checkpoint),
-      upToDate: false,
-      includedRounds: [],
-      files: [],
-      totalAdded: 0,
-      totalRemoved: 0,
-      newFileCount: 0,
-      updatedFileCount: 0,
-      truncated: false,
-    };
+  if (!rounds.length) {
+    return { mode: options.mode, targetRound: null, baselineRound: null, checkpointMissing: Boolean(options.checkpoint), upToDate: false, includedRounds: [], files: [], totalAdded: 0, totalRemoved: 0, newFileCount: 0, updatedFileCount: 0, truncated: false };
   }
-
-  const targetIdx = options.targetRunId
-    ? rounds.findIndex((round) => round.run.id === options.targetRunId)
-    : rounds.length - 1;
-  const safeTargetIdx = targetIdx >= 0 ? targetIdx : rounds.length - 1;
-  const targetRound = rounds[safeTargetIdx]!;
-  const scopedRounds = rounds.slice(0, safeTargetIdx + 1);
-
-  let baselineRound: ReviewRound | null = null;
-  let priorRounds: ReviewRound[] = [];
-  let includedRounds: ReviewRound[] = scopedRounds;
-  let checkpointMissing = false;
-  let upToDate = false;
+  const foundIdx = options.targetRunId ? rounds.findIndex((r) => r.run.id === options.targetRunId) : rounds.length - 1;
+  const targetIdx = foundIdx >= 0 ? foundIdx : rounds.length - 1;
+  const targetRound = rounds[targetIdx]!, scoped = rounds.slice(0, targetIdx + 1);
+  let baselineRound: ReviewRound | null = null, priorRounds: ReviewRound[] = [], includedRounds: ReviewRound[] = scoped, checkpointMissing = false, upToDate = false;
 
   if (options.mode === "incremental") {
-    const checkpoint = options.checkpoint ?? null;
-    const usingCheckpoint = Boolean(options.useCheckpoint && checkpoint);
-
-    if (usingCheckpoint && checkpoint) {
-      const cpIdx = scopedRounds.findIndex((round) => round.run.id === checkpoint.runId);
+    const cp = options.useCheckpoint ? options.checkpoint ?? null : null;
+    if (cp) {
+      const cpIdx = scoped.findIndex((r) => r.run.id === cp.runId);
       if (cpIdx < 0) {
-        // Checkpoint is outside the loaded window (or after the inspected run): never silently fall back.
-        const cpInAll = rounds.findIndex((round) => round.run.id === checkpoint.runId);
-        if (cpInAll < 0) {
-          checkpointMissing = true;
-          priorRounds = [];
-          includedRounds = scopedRounds;
-        } else {
-          // Inspected run is older than the checkpoint: compare against its immediate predecessor if any.
-          const fallbackIdx = safeTargetIdx > 0 ? safeTargetIdx - 1 : -1;
-          baselineRound = fallbackIdx >= 0 ? scopedRounds[fallbackIdx]! : null;
-          priorRounds = fallbackIdx >= 0 ? scopedRounds.slice(0, fallbackIdx + 1) : [];
-          includedRounds = fallbackIdx >= 0 ? scopedRounds.slice(fallbackIdx + 1) : scopedRounds;
-        }
+        if (!rounds.some((r) => r.run.id === cp.runId)) checkpointMissing = true;
+        else if (targetIdx > 0) { baselineRound = scoped[targetIdx - 1]!; priorRounds = scoped.slice(0, targetIdx); includedRounds = scoped.slice(targetIdx); }
       } else {
-        baselineRound = scopedRounds[cpIdx]!;
-        if (checkpoint.reviewedRunIds && checkpoint.reviewedRunIds.length > 0) {
-          const reviewedSet = new Set(checkpoint.reviewedRunIds);
-          reviewedSet.add(checkpoint.runId);
-          priorRounds = scopedRounds.filter((round) => reviewedSet.has(round.run.id));
-          includedRounds = scopedRounds.filter((round) => !reviewedSet.has(round.run.id));
-        } else {
-          priorRounds = scopedRounds.slice(0, cpIdx + 1);
-          includedRounds = scopedRounds.slice(cpIdx + 1);
-        }
-        upToDate = includedRounds.length === 0;
+        baselineRound = scoped[cpIdx]!;
+        if (cp.reviewedRunIds?.length) {
+          const rev = new Set(cp.reviewedRunIds); rev.add(cp.runId);
+          priorRounds = scoped.filter((r) => rev.has(r.run.id));
+          includedRounds = scoped.filter((r) => !rev.has(r.run.id));
+        } else { priorRounds = scoped.slice(0, cpIdx + 1); includedRounds = scoped.slice(cpIdx + 1); }
+        upToDate = !includedRounds.length;
       }
     } else if (options.baselineRunId) {
-      const idx = scopedRounds.findIndex((round) => round.run.id === options.baselineRunId);
-      if (idx >= 0 && idx < safeTargetIdx) {
-        baselineRound = scopedRounds[idx]!;
-        priorRounds = scopedRounds.slice(0, idx + 1);
-        includedRounds = scopedRounds.slice(idx + 1);
-      }
+      const idx = scoped.findIndex((r) => r.run.id === options.baselineRunId);
+      if (idx >= 0 && idx < targetIdx) { baselineRound = scoped[idx]!; priorRounds = scoped.slice(0, idx + 1); includedRounds = scoped.slice(idx + 1); }
     }
   }
 
   const priorFiles = new Map<string, { added: number; removed: number }>();
-  for (const round of priorRounds) {
-    for (const item of round.changes.items) {
-      const prev = priorFiles.get(item.path);
-      if (prev) {
-        prev.added += item.added;
-        prev.removed += item.removed;
+  for (const r of priorRounds) for (const it of r.changes.items) {
+    const p = priorFiles.get(it.path);
+    if (p) { p.added += it.added; p.removed += it.removed; } else priorFiles.set(it.path, { added: it.added, removed: it.removed });
+  }
+  const fileMap = new Map<string, IncrementalFileEntry>();
+  let truncated = false;
+  const hasPrior = priorRounds.length > 0;
+  for (const r of includedRounds) {
+    if (r.changes.truncated) truncated = true;
+    for (const it of r.changes.items as RunFileChange[]) {
+      const ex = fileMap.get(it.path);
+      if (!ex) {
+        const prior = hasPrior ? priorFiles.get(it.path) : undefined;
+        fileMap.set(it.path, {
+          path: it.path, fromPath: it.from_path, added: it.added, removed: it.removed, binary: Boolean(it.binary), untracked: Boolean(it.untracked),
+          status: prior ? "updated" : "new", touches: 1, roundIndices: [r.index], agentIds: [r.run.agent_id],
+          latestRoundIndex: r.index, latestRunId: r.run.id, latestAgentId: r.run.agent_id, ...(prior ? { priorAdded: prior.added, priorRemoved: prior.removed } : {}),
+        });
       } else {
-        priorFiles.set(item.path, { added: item.added, removed: item.removed });
+        ex.added += it.added; ex.removed += it.removed; ex.binary ||= Boolean(it.binary); ex.untracked &&= Boolean(it.untracked);
+        if (it.from_path && !ex.fromPath) ex.fromPath = it.from_path;
+        ex.touches += 1;
+        if (!ex.roundIndices.includes(r.index)) ex.roundIndices.push(r.index);
+        if (!ex.agentIds.includes(r.run.agent_id)) ex.agentIds.push(r.run.agent_id);
+        ex.latestRoundIndex = r.index; ex.latestRunId = r.run.id; ex.latestAgentId = r.run.agent_id;
       }
     }
   }
-
-  const fileMap = new Map<string, IncrementalFileEntry>();
-  let truncated = false;
-  for (const round of includedRounds) {
-    if (round.changes.truncated) truncated = true;
-    for (const item of round.changes.items) {
-      addFileChangeToMap(fileMap, item, round, priorRounds.length > 0 ? priorFiles : null);
-    }
-  }
-
-  const files = [...fileMap.values()].sort((a, b) => {
-    if (priorRounds.length > 0 && a.status !== b.status) {
-      return a.status === "new" ? -1 : 1;
-    }
-    const deltaDiff = b.added + b.removed - (a.added + a.removed);
-    if (deltaDiff !== 0) return deltaDiff;
-    return a.path.localeCompare(b.path);
-  });
-
-  let totalAdded = 0;
-  let totalRemoved = 0;
-  let newFileCount = 0;
-  let updatedFileCount = 0;
-  for (const file of files) {
-    totalAdded += file.added;
-    totalRemoved += file.removed;
-    if (file.status === "updated") updatedFileCount += 1;
-    else newFileCount += 1;
-  }
-
-  return {
-    mode: options.mode,
-    targetRound,
-    baselineRound,
-    checkpointMissing,
-    upToDate,
-    includedRounds,
-    files,
-    totalAdded,
-    totalRemoved,
-    newFileCount,
-    updatedFileCount,
-    truncated,
-  };
+  const files = [...fileMap.values()].sort((a, b) =>
+    (hasPrior && a.status !== b.status ? (a.status === "new" ? -1 : 1) : 0) || b.added + b.removed - (a.added + a.removed) || a.path.localeCompare(b.path),
+  );
+  let totalAdded = 0, totalRemoved = 0, newFileCount = 0, updatedFileCount = 0;
+  for (const f of files) { totalAdded += f.added; totalRemoved += f.removed; if (f.status === "updated") updatedFileCount += 1; else newFileCount += 1; }
+  return { mode: options.mode, targetRound, baselineRound, checkpointMissing, upToDate, includedRounds, files, totalAdded, totalRemoved, newFileCount, updatedFileCount, truncated };
 }
 
-function normalizeWaterfallStatus(raw: string | undefined, failed?: boolean, running?: boolean): WaterfallStatus {
-  const normalized = (raw ?? "").trim().toLowerCase();
-  if (normalized) {
-    if (DENIED_STATUSES.has(normalized)) return "denied";
-    if (FAILURE_STATUSES.has(normalized)) return "error";
-    if (RUNNING_STATUSES.has(normalized)) return "running";
-    return "ok";
-  }
-  if (failed) return "error";
-  if (running) return "running";
-  return "ok";
-}
+// Tool latency waterfall
+const FAIL_ST = new Set(["failed", "error", "errored", "timeout", "timed_out"]);
+const DENY_ST = new Set(["denied", "rejected", "blocked"]);
+const RUN_ST = new Set(["running", "pending", "in_progress"]);
+const toolKey = (name?: string) => (name ?? "").trim().toLowerCase();
+const normStatus = (raw?: string, failed?: boolean, running?: boolean): WaterfallStatus => {
+  const s = (raw ?? "").trim().toLowerCase();
+  return s ? (DENY_ST.has(s) ? "denied" : FAIL_ST.has(s) ? "error" : RUN_ST.has(s) ? "running" : "ok") : failed ? "error" : running ? "running" : "ok";
+};
+const isSlow = (dur: number, total: number, n: number) => dur > 0 && (dur >= 3000 || (n > 1 && total > 0 && dur / total >= 0.3));
 
-function normalizeToolKey(name: string | undefined): string {
-  return (name ?? "").trim().toLowerCase();
-}
-
-/**
- * Checks whether same-named tool log steps overlap in time or have missing end timestamps.
- * Overlapping same-named calls cannot be paired reliably via FIFO log order.
- */
-function hasOverlappingSteps(steps: readonly RunLogStep[]): boolean {
-  if (steps.length <= 1) return false;
-  let lastEndMs = Number.NEGATIVE_INFINITY;
+function hasOverlap(steps: readonly RunLogStep[]): boolean {
+  let lastEnd = -Infinity;
   for (let i = 0; i < steps.length; i += 1) {
-    const step = steps[i]!;
-    const startMs = new Date(step.at).getTime();
-    if (Number.isNaN(startMs)) return true;
-    if (i > 0 && startMs < lastEndMs) return true;
-    const endMs = step.endAt ? new Date(step.endAt).getTime() : Number.NaN;
-    if (i < steps.length - 1 && Number.isNaN(endMs)) return true;
-    lastEndMs = Number.isNaN(endMs) ? startMs : Math.max(lastEndMs, endMs);
+    const start = Date.parse(steps[i]!.at);
+    if (Number.isNaN(start) || (i > 0 && start < lastEnd)) return true;
+    const end = steps[i]!.endAt ? Date.parse(steps[i]!.endAt!) : NaN;
+    if (i < steps.length - 1 && Number.isNaN(end)) return true;
+    lastEnd = Number.isNaN(end) ? start : Math.max(lastEnd, end);
   }
   return false;
 }
 
-/**
- * Builds a tool latency waterfall by combining structured `attempt.tool_calls` with
- * timestamped tool steps parsed from run logs.
- *
- * - Structured terminal status always takes precedence over log heuristics.
- * - Same-named log steps are merged only when they are strictly non-overlapping and match
- *   the structured call count for that tool name; otherwise log timing/output is skipped to
- *   avoid swapping concurrent results.
- * - When only structured durations are available without reliable timestamps, bars are plotted
- *   from 0% (`timingMode: "duration"`) instead of fabricating a serial timeline.
- */
-export function buildToolWaterfall(
-  toolCalls: readonly RunToolCall[],
-  logSteps: readonly RunLogStep[] = [],
-  runStartedAt?: string,
-): WaterfallSummary {
-  const toolSteps = logSteps.filter((step) => step.kind === "tool");
+export function buildToolWaterfall(toolCalls: readonly RunToolCall[], logSteps: readonly RunLogStep[] = [], runStartedAt?: string): WaterfallSummary {
+  const toolSteps = logSteps.filter((s) => s.kind === "tool");
+  if (!toolCalls.length && !toolSteps.length) {
+    return { items: [], totalSpanMs: 0, totalToolMs: 0, failedCount: 0, slowestMs: 0, timingMode: "timeline", source: "logs" };
+  }
+  const byName = new Map<string, RunLogStep[]>();
+  for (const s of toolSteps) {
+    const k = toolKey(s.tool || splitToolText(s.text, s.tool).name);
+    (byName.get(k) ?? byName.set(k, []).get(k)!).push(s);
+  }
+  const pStart = runStartedAt ? Date.parse(runStartedAt) : NaN, firstAt = toolSteps[0] ? Date.parse(toolSteps[0].at) : NaN;
+  const originMs = !Number.isNaN(pStart) ? pStart : !Number.isNaN(firstAt) ? firstAt : 0;
+  let totalToolMs = 0, failedCount = 0, slowestMs = 0, maxEndMs = 0, matched = 0;
+  type RawEntry = Omit<WaterfallItem, "offsetPct" | "widthPct" | "isSlow"> & { amb?: boolean };
+  let raw: RawEntry[];
+  let source: WaterfallSummary["source"];
 
   if (toolCalls.length > 0) {
-    const stepsByName = new Map<string, RunLogStep[]>();
-    for (const step of toolSteps) {
-      const key = normalizeToolKey(step.tool || splitToolText(step.text, step.tool).name);
-      const bucket = stepsByName.get(key) ?? [];
-      bucket.push(step);
-      stepsByName.set(key, bucket);
-    }
-
-    const structuredCountByName = new Map<string, number>();
-    for (const call of toolCalls) {
-      const key = normalizeToolKey(call.name?.trim() || "Tool");
-      structuredCountByName.set(key, (structuredCountByName.get(key) ?? 0) + 1);
-    }
-
-    const ambiguousTools = new Set<string>();
-    for (const [key, bucket] of stepsByName.entries()) {
-      if (bucket.length !== (structuredCountByName.get(key) ?? 0) || hasOverlappingSteps(bucket)) {
-        ambiguousTools.add(key);
-      }
-    }
-
-    const parsedStart = runStartedAt ? new Date(runStartedAt).getTime() : Number.NaN;
-    const firstStepAt = toolSteps[0] ? new Date(toolSteps[0].at).getTime() : Number.NaN;
-    const originMs = !Number.isNaN(parsedStart) ? parsedStart : !Number.isNaN(firstStepAt) ? firstStepAt : 0;
-
-    let matchedTimelineCount = 0;
-    let totalToolMs = 0;
-    let failedCount = 0;
-    let slowestMs = 0;
-    let maxEndMs = 0;
-
-    const rawItems = toolCalls.map((call, index) => {
-      const name = call.name?.trim() || "Tool";
-      const toolKey = normalizeToolKey(name);
-      const bucket = !ambiguousTools.has(toolKey) ? stepsByName.get(toolKey) : undefined;
-      const matchedStep = bucket && bucket.length > 0 ? bucket.shift() : undefined;
-
-      const structuredDuration = Math.max(0, call.duration_ms ?? 0);
-      const logDuration = matchedStep ? (stepDurationMs(matchedStep) ?? 0) : 0;
-      const durationMs = structuredDuration > 0 ? structuredDuration : logDuration;
-
-      let startMs = 0;
-      let hasTimestamp = false;
-      if (matchedStep) {
-        const atMs = new Date(matchedStep.at).getTime();
-        if (!Number.isNaN(atMs)) {
-          startMs = Math.max(0, atMs - originMs);
-          hasTimestamp = true;
-          matchedTimelineCount += 1;
-        }
-      }
-
-      if (hasTimestamp) {
-        const endMs = startMs + Math.max(durationMs, 1);
-        if (endMs > maxEndMs) maxEndMs = endMs;
-      }
-
+    const counts = new Map<string, number>();
+    for (const c of toolCalls) { const k = toolKey(c.name?.trim() || "Tool"); counts.set(k, (counts.get(k) ?? 0) + 1); }
+    const amb = new Set<string>();
+    for (const [k, l] of byName) if (l.length !== (counts.get(k) ?? 0) || hasOverlap(l)) amb.add(k);
+    const cursors = new Map<string, number>();
+    raw = toolCalls.map((call, idx) => {
+      const name = call.name?.trim() || "Tool", k = toolKey(name);
+      const list = !amb.has(k) ? byName.get(k) : undefined, pos = cursors.get(k) ?? 0;
+      const step = list && pos < list.length ? list[pos] : undefined;
+      if (step) cursors.set(k, pos + 1);
+      const durationMs = Math.max(0, call.duration_ms ?? 0) || (step ? stepDurationMs(step) ?? 0 : 0);
+      const at = step ? Date.parse(step.at) : NaN;
+      const startMs = !Number.isNaN(at) ? Math.max(0, at - originMs) : 0;
+      if (!Number.isNaN(at)) { matched += 1; maxEndMs = Math.max(maxEndMs, startMs + Math.max(durationMs, 1)); }
       totalToolMs += durationMs;
-      const status = normalizeWaterfallStatus(call.status, matchedStep?.failed);
+      const status = normStatus(call.status, step?.failed);
       if (status === "error" || status === "denied") failedCount += 1;
       if (durationMs > slowestMs) slowestMs = durationMs;
-
-      const parsedLogText = matchedStep ? splitToolText(matchedStep.text, matchedStep.tool) : null;
       return {
-        key: call.id || `tc-${index}`,
-        index: index + 1,
-        name,
-        summary: call.summary?.trim() || parsedLogText?.summary || undefined,
-        status,
-        rawStatus: call.status || matchedStep?.status,
-        startMs,
-        durationMs,
-        hasTimestamp,
-        argsDigest: call.args_digest || undefined,
-        resultDigest: call.result_digest || undefined,
-        output: matchedStep?.result?.trim() || undefined,
+        key: call.id || `tc-${idx}`, index: idx + 1, name, summary: call.summary?.trim() || (step ? splitToolText(step.text, step.tool).summary : undefined) || undefined,
+        status, rawStatus: call.status || step?.status, startMs, durationMs, argsDigest: call.args_digest || undefined,
+        resultDigest: call.result_digest || undefined, output: step?.result?.trim() || undefined,
       };
     });
-
-    const hasFullTimeline = matchedTimelineCount === rawItems.length && maxEndMs > 0;
-    const timingMode: WaterfallTimingMode = hasFullTimeline ? "timeline" : "duration";
-    const totalSpanMs = hasFullTimeline ? Math.max(maxEndMs, 1) : Math.max(slowestMs, 1);
-
-    const items: WaterfallItem[] = rawItems.map((item) => {
-      const share = totalToolMs > 0 ? item.durationMs / totalToolMs : 0;
-      const isSlow =
-        item.durationMs > 0 &&
-        (item.durationMs >= SLOW_DURATION_MS || (rawItems.length > 1 && share >= SLOW_SHARE_RATIO));
-
-      if (hasFullTimeline) {
-        const offsetPct = Math.min(96, (item.startMs / totalSpanMs) * 100);
-        const widthPct =
-          item.durationMs > 0
-            ? Math.max(2, Math.min(100 - offsetPct, (item.durationMs / totalSpanMs) * 100))
-            : 2;
-        return {
-          key: item.key,
-          index: item.index,
-          name: item.name,
-          summary: item.summary,
-          status: item.status,
-          rawStatus: item.rawStatus,
-          startMs: item.startMs,
-          durationMs: item.durationMs,
-          offsetPct,
-          widthPct,
-          isSlow,
-          argsDigest: item.argsDigest,
-          resultDigest: item.resultDigest,
-          output: item.output,
-        };
-      }
-
-      const widthPct =
-        item.durationMs > 0 && slowestMs > 0
-          ? Math.max(3, Math.min(100, (item.durationMs / slowestMs) * 100))
-          : 0;
-      return {
-        key: item.key,
-        index: item.index,
-        name: item.name,
-        summary: item.summary,
-        status: item.status,
-        rawStatus: item.rawStatus,
-        startMs: 0,
-        durationMs: item.durationMs,
-        offsetPct: 0,
-        widthPct,
-        isSlow,
-        argsDigest: item.argsDigest,
-        resultDigest: item.resultDigest,
-        output: item.output,
-      };
+    source = matched > 0 ? "merged" : "structured";
+  } else {
+    const ambSet = new Set<string>();
+    for (const [k, l] of byName) if (hasOverlap(l)) ambSet.add(k);
+    raw = toolSteps.map((step, idx) => {
+      const { name, summary } = splitToolText(step.text, step.tool), amb = ambSet.has(toolKey(step.tool || name));
+      const at = Date.parse(step.at), startMs = !Number.isNaN(at) ? Math.max(0, at - originMs) : idx * 100;
+      if (amb) { maxEndMs = Math.max(maxEndMs, startMs); return { key: step.key, index: idx + 1, name: name || "Tool", summary, status: "ok", startMs, durationMs: 0, amb: true }; }
+      const durationMs = stepDurationMs(step) ?? 0;
+      maxEndMs = Math.max(maxEndMs, startMs + Math.max(durationMs, 1));
+      totalToolMs += durationMs;
+      const status = normStatus(step.status, step.failed, !step.endAt && !step.failed && !step.status);
+      if (status === "error" || status === "denied") failedCount += 1;
+      if (durationMs > slowestMs) slowestMs = durationMs;
+      return { key: step.key, index: idx + 1, name: name || "Tool", summary, status, rawStatus: step.status, startMs, durationMs, output: step.result?.trim() || undefined };
     });
-
-    return {
-      items,
-      totalSpanMs: hasFullTimeline ? maxEndMs : totalToolMs,
-      totalToolMs,
-      failedCount,
-      slowestMs,
-      timingMode,
-      source: matchedTimelineCount > 0 ? "merged" : "structured",
-    };
+    source = "logs";
   }
 
-  if (toolSteps.length === 0) {
-    return {
-      items: [],
-      totalSpanMs: 0,
-      totalToolMs: 0,
-      failedCount: 0,
-      slowestMs: 0,
-      timingMode: "timeline",
-      source: "logs",
-    };
-  }
-
-  const stepsByName = new Map<string, RunLogStep[]>();
-  for (const step of toolSteps) {
-    const key = normalizeToolKey(step.tool || splitToolText(step.text, step.tool).name);
-    const bucket = stepsByName.get(key) ?? [];
-    bucket.push(step);
-    stepsByName.set(key, bucket);
-  }
-  const ambiguousLogTools = new Set<string>();
-  for (const [key, bucket] of stepsByName.entries()) {
-    if (hasOverlappingSteps(bucket)) ambiguousLogTools.add(key);
-  }
-
-  const parsedStart = runStartedAt ? new Date(runStartedAt).getTime() : Number.NaN;
-  const firstStepAt = new Date(toolSteps[0]!.at).getTime();
-  const originMs = !Number.isNaN(parsedStart) ? parsedStart : !Number.isNaN(firstStepAt) ? firstStepAt : 0;
-
-  let maxEndMs = 0;
-  let totalToolMs = 0;
-  let failedCount = 0;
-  let slowestMs = 0;
-
-  const rawItems = toolSteps.map((step, index) => {
-    const { name, summary } = splitToolText(step.text, step.tool);
-    const toolKey = normalizeToolKey(step.tool || name);
-    const ambiguous = ambiguousLogTools.has(toolKey);
-    const startAt = new Date(step.at).getTime();
-    const startMs = !Number.isNaN(startAt) ? Math.max(0, startAt - originMs) : index * 100;
-
-    if (ambiguous) {
-      // Overlapping same-named log calls cannot reliably attribute FIFO results; keep start info only.
-      if (startMs > maxEndMs) maxEndMs = startMs;
-      return {
-        key: step.key,
-        index: index + 1,
-        name: name || "Tool",
-        summary,
-        status: "ok" as WaterfallStatus,
-        rawStatus: undefined,
-        startMs,
-        durationMs: 0,
-        ambiguous: true,
-        output: undefined,
-      };
+  const isLogOnly = source === "logs";
+  const timeline = isLogOnly || (matched === raw.length && maxEndMs > 0);
+  const span = timeline ? Math.max(maxEndMs, 1) : Math.max(slowestMs, 1);
+  const items: WaterfallItem[] = raw.map(({ amb, ...it }) => {
+    const slow = !amb && isSlow(it.durationMs, totalToolMs, raw.length);
+    if (!timeline) {
+      const widthPct = it.durationMs > 0 && slowestMs > 0 ? Math.max(3, Math.min(100, (it.durationMs / slowestMs) * 100)) : 0;
+      return { ...it, startMs: 0, offsetPct: 0, widthPct, isSlow: slow };
     }
-
-    const durationMs = stepDurationMs(step) ?? 0;
-    const endMs = startMs + Math.max(durationMs, 1);
-    if (endMs > maxEndMs) maxEndMs = endMs;
-    totalToolMs += durationMs;
-    const running = !step.endAt && !step.failed && !step.status;
-    const status = normalizeWaterfallStatus(step.status, step.failed, running);
-    if (status === "error" || status === "denied") failedCount += 1;
-    if (durationMs > slowestMs) slowestMs = durationMs;
-
-    return {
-      key: step.key,
-      index: index + 1,
-      name: name || "Tool",
-      summary,
-      status,
-      rawStatus: step.status,
-      startMs,
-      durationMs,
-      ambiguous: false,
-      output: step.result?.trim() || undefined,
-    };
+    const offsetPct = Math.min(96, (it.startMs / span) * 100);
+    const widthPct = amb ? 0 : isLogOnly
+      ? Math.max(2, Math.min(100 - offsetPct, (Math.max(it.durationMs, span * 0.02) / span) * 100))
+      : it.durationMs > 0 ? Math.max(2, Math.min(100 - offsetPct, (it.durationMs / span) * 100)) : 2;
+    return { ...it, offsetPct, widthPct, isSlow: slow };
   });
-
-  const totalSpanMs = Math.max(maxEndMs, 1);
-  const items: WaterfallItem[] = rawItems.map((item) => {
-    const share = totalToolMs > 0 ? item.durationMs / totalToolMs : 0;
-    const offsetPct = Math.min(96, (item.startMs / totalSpanMs) * 100);
-    return {
-      key: item.key,
-      index: item.index,
-      name: item.name,
-      summary: item.summary,
-      status: item.status,
-      rawStatus: item.rawStatus,
-      startMs: item.startMs,
-      durationMs: item.durationMs,
-      output: item.output,
-      offsetPct,
-      widthPct: item.ambiguous
-        ? 0
-        : Math.max(2, Math.min(100 - offsetPct, (Math.max(item.durationMs, totalSpanMs * 0.02) / totalSpanMs) * 100)),
-      isSlow: !item.ambiguous && item.durationMs > 0 && (item.durationMs >= SLOW_DURATION_MS || (rawItems.length > 1 && share >= SLOW_SHARE_RATIO)),
-    };
-  });
-
-  return {
-    items,
-    totalSpanMs: maxEndMs,
-    totalToolMs,
-    failedCount,
-    slowestMs,
-    timingMode: "timeline",
-    source: "logs",
-  };
+  return { items, totalSpanMs: timeline ? maxEndMs : totalToolMs, totalToolMs, failedCount, slowestMs, timingMode: timeline ? "timeline" : "duration", source };
 }
 
-/** Splits a repository-relative path into directory prefix and file name for compact display. */
-export function splitFilePath(filePath: string): { dir: string; name: string } {
-  const slash = filePath.lastIndexOf("/");
-  if (slash < 0) return { dir: "", name: filePath };
-  return { dir: filePath.slice(0, slash + 1), name: filePath.slice(slash + 1) };
-}
-
-/** Formats concise line-delta text for a single file change. */
-export function formatFileDelta(file: { added: number; removed: number; binary?: boolean; untracked?: boolean }): string {
-  if (file.binary) return "binary";
-  const parts: string[] = [];
-  if (file.added > 0 || file.removed === 0) parts.push(`+${file.added}`);
-  if (file.removed > 0) parts.push(`-${file.removed}`);
-  return parts.join(" ");
-}
-
-/** Formats distinct round indices as `#2` or `#1,#2`. */
-export function formatRoundIndices(indices: readonly number[]): string | undefined {
-  if (indices.length === 0) return undefined;
-  return indices.map((n) => `#${n}`).join(",");
-}
-
-/**
- * Returns the single agent name to auto-mention when every cited file belongs exclusively
- * to one agent; returns undefined for mixed-author selections so no one is mis-attributed.
- */
-export function resolveCitationMention(
-  files: ReadonlyArray<{ agentIds?: readonly string[] }>,
-  resolveAgentName?: (agentId: string) => string | undefined,
-): string | undefined {
+// Citations & display helpers
+export const splitFilePath = (p: string): { dir: string; name: string } => {
+  const i = p.lastIndexOf("/");
+  return i < 0 ? { dir: "", name: p } : { dir: p.slice(0, i + 1), name: p.slice(i + 1) };
+};
+export const formatFileDelta = (f: { added: number; removed: number; binary?: boolean; untracked?: boolean }): string =>
+  f.binary ? "binary" : [f.added > 0 || f.removed === 0 ? `+${f.added}` : "", f.removed > 0 ? `-${f.removed}` : ""].filter(Boolean).join(" ");
+export const formatRoundIndices = (indices: readonly number[]): string | undefined => indices.length ? indices.map((n) => `#${n}`).join(",") : undefined;
+export function resolveCitationMention(files: ReadonlyArray<{ agentIds?: readonly string[] }>, resolveAgentName?: (id: string) => string | undefined): string | undefined {
   if (!resolveAgentName) return undefined;
   const distinct = new Set<string>();
-  for (const file of files) {
-    for (const id of file.agentIds ?? []) {
-      if (id) distinct.add(id);
-    }
-  }
-  if (distinct.size !== 1) return undefined;
-  const [onlyId] = distinct;
-  return onlyId ? resolveAgentName(onlyId) : undefined;
+  for (const f of files) for (const id of f.agentIds ?? []) if (id) distinct.add(id);
+  return distinct.size === 1 ? resolveAgentName([...distinct][0]!) : undefined;
 }
-
-/** Formats source-attributed file citations with per-file round and author provenance. */
 export function formatFilesCitation(options: {
-  files: ReadonlyArray<{
-    path: string;
-    fromPath?: string;
-    added: number;
-    removed: number;
-    binary?: boolean;
-    untracked?: boolean;
-    roundIndices?: readonly number[];
-    agentIds?: readonly string[];
-  }>;
-  roundLabel?: string;
-  resolveAgentName?: (agentId: string) => string | undefined;
+  files: ReadonlyArray<{ path: string; fromPath?: string; added: number; removed: number; binary?: boolean; untracked?: boolean; roundIndices?: readonly number[]; agentIds?: readonly string[] }>;
+  roundLabel?: string; resolveAgentName?: (id: string) => string | undefined;
 }): string {
   const { files, roundLabel, resolveAgentName } = options;
-  if (files.length === 0) return "";
-
-  const allAgents = new Set<string>();
-  for (const file of files) {
-    for (const id of file.agentIds ?? []) {
-      if (id) allAgents.add(id);
-    }
-  }
-  const mixedAuthors = allAgents.size > 1;
-
-  const lines = files.map((file) => {
-    const pathText = file.fromPath ? `\`${file.fromPath}\` → \`${file.path}\`` : `\`${file.path}\``;
-    const stats = formatFileDelta(file);
-    const roundsText = file.roundIndices && file.roundIndices.length > 0 ? formatRoundIndices(file.roundIndices) : roundLabel;
-    const authorsText =
-      mixedAuthors && resolveAgentName && file.agentIds && file.agentIds.length > 0
-        ? file.agentIds
-            .map((id) => resolveAgentName(id))
-            .filter((name): name is string => Boolean(name))
-            .join(", ")
-        : undefined;
-    const meta = [stats, roundsText, authorsText].filter(Boolean).join(" · ");
-    return `> ${pathText}${meta ? ` (${meta})` : ""}`;
-  });
-  return `${lines.join("\n")}\n\n`;
+  if (!files.length) return "";
+  const agents = new Set<string>();
+  for (const f of files) for (const id of f.agentIds ?? []) if (id) agents.add(id);
+  const mixed = agents.size > 1;
+  return `${files.map((f) => {
+    const p = f.fromPath ? `\`${f.fromPath}\` → \`${f.path}\`` : `\`${f.path}\``;
+    const rounds = f.roundIndices?.length ? formatRoundIndices(f.roundIndices) : roundLabel;
+    const authors = mixed && resolveAgentName && f.agentIds?.length ? f.agentIds.map(resolveAgentName).filter(Boolean).join(", ") : undefined;
+    const meta = [formatFileDelta(f), rounds, authors].filter(Boolean).join(" · ");
+    return `> ${p}${meta ? ` (${meta})` : ""}`;
+  }).join("\n")}\n\n`;
 }
-
-/** Formats a selected diff code snippet with file path and optional hunk header for topic composer citation. */
-export function formatDiffSnippetCitation(options: {
-  path: string;
-  lines: readonly string[];
-  hunkHeader?: string;
-}): string {
-  const { path, lines, hunkHeader } = options;
-  const header = hunkHeader ? `> \`${path}\` · \`${hunkHeader.trim()}\`` : `> \`${path}\``;
-  if (lines.length === 0) return `${header}\n\n`;
-  return `${header}\n\`\`\`diff\n${lines.join("\n")}\n\`\`\`\n\n`;
+export function formatDiffSnippetCitation(o: { path: string; lines: readonly string[]; hunkHeader?: string }): string {
+  const header = o.hunkHeader ? `> \`${o.path}\` · \`${o.hunkHeader.trim()}\`` : `> \`${o.path}\``;
+  return o.lines.length ? `${header}\n\`\`\`diff\n${o.lines.join("\n")}\n\`\`\`\n\n` : `${header}\n\n`;
 }
-
-/** Formats a single tool call citation with duration and summary for targeted feedback. */
-export function formatToolCallCitation(options: {
-  name: string;
-  summary?: string;
-  durationText?: string;
-  status?: WaterfallStatus;
-}): string {
-  const parts = [`\`${options.name}\``];
-  if (options.summary) parts.push(options.summary);
-  const tail = [options.durationText, options.status && options.status !== "ok" ? options.status : undefined]
-    .filter(Boolean)
-    .join(" · ");
-  return `> ${parts.join(": ")}${tail ? ` (${tail})` : ""}\n\n`;
+export function formatToolCallCitation(o: { name: string; summary?: string; durationText?: string; status?: WaterfallStatus }): string {
+  const head = o.summary ? `\`${o.name}\`: ${o.summary}` : `\`${o.name}\``;
+  const tail = [o.durationText, o.status && o.status !== "ok" ? o.status : undefined].filter(Boolean).join(" · ");
+  return `> ${head}${tail ? ` (${tail})` : ""}\n\n`;
 }

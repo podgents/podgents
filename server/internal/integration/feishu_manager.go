@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/feishu"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 const (
@@ -22,6 +23,16 @@ const (
 type runningWS struct {
 	fingerprint string
 	cancel      context.CancelFunc
+}
+
+type wsDesiredRow struct {
+	ID            string
+	WorkspaceID   string
+	AgentID       string
+	SecretID      string
+	SecretVersion int
+	Version       int
+	Config        map[string]any
 }
 
 // StartFeishuManager runs the leader-elected persistent WebSocket long-connection supervisor
@@ -58,8 +69,7 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 
 	ensureLeader := func() bool {
 		if leaderConn != nil {
-			var ok bool
-			if err := leaderConn.QueryRow(ctx, "SELECT true").Scan(&ok); err == nil && ok {
+			if ok, err := sqlkit.QueryScalar[bool](ctx, leaderConn, "SELECT true"); err == nil && ok {
 				return true
 			}
 			stopAll()
@@ -70,8 +80,7 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 		if err != nil {
 			return false
 		}
-		var acquired bool
-		if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", feishuManagerLockKey).Scan(&acquired); err != nil || !acquired {
+		if acquired, err := sqlkit.QueryScalar[bool](ctx, conn, "SELECT pg_try_advisory_lock($1)", feishuManagerLockKey); err != nil || !acquired {
 			conn.Release()
 			return false
 		}
@@ -89,43 +98,63 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 			lastCleanup = time.Now()
 		}
 
-		rows, err := s.pool.Query(ctx, `
-			SELECT `+integrationColumns+`
+		desiredList, err := sqlkit.QueryAll(ctx, s.pool, `
+			SELECT i.id::text, i.workspace_id::text, i.agent_id::text,
+			       coalesce(i.secret_id::text, ''), i.secret_version, i.version, i.config
 			FROM agent_integrations i
 			JOIN agents a ON a.id = i.agent_id AND a.workspace_id = i.workspace_id AND a.deleted_at IS NULL
 			JOIN workspaces w ON w.id = i.workspace_id AND w.deleted_at IS NULL
-			WHERE i.provider = 'feishu' AND i.enabled = true AND i.connection_mode = 'websocket'`)
+			WHERE i.provider = 'feishu' AND i.enabled = true AND i.connection_mode = 'websocket'`,
+			func(sc sqlkit.Scanner) (wsDesiredRow, error) {
+				var r wsDesiredRow
+				var cfgRaw []byte
+				err := sc.Scan(&r.ID, &r.WorkspaceID, &r.AgentID, &r.SecretID, &r.SecretVersion, &r.Version, &cfgRaw)
+				r.Config = decodeAnyMap(cfgRaw)
+				return r, err
+			})
 		if err != nil {
 			return
 		}
-		desired := map[string]integrationRow{}
-		for rows.Next() {
-			r, scanErr := scanIntegrationRow(rows)
-			if scanErr == nil {
-				desired[r.ID] = r
-			}
+		desired := make(map[string]wsDesiredRow, len(desiredList))
+		for _, r := range desiredList {
+			desired[r.ID] = r
 		}
-		rows.Close()
 
 		mu.Lock()
-		defer mu.Unlock()
-
 		// Stop connections that were disabled, deleted, switched to webhook, or rotated.
 		for id, entry := range running {
 			r, stillWanted := desired[id]
-			fp := wsFingerprint(r)
-			if !stillWanted || entry.fingerprint != fp {
+			if !stillWanted || entry.fingerprint != wsFingerprint(r) {
 				entry.cancel()
 				delete(running, id)
 			}
 		}
 
-		// Start newly desired WebSocket connections.
-		for id, r := range desired {
-			if _, active := running[id]; active {
+		toStart := make([]wsDesiredRow, 0)
+		secretIDs := make([]string, 0)
+		for _, r := range desiredList {
+			if _, active := running[r.ID]; active {
 				continue
 			}
-			secrets, err := s.openSecretMap(ctx, s.pool, r.WorkspaceID, r.SecretID, "agent_integration")
+			toStart = append(toStart, r)
+			if r.SecretID != "" {
+				secretIDs = append(secretIDs, r.SecretID)
+			}
+		}
+		mu.Unlock()
+
+		if len(toStart) == 0 {
+			return
+		}
+		sealedSecrets := s.loadSealedSecretsByIDs(ctx, secretIDs, "agent_integration")
+
+		mu.Lock()
+		defer mu.Unlock()
+		for _, r := range toStart {
+			if _, active := running[r.ID]; active {
+				continue
+			}
+			secrets, err := s.unsealRowSecret(r.WorkspaceID, r.SecretID, sealedSecrets)
 			if err != nil || strings.TrimSpace(secrets["app_secret"]) == "" {
 				s.updateConnectionStatus(ctx, r.WorkspaceID, r.AgentID, r.ID, r.Version, StatusError, "missing app_secret")
 				continue
@@ -136,32 +165,31 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 				continue
 			}
 			connCtx, cancel := context.WithCancel(ctx)
-			running[id] = runningWS{
+			running[r.ID] = runningWS{
 				fingerprint: wsFingerprint(r),
 				cancel:      cancel,
 			}
 			expectedVersion := r.Version
+			rowCopy := r
 			wsClient := feishu.NewWSClient(
 				appID,
 				secrets["app_secret"],
 				func(hCtx context.Context, msgType string, payload []byte) ([]byte, int) {
-					return s.handleFeishuWSPayload(hCtx, r.ID, msgType, payload)
+					return s.handleFeishuWSPayload(hCtx, rowCopy.ID, msgType, payload)
 				},
 				feishu.WSClientOptions{
-					Region:     stringVal(r.Config, "region"),
+					Region:     stringVal(rowCopy.Config, "region"),
 					BaseURL:    s.feishuBaseURL,
 					HTTPClient: s.httpClient,
 					Logger:     s.logger,
 					OnStatus: func(status, message string) {
-						// Ignore disconnect notifications emitted after the supervisor intentionally cancelled
-						// this connection (e.g. reconnect, mode switch, disable, delete, or shutdown) so a
-						// retiring goroutine never overwrites the newer integration status.
+						// Ignore status notifications after intentional cancellation so retiring goroutines never overwrite newer state.
 						if connCtx.Err() != nil {
 							return
 						}
 						bgCtx, cancelStatus := context.WithTimeout(context.Background(), 5*time.Second)
 						defer cancelStatus()
-						s.updateConnectionStatus(bgCtx, r.WorkspaceID, r.AgentID, r.ID, expectedVersion, status, message)
+						s.updateConnectionStatus(bgCtx, rowCopy.WorkspaceID, rowCopy.AgentID, rowCopy.ID, expectedVersion, status, message)
 					},
 				},
 			)
@@ -184,7 +212,7 @@ func (s *Service) StartFeishuManager(ctx context.Context) {
 	}
 }
 
-func wsFingerprint(r integrationRow) string {
+func wsFingerprint(r wsDesiredRow) string {
 	return fmt.Sprintf("%s|%s|%d|%d", stringVal(r.Config, "region"), stringVal(r.Config, "app_id"), r.SecretVersion, r.Version)
 }
 
@@ -210,37 +238,25 @@ func (s *Service) updateConnectionStatus(ctx context.Context, workspaceID, agent
 		return
 	}
 	now := s.now().UTC()
-	var tagRows int64
+	ub := sqlkit.NewUpdate("agent_integrations").
+		Set("status", status).
+		Set("updated_at", now)
 	switch status {
 	case StatusConnected:
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE agent_integrations
-			SET status = $3, status_message = '', last_connected_at = $4, updated_at = $4
-			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $5`,
-			workspaceID, integrationID, status, now, version)
-		if err == nil {
-			tagRows = tag.RowsAffected()
-		}
+		ub.Set("status_message", "").Set("last_connected_at", now)
 	case StatusError:
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE agent_integrations
-			SET status = $3, status_message = $4, last_error_at = $5, updated_at = $5
-			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $6`,
-			workspaceID, integrationID, status, msg, now, version)
-		if err == nil {
-			tagRows = tag.RowsAffected()
-		}
+		ub.Set("status_message", msg).Set("last_error_at", now)
 	default:
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE agent_integrations
-			SET status = $3, status_message = $4, updated_at = $5
-			WHERE workspace_id = $1 AND id = $2 AND enabled = true AND connection_mode = 'websocket' AND version = $6`,
-			workspaceID, integrationID, status, msg, now, version)
-		if err == nil {
-			tagRows = tag.RowsAffected()
-		}
+		ub.Set("status_message", msg)
 	}
-	if tagRows == 0 {
+	query, args := ub.
+		WhereEq("workspace_id", workspaceID).
+		WhereEq("id", integrationID).
+		Where("enabled = true AND connection_mode = 'websocket'").
+		WhereEq("version", version).
+		Build()
+	tag, err := s.pool.Exec(ctx, query, args...)
+	if err != nil || tag.RowsAffected() == 0 {
 		return
 	}
 	s.emitUpdated(ctx, workspaceID, v1.EventSource{Kind: v1.SourceKindSystem, ID: "feishu-manager"}, Integration{

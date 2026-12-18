@@ -1,106 +1,26 @@
-import type { AppTab, InfraTab } from "@/lib/router";
+import type { AppTab } from "@/lib/router";
 
-/**
- * First-class workspace entities that own a dedicated detail route.
- */
-export const ENTITY_KINDS = [
-  "topic",
-  "agent",
-  "app",
-  "project",
-  "group",
-  "automation",
-  "machine",
-  "cluster",
-  "environment",
-] as const;
-
+export const ENTITY_KINDS = ["topic", "agent", "app", "project", "group", "automation", "machine", "cluster", "environment"] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
+export interface EntityRouteOptions { tab?: AppTab; environment?: string }
 
-const ENTITY_KIND_SET: ReadonlySet<string> = new Set(ENTITY_KINDS);
-
-/** Type guard confirming a runtime string is a navigable first-class entity kind. */
-export function isEntityKind(value: string | null | undefined): value is EntityKind {
-  return Boolean(value && ENTITY_KIND_SET.has(value));
-}
-
-export interface EntityRouteOptions {
-  /** Optional app detail tab (e.g. "deploy", "logs", "config"). */
-  tab?: AppTab;
-  /** Optional environment id scoped under an app route. */
-  environment?: string;
-}
-
-const INFRA_TAB_BY_KIND: Partial<Record<EntityKind, InfraTab>> = {
-  machine: "machines",
-  cluster: "clusters",
-  environment: "environments",
+const PREFIX: Record<EntityKind, string> = {
+  topic: "topics", agent: "agents", app: "apps", project: "projects", group: "groups",
+  automation: "automations", machine: "infra/machines", cluster: "infra/clusters", environment: "infra/environments",
 };
+export const isEntityKind = (v: string | null | undefined): v is EntityKind => Boolean(v && Object.prototype.hasOwnProperty.call(PREFIX, v));
 
-/**
- * Returns the relative route path (without leading `#/`) for a workspace entity,
- * or null when `id` is empty.
- */
-export function entityPath(
-  kind: EntityKind,
-  id: string | null | undefined,
-  options?: EntityRouteOptions,
-): string | null {
-  if (!isEntityKind(kind)) return null;
-  const trimmed = id?.trim();
-  if (!trimmed || trimmed === "unassigned") return null;
-  const encoded = encodeURIComponent(trimmed);
-
-  switch (kind) {
-    case "topic":
-      return `topics/${encoded}`;
-    case "agent":
-      return `agents/${encoded}`;
-    case "app": {
-      if (options?.environment && options?.tab && options.tab !== "profile") {
-        return `apps/${encoded}/${encodeURIComponent(options.environment)}/${options.tab}`;
-      }
-      if (options?.environment) {
-        return `apps/${encoded}/${encodeURIComponent(options.environment)}`;
-      }
-      if (options?.tab) {
-        return `apps/${encoded}/${options.tab}`;
-      }
-      return `apps/${encoded}`;
-    }
-    case "project":
-      return `projects/${encoded}`;
-    case "group":
-      return `groups/${encoded}`;
-    case "automation":
-      return `automations/${encoded}`;
-    case "machine":
-    case "cluster":
-    case "environment": {
-      const tab = INFRA_TAB_BY_KIND[kind]!;
-      return `infra/${tab}/${encoded}`;
-    }
-  }
+export function entityPath(kind: EntityKind, id: string | null | undefined, opts?: EntityRouteOptions): string | null {
+  const t = isEntityKind(kind) ? id?.trim() : "";
+  if (!t || t === "unassigned") return null;
+  const enc = encodeURIComponent(t);
+  if (kind !== "app") return `${PREFIX[kind]}/${enc}`;
+  const env = opts?.environment ? encodeURIComponent(opts.environment) : "";
+  if (env && opts?.tab && opts.tab !== "profile") return `apps/${enc}/${env}/${opts.tab}`;
+  return env ? `apps/${enc}/${env}` : opts?.tab ? `apps/${enc}/${opts.tab}` : `apps/${enc}`;
 }
-
-/**
- * Returns the hash URL (`#/...`) for a workspace entity, or null when `id` is empty.
- */
-export function entityHref(
-  kind: EntityKind,
-  id: string | null | undefined,
-  options?: EntityRouteOptions,
-): string | null {
-  const path = entityPath(kind, id, options);
-  return path ? `#/${path}` : null;
-}
-
-/**
- * Returns the hash URL for a specific topic run detail dialog.
- */
-export function runHref(topicId: string | null | undefined, runId: string | null | undefined): string | null {
-  const tid = topicId?.trim();
-  const rid = runId?.trim();
-  if (!tid || !rid) return null;
-  return `#/topics/${encodeURIComponent(tid)}/runs/${encodeURIComponent(rid)}`;
-}
+export const entityHref = (kind: EntityKind, id: string | null | undefined, opts?: EntityRouteOptions) => { const p = entityPath(kind, id, opts); return p ? `#/${p}` : null; };
+export const runHref = (topicId: string | null | undefined, runId: string | null | undefined) => {
+  const [tid, rid] = [topicId?.trim(), runId?.trim()];
+  return tid && rid ? `#/topics/${encodeURIComponent(tid)}/runs/${encodeURIComponent(rid)}` : null;
+};

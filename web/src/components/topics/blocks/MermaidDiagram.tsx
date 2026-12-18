@@ -1,51 +1,48 @@
 import { useEffect, useId, useState } from "react";
 import { Check, Code2, Copy, Maximize2, Workflow, X } from "lucide-react";
-import mermaidUrl from "mermaid/dist/mermaid.min.js?url";
 
 import { cn } from "@/lib/cn";
 import { useI18nOptional } from "@/lib/i18n";
 import { CodeBlock } from "../CodeBlock";
+import type { MermaidTheme, RenderMermaidOptions } from "./mermaid";
 
-// Serve the prebuilt bundle as a local asset. A dynamic import still makes Rollup
-// process every diagram engine during the production build.
-type Mermaid = typeof import("mermaid").default;
-let mermaidPromise: Promise<Mermaid> | undefined;
+type RenderFn = (source: string, options: RenderMermaidOptions) => string | null;
 
-function loadMermaid() {
-  mermaidPromise ??= new Promise<Mermaid>((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = mermaidUrl;
-    script.onload = () => {
-      const { mermaid } = window as Window & { mermaid?: Mermaid };
-      if (mermaid) resolve(mermaid);
-      else reject(new Error("Mermaid did not initialize"));
-    };
-    script.onerror = () => reject(new Error("Failed to load Mermaid"));
-    document.head.appendChild(script);
-  }).catch((error) => {
-    mermaidPromise = undefined;
-    throw error;
-  });
-  return mermaidPromise;
+let cachedRenderer: RenderFn | null = null;
+let rendererPromise: Promise<RenderFn> | undefined;
+
+function loadRenderer(): Promise<RenderFn> {
+  if (cachedRenderer) return Promise.resolve(cachedRenderer);
+  rendererPromise ??= import("./mermaid")
+    .then((mod) => {
+      cachedRenderer = mod.renderMermaidSvg;
+      return mod.renderMermaidSvg;
+    })
+    .catch((err) => {
+      rendererPromise = undefined;
+      throw err;
+    });
+  return rendererPromise;
 }
 
 /**
- * Lazy-loaded Mermaid diagram renderer for ```mermaid fenced blocks.
- * Falls back cleanly to a source CodeBlock if rendering fails or SVG DOM is unavailable.
+ * Native SVG Mermaid diagram renderer for ```mermaid fenced blocks.
+ * Lazy-loads the lightweight renderer chunk on first diagram, syncs theme live,
+ * and falls back cleanly to a source CodeBlock if the syntax cannot be parsed.
  */
 export function MermaidDiagram({ source }: { source: string }) {
   const i18n = useI18nOptional();
   const t = (key: Parameters<NonNullable<typeof i18n>["t"]>[0], fallback: string) => (i18n ? i18n.t(key) : fallback);
   const rawId = useId();
   const renderId = `mmd_${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const [svg, setSvg] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [theme, setTheme] = useState<MermaidTheme>(() =>
+    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
+  );
+  const [renderer, setRenderer] = useState<RenderFn | null>(() => cachedRenderer);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "light">(() =>
-    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
-  );
 
   // Sync diagram palette live when the user toggles light/dark theme.
   useEffect(() => {
@@ -59,36 +56,44 @@ export function MermaidDiagram({ source }: { source: string }) {
   }, []);
 
   useEffect(() => {
+    if (renderer || loadFailed) return;
     let alive = true;
-    const isDark = theme === "dark";
-
-    void loadMermaid()
-      .then(async (mermaid) => {
-        if (!alive) return;
-        mermaid.initialize({
-          startOnLoad: false,
-          securityLevel: "strict",
-          theme: isDark ? "dark" : "neutral",
-          fontFamily: "inherit",
-        });
-        const rendered = await mermaid.render(`${renderId}_${theme}`, source);
-        if (!alive) return;
-        setSvg(rendered.svg);
-        setFailed(false);
+    void loadRenderer()
+      .then((fn) => {
+        if (alive) setRenderer(() => fn);
       })
       .catch(() => {
-        if (!alive) return;
-        setFailed(true);
+        if (alive) setLoadFailed(true);
       });
-
     return () => {
       alive = false;
     };
-  }, [renderId, source, theme]);
+  }, [renderer, loadFailed]);
 
-  if (failed) {
+  // Close expanded preview on Escape.
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
+
+  const safeRender = (idSuffix: string): string | null | undefined => {
+    if (!renderer) return undefined;
+    try {
+      return renderer(source, { theme, id: `${renderId}_${theme}${idSuffix}` });
+    } catch {
+      return null;
+    }
+  };
+
+  const svg = safeRender("");
+  if (loadFailed || (renderer && svg === null)) {
     return <CodeBlock language="mermaid" lines={source.split("\n")} />;
   }
+  const modalSvg = expanded && svg ? safeRender("_modal") ?? svg : null;
 
   const copySource = async () => {
     try {
@@ -146,7 +151,7 @@ export function MermaidDiagram({ source }: { source: string }) {
         ) : svg ? (
           <div
             className="overflow-x-auto bg-surface px-4 py-4 [&_svg]:mx-auto [&_svg]:max-h-[420px] [&_svg]:max-w-full"
-            // Mermaid runs in strict securityLevel; output is sanitized diagram SVG.
+            // Native renderer escapes all user labels and emits static SVG geometry only.
             dangerouslySetInnerHTML={{ __html: svg }}
           />
         ) : (
@@ -154,8 +159,11 @@ export function MermaidDiagram({ source }: { source: string }) {
         )}
       </div>
 
-      {expanded && svg ? (
+      {expanded && modalSvg ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="mermaid"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-xs"
           onClick={() => setExpanded(false)}
         >
@@ -171,7 +179,7 @@ export function MermaidDiagram({ source }: { source: string }) {
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
-            <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: svg }} />
+            <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: modalSvg }} />
           </div>
         </div>
       ) : null}

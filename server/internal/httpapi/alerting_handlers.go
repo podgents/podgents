@@ -10,6 +10,10 @@ import (
 	"github.com/podgents/podgents/server/internal/alerting"
 )
 
+func alertingMeta(r *http.Request) alerting.RequestMeta {
+	return alerting.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())}
+}
+
 // alertingReadScope resolves whether the caller has workspace-wide infra.read or app-scoped read permissions.
 func (s *Server) alertingReadScope(r *http.Request) (hasInfra bool, allApps bool, allowedAppIDs []string, err error) {
 	if s.can(r, v1.PermInfraRead, "") {
@@ -68,94 +72,71 @@ func canAccessAppScope(hasInfra, allApps bool, allowedAppIDs []string, scopeKind
 	if scopeKind != alerting.ScopeApp || strings.TrimSpace(scopeID) == "" {
 		return false
 	}
-	if allApps {
-		return true
-	}
-	return slices.Contains(allowedAppIDs, scopeID)
+	return allApps || slices.Contains(allowedAppIDs, scopeID)
 }
 
-func (s *Server) handleAlertingSummary(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	out, err := s.Alerting.Summary(r.Context(), pathParam(r, "workspace_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleAlertingPresets(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, alerting.ListRulePresets())
-}
-
-func (s *Server) handleAlertingRulesList(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
+func (s *Server) resolveAlertingListScope(w http.ResponseWriter, r *http.Request) (scopeKind, scopeID string, filterAppIDs []string, ok bool) {
 	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
 	if err != nil {
 		s.failErr(w, r, err)
-		return
+		return "", "", nil, false
 	}
 	q := r.URL.Query()
-	scopeKind := strings.TrimSpace(q.Get("scope_kind"))
-	scopeID := strings.TrimSpace(q.Get("scope_id"))
-	var filterAppIDs []string
+	scopeKind = strings.TrimSpace(q.Get("scope_kind"))
+	scopeID = strings.TrimSpace(q.Get("scope_id"))
 	if !hasInfra {
 		if scopeKind != "" && scopeKind != "all" && scopeKind != alerting.ScopeApp {
 			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
-			return
+			return "", "", nil, false
 		}
 		scopeKind = alerting.ScopeApp
 		if scopeID != "" {
 			if !canAccessAppScope(false, allApps, allowedAppIDs, alerting.ScopeApp, scopeID) {
 				s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppRead)}))
-				return
+				return "", "", nil, false
 			}
 		} else if !allApps {
 			filterAppIDs = allowedAppIDs
 		}
 	}
-	principal, _ := principalFrom(r.Context())
-	items, err := s.Alerting.ListRules(r.Context(), pathParam(r, "workspace_id"), alerting.RuleFilter{
-		ScopeKind:     scopeKind,
-		ScopeID:       scopeID,
-		Builtin:       q.Get("builtin"),
-		Severity:      q.Get("severity"),
-		Enabled:       q.Get("enabled"),
-		Query:         q.Get("q"),
-		UserID:        principal.UserID,
-		AllowedAppIDs: filterAppIDs,
-	})
-	if err != nil {
-		s.failErr(w, r, err)
+	return scopeKind, scopeID, filterAppIDs, true
+}
+
+func (s *Server) handleAlertingSummary(w http.ResponseWriter, r *http.Request) {
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	out, err := s.Alerting.Summary(r.Context(), wsID)
+	s.respondOK(w, r, out, err)
+}
+
+func (s *Server) handleAlertingPresets(w http.ResponseWriter, r *http.Request) {
+	if _, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermInfraRead); !ok {
+		return
+	}
+	s.respondJSON(w, r, http.StatusOK, alerting.ListRulePresets())
+}
+
+func (s *Server) handleAlertingRulesList(w http.ResponseWriter, r *http.Request) {
+	if !s.ready(w, r, s.Alerting != nil) {
+		return
+	}
+	scopeKind, scopeID, filterAppIDs, ok := s.resolveAlertingListScope(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	principal, _ := principalFrom(r.Context())
+	items, err := s.Alerting.ListRules(r.Context(), pathParam(r, "workspace_id"), alerting.RuleFilter{
+		ScopeKind: scopeKind, ScopeID: scopeID, Builtin: q.Get("builtin"), Severity: q.Get("severity"),
+		Enabled: q.Get("enabled"), Query: q.Get("q"), UserID: principal.UserID, AllowedAppIDs: filterAppIDs,
+	})
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleAlertingRuleGet(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Alerting != nil) {
 		return
 	}
 	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
@@ -172,196 +153,104 @@ func (s *Server) handleAlertingRuleGet(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	s.respondJSON(w, r, http.StatusOK, item)
 }
 
 func (s *Server) handleAlertingRuleCreate(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.RuleInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[alerting.RuleInput](s, w, r)
+	if !ok {
 		return
 	}
 	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	created, err := s.Alerting.CreateRule(r.Context(), pathParam(r, "workspace_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, created)
+	created, err := s.Alerting.CreateRule(r.Context(), wsID, kind, actor, body, alertingMeta(r))
+	s.respondCreated(w, r, created, err)
 }
 
 func (s *Server) handleAlertingRuleUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.RuleInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[alerting.RuleInput](s, w, r)
+	if !ok {
 		return
 	}
 	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	updated, err := s.Alerting.UpdateRule(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "rule_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, updated)
+	updated, err := s.Alerting.UpdateRule(r.Context(), wsID, pathParam(r, "rule_id"), kind, actor, body, alertingMeta(r))
+	s.respondOK(w, r, updated, err)
 }
 
 func (s *Server) handleAlertingRuleToggle(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body struct {
+	body, ok := decodeJSON[struct {
 		Enabled bool `json:"enabled"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	}](s, w, r)
+	if !ok {
 		return
 	}
 	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	updated, err := s.Alerting.ToggleRule(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "rule_id"), kind, actor, body.Enabled, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, updated)
+	updated, err := s.Alerting.ToggleRule(r.Context(), wsID, pathParam(r, "rule_id"), kind, actor, body.Enabled, alertingMeta(r))
+	s.respondOK(w, r, updated, err)
 }
 
 func (s *Server) handleAlertingRuleReset(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertManage)
+	if !ok {
 		return
 	}
 	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	updated, err := s.Alerting.ResetBuiltinRule(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "rule_id"), kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, updated)
+	updated, err := s.Alerting.ResetBuiltinRule(r.Context(), wsID, pathParam(r, "rule_id"), kind, actor, alertingMeta(r))
+	s.respondOK(w, r, updated, err)
 }
 
 func (s *Server) handleAlertingRuleDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertManage)
+	if !ok {
 		return
 	}
 	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	if err := s.Alerting.DeleteRule(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "rule_id"), kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	err := s.Alerting.DeleteRule(r.Context(), wsID, pathParam(r, "rule_id"), kind, actor, alertingMeta(r))
+	s.respondNoContent(w, r, err)
 }
 
 func (s *Server) handleAlertingRulePreview(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[alerting.RuleInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body alerting.RuleInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	out := s.Alerting.PreviewRule(r.Context(), pathParam(r, "workspace_id"), body)
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	s.respondJSON(w, r, http.StatusOK, s.Alerting.PreviewRule(r.Context(), wsID, body))
 }
 
 func (s *Server) handleAlertingEventsList(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Alerting != nil) {
 		return
 	}
-	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
-	if err != nil {
-		s.failErr(w, r, err)
+	scopeKind, scopeID, filterAppIDs, ok := s.resolveAlertingListScope(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	scopeKind := strings.TrimSpace(q.Get("scope_kind"))
-	scopeID := strings.TrimSpace(q.Get("scope_id"))
-	var filterAppIDs []string
-	if !hasInfra {
-		if scopeKind != "" && scopeKind != "all" && scopeKind != alerting.ScopeApp {
-			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
-			return
-		}
-		scopeKind = alerting.ScopeApp
-		if scopeID != "" {
-			if !canAccessAppScope(false, allApps, allowedAppIDs, alerting.ScopeApp, scopeID) {
-				s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermAppRead)}))
-				return
-			}
-		} else if !allApps {
-			filterAppIDs = allowedAppIDs
-		}
-	}
 	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
 	items, err := s.Alerting.ListEvents(r.Context(), pathParam(r, "workspace_id"), alerting.EventFilter{
-		Status:        q.Get("status"),
-		Severity:      q.Get("severity"),
-		ScopeKind:     scopeKind,
-		ScopeID:       scopeID,
-		RuleID:        q.Get("rule_id"),
-		Query:         q.Get("q"),
-		Limit:         limit,
-		AllowedAppIDs: filterAppIDs,
+		Status: q.Get("status"), Severity: q.Get("severity"), ScopeKind: scopeKind, ScopeID: scopeID,
+		RuleID: q.Get("rule_id"), Query: q.Get("q"), Limit: limit, AllowedAppIDs: filterAppIDs,
 	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleAlertingEventGet(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Alerting != nil) {
 		return
 	}
 	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
@@ -378,13 +267,11 @@ func (s *Server) handleAlertingEventGet(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{"permission_point": string(v1.PermInfraRead)}))
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	s.respondJSON(w, r, http.StatusOK, out)
 }
 
 func (s *Server) handleAlertingEventMetrics(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Alerting != nil) {
 		return
 	}
 	hasInfra, allApps, allowedAppIDs, err := s.alertingReadScope(r)
@@ -392,10 +279,9 @@ func (s *Server) handleAlertingEventMetrics(w http.ResponseWriter, r *http.Reque
 		s.failErr(w, r, err)
 		return
 	}
-	ws := pathParam(r, "workspace_id")
-	evID := pathParam(r, "event_id")
+	wsID, evID := pathParam(r, "workspace_id"), pathParam(r, "event_id")
 	if !hasInfra {
-		detail, dErr := s.Alerting.GetEventDetail(r.Context(), ws, evID)
+		detail, dErr := s.Alerting.GetEventDetail(r.Context(), wsID, evID)
 		if dErr != nil {
 			s.failErr(w, r, dErr)
 			return
@@ -406,23 +292,14 @@ func (s *Server) handleAlertingEventMetrics(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	pad, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("pad_minutes")))
-	out, err := s.Alerting.EventDrilldownMetrics(r.Context(), ws, evID, pad)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	out, err := s.Alerting.EventDrilldownMetrics(r.Context(), wsID, evID, pad)
+	s.respondOK(w, r, out, err)
 }
 
 func (s *Server) handleAlertingEventAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.Alerting == nil {
-			s.failErr(w, r, s.serviceUnavailable())
-			return
-		}
-		if err := s.authorize(r, v1.PermAlertRespond, ""); err != nil {
-			s.failErr(w, r, err)
+		wsID, _, ok := s.guard(w, r, s.Alerting != nil, v1.PermAlertRespond)
+		if !ok {
 			return
 		}
 		var body struct {
@@ -432,269 +309,7 @@ func (s *Server) handleAlertingEventAction(action string) http.HandlerFunc {
 			_ = decodeBody(r, &body)
 		}
 		kind, actor := actorIdentity(r)
-		meta := requestMeta(r)
-		out, err := s.Alerting.TransitionEvent(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "event_id"), action, body.Note, kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-		if err != nil {
-			s.failErr(w, r, err)
-			return
-		}
-		setCorrelationHeaders(w, r)
-		writeJSON(w, http.StatusOK, out)
+		out, err := s.Alerting.TransitionEvent(r.Context(), wsID, pathParam(r, "event_id"), action, body.Note, kind, actor, alertingMeta(r))
+		s.respondOK(w, r, out, err)
 	}
-}
-
-func (s *Server) handleAlertingSilencesList(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	activeOnly := r.URL.Query().Get("active") == "true"
-	items, err := s.Alerting.ListSilences(r.Context(), pathParam(r, "workspace_id"), activeOnly)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
-}
-
-func (s *Server) handleAlertingSilenceCreate(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.SilenceInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	created, err := s.Alerting.CreateSilence(r.Context(), pathParam(r, "workspace_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleAlertingSilenceDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	if err := s.Alerting.ExpireSilence(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "silence_id"), kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handleAlertingSubscriptionsList(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	items, err := s.Alerting.ListSubscriptions(r.Context(), pathParam(r, "workspace_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
-}
-
-func (s *Server) handleAlertingSubscriptionUpsert(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.SubscriptionInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	saved, err := s.Alerting.UpsertSubscription(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, saved)
-}
-
-func (s *Server) handleAlertingSubscriptionBatch(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.BatchSubscriptionInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	affected, err := s.Alerting.BatchSubscriptions(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"affected": affected})
-}
-
-func (s *Server) handleAlertingSubscriptionDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Alerting.DeleteSubscription(r.Context(), pathParam(r, "workspace_id"), principal.UserID, pathParam(r, "subscription_id")); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handleAlertingChannelsList(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	items, err := s.Alerting.ListChannels(r.Context(), pathParam(r, "workspace_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"channels": items,
-		"catalog":  s.Alerting.Channels().Catalog(),
-	})
-}
-
-func (s *Server) handleAlertingChannelCreate(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.ChannelInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	created, err := s.Alerting.CreateChannel(r.Context(), pathParam(r, "workspace_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleAlertingChannelUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body alerting.ChannelInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	updated, err := s.Alerting.UpdateChannel(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "channel_id"), kind, actor, body, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, updated)
-}
-
-func (s *Server) handleAlertingChannelDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	kind, actor := actorIdentity(r)
-	meta := requestMeta(r)
-	if err := s.Alerting.DeleteChannel(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "channel_id"), kind, actor, alerting.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) handleAlertingChannelTest(w http.ResponseWriter, r *http.Request) {
-	if s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermAlertManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Alerting.TestChannel(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "channel_id"), principal.UserID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

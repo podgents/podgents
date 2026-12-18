@@ -113,7 +113,7 @@ func newGovernanceTestEnv(t *testing.T, schema string) *governanceTestEnv {
 	identitySvc := identity.New(pool, cfg.Auth, cfg.I18N.Locales, cfg.I18N.DefaultLocale)
 	notifSvc := notification.New(pool, logger)
 	hub := events.NewHub()
-	pub := &events.Publisher{Journal: db, Hub: hub, Observers: []events.Observer{notifSvc}}
+	pub := &events.Publisher{Journal: db, Hub: hub, Observers: []events.Observer{notifSvc}, SyncObservers: true}
 	skillSvc := skill.New(pool)
 	agentSvc := agent.New(pool, secretVault, skillSvc, pub, agent.Options{ElevationTTL: cfg.Agent.ElevationTTL, Logger: logger})
 	topicSvc := topic.New(pool, agentSvc, pub, topic.Options{Logger: logger})

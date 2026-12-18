@@ -1,707 +1,112 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { toApiFailure, useEventRefresh } from "@/hooks/useAsyncResource";
 import { useEventStream } from "@/hooks/useControlPlane";
+import { useVisiblePolling } from "@/hooks/usePolling";
 import type { ClientConfig } from "@/lib/api";
-import { ApiFailure, isNetworkFailure } from "@/lib/errors";
-import {
-  EMPTY_TRIAGE_COUNTS,
-  listTriage,
-  type TriageCounts,
-  type TriageFilter,
-  type TriageItem,
-  type TriageKind,
-  type TriageResponse,
-} from "@/lib/triage";
+import type { ApiFailure } from "@/lib/errors";
+import { EMPTY_TRIAGE_COUNTS, listTriage, type TriageCounts, type TriageFilter, type TriageItem, type TriageKind, type TriageResponse } from "@/lib/triage";
 
-const TRIAGE_EVENT_TYPES = new Set([
-  "operation.requested",
-  "operation.decided",
-  "operation.expired",
-  "operation.voided",
-  "operation.result",
-  "bot.takeover.updated",
-  "message.created",
-  "message.interacted",
-  "message.withdrawn",
-  "run.failed",
-  "run.result_unknown",
-  "run.queued",
-  "run.succeeded",
-  "run.cancelled",
-  "alert.fired",
-  "alert.acknowledged",
-  "alert.resolved",
-  "alert.closed",
-  "workflow.run.failed",
-  "workflow.run.started",
-  "workflow.run.succeeded",
-]);
+const TRIAGE_EVENTS = new Set(["operation.requested", "operation.decided", "operation.expired", "operation.voided", "operation.result", "bot.takeover.updated", "message.created", "message.interacted", "message.withdrawn", "run.failed", "run.result_unknown", "run.queued", "run.succeeded", "run.cancelled", "alert.fired", "alert.acknowledged", "alert.resolved", "alert.closed", "workflow.run.failed", "workflow.run.started", "workflow.run.succeeded"]);
+const PAGE_SIZE = 50, MAX_PAGE = 100, MAX_WINDOW = 1000;
 
-const POLL_INTERVAL_MS = 45_000;
-const SSE_DEBOUNCE_MS = 250;
-const TRIAGE_PAGE_SIZE = 50;
-const TRIAGE_MAX_PAGE_LIMIT = 100;
-const TRIAGE_MAX_WINDOW = 1000;
+export interface TriageCategoryView { items: TriageItem[]; counts: TriageCounts; total: number; hasMore: boolean; unavailableKinds: TriageKind[]; loading: boolean; refreshing: boolean; loadingMore: boolean; failure: ApiFailure | null; refresh: () => Promise<void>; loadMore: () => Promise<void>; dismissLocal: (id: string) => void; }
+export interface TriageValue extends Omit<TriageCategoryView, "dismissLocal"> { config: ClientConfig; scope: string; enabled: boolean; syncVersion: number; dismissLocal: (id: string, kind?: TriageKind) => void; syncSummary: (res: TriageResponse, expectedScope: string) => void; }
+const Ctx = createContext<TriageValue | null>(null);
+const EMPTY_FEED = { items: [] as TriageItem[], counts: EMPTY_TRIAGE_COUNTS, total: 0, hasMore: false, unavailableKinds: [] as TriageKind[], loading: false, refreshing: false, loadingMore: false, failure: null as ApiFailure | null };
+const mergeUnique = (a: TriageItem[], b: TriageItem[]) => (!b.length ? a : [...a, ...b.filter((x) => !a.some((y) => y.id === x.id))]);
 
-export interface TriageValue {
-  config: ClientConfig;
-  scope: string;
-  enabled: boolean;
-  items: TriageItem[];
-  counts: TriageCounts;
-  total: number;
-  hasMore: boolean;
-  unavailableKinds: TriageKind[];
-  loading: boolean;
-  refreshing: boolean;
-  loadingMore: boolean;
-  failure: ApiFailure | null;
-  syncVersion: number;
-  refresh: () => Promise<void>;
-  loadMore: () => Promise<void>;
-  dismissLocal: (id: string, kind?: TriageKind) => void;
-  syncSummary: (res: TriageResponse, expectedScope: string) => void;
-}
-
-const TriageContext = createContext<TriageValue | null>(null);
-
-function asFailure(error: unknown): ApiFailure {
-  if (error instanceof ApiFailure) return error;
-  if (isNetworkFailure(error)) {
-    return new ApiFailure({
-      code: "unavailable",
-      message_key: "error.unavailable",
-      retryable: true,
-      schema_version: "v1",
-      details: {},
-    });
-  }
-  return new ApiFailure({
-    code: "internal_error",
-    message_key: "error.internal_error",
-    retryable: true,
-    schema_version: "v1",
-    details: {},
-  });
-}
-
-function decrementCount(counts: TriageCounts, kind: TriageKind): TriageCounts {
-  return { ...counts, [kind]: Math.max(0, counts[kind] - 1) };
-}
-
-function mergeUniqueItems(existing: TriageItem[], incoming: TriageItem[]): TriageItem[] {
-  if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((item) => item.id));
-  const merged = [...existing];
-  for (const item of incoming) {
-    if (!seen.has(item.id)) {
-      seen.add(item.id);
-      merged.push(item);
-    }
-  }
-  return merged;
-}
-
-/**
- * Fetches up to `targetCount` items (at least one page, capped at the server window) across
- * consecutive pages so background refreshes preserve items and in-progress drafts on later pages.
- */
-async function fetchTriageWindow(
-  config: ClientConfig,
-  kind: TriageFilter,
-  targetCount: number,
-  signal: AbortSignal,
-): Promise<TriageResponse> {
-  const desired = Math.min(Math.max(targetCount, TRIAGE_PAGE_SIZE), TRIAGE_MAX_WINDOW);
-  if (desired <= TRIAGE_MAX_PAGE_LIMIT) {
-    return listTriage(config, { kind, limit: desired, signal });
-  }
-
-  let collected: TriageItem[] = [];
-  let offset = 0;
-  let lastRes: TriageResponse | null = null;
-
+async function fetchWindow(config: ClientConfig, kind: TriageFilter, targetCount: number, signal: AbortSignal): Promise<TriageResponse> {
+  const desired = Math.min(Math.max(targetCount, PAGE_SIZE), MAX_WINDOW);
+  if (desired <= MAX_PAGE) return listTriage(config, { kind, limit: desired, signal });
+  let collected: TriageItem[] = [], offset = 0, last: TriageResponse | null = null;
   while (collected.length < desired) {
-    const remaining = desired - collected.length;
-    const pageLimit = Math.min(remaining, TRIAGE_MAX_PAGE_LIMIT);
-    const res = await listTriage(config, {
-      kind,
-      limit: pageLimit,
-      offset: offset > 0 ? offset : undefined,
-      signal,
-    });
-    if (signal.aborted) {
-      return res;
-    }
-    lastRes = res;
-    const batch = res.items ?? [];
-    collected = mergeUniqueItems(collected, batch);
-    offset += batch.length;
-    if (!res.has_more || batch.length < pageLimit) {
-      break;
-    }
+    const limit = Math.min(desired - collected.length, MAX_PAGE);
+    const res = await listTriage(config, { kind, limit, offset: offset > 0 ? offset : undefined, signal });
+    if (signal.aborted) return res;
+    last = res; const batch = res.items ?? []; collected = mergeUnique(collected, batch); offset += batch.length;
+    if (!res.has_more || batch.length < limit) break;
   }
-
-  if (!lastRes) {
-    return {
-      total: 0,
-      counts: EMPTY_TRIAGE_COUNTS,
-      items: [],
-      has_more: false,
-    };
-  }
-  return {
-    ...lastRes,
-    items: collected,
-  };
+  return last ? { ...last, items: collected } : { total: 0, counts: EMPTY_TRIAGE_COUNTS, items: [], has_more: false };
 }
 
-/**
- * Owns the unified Needs You triage queue across the workspace, subscribing directly to the
- * workspace SSE stream so live updates arrive even in workspaces without Bots.
- */
-export function TriageProvider({
-  config,
-  scope,
-  stallTimeoutMs = null,
-  enabled = true,
-  children,
-}: {
-  config: ClientConfig;
-  scope: string;
-  stallTimeoutMs?: number | null;
-  enabled?: boolean;
-  children: ReactNode;
-}) {
-  const stream = useEventStream(
-    config,
-    enabled && Boolean(config.workspaceId && config.token),
-    { stallTimeoutMs },
-  );
+function useTriageFeed(config: ClientConfig, scope: string, enabled: boolean, filter: TriageFilter, active: boolean, onSummary?: (res: TriageResponse, s: string) => void) {
+  const [st, setSt] = useState(EMPTY_FEED);
+  const key = `${scope}|${filter}`;
+  const rt = useRef({ key, loadedKey: null as string | null, items: st.items, seq: 0, abort: null as AbortController | null, moreAbort: null as AbortController | null, loadingMore: false, onSummary, load: async (_s = false, _p = false) => undefined as void });
+  rt.current.key = key; rt.current.items = st.items; rt.current.onSummary = onSummary;
 
-  const [items, setItems] = useState<TriageItem[]>([]);
-  const [counts, setCounts] = useState<TriageCounts>(EMPTY_TRIAGE_COUNTS);
-  const [total, setTotal] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [unavailableKinds, setUnavailableKinds] = useState<TriageKind[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const [syncVersion, setSyncVersion] = useState(0);
+  const cancelMore = useCallback(() => { rt.current.moreAbort?.abort(); rt.current.moreAbort = null; if (rt.current.loadingMore) { rt.current.loadingMore = false; setSt((p) => ({ ...p, loadingMore: false })); } }, []);
 
-  // Updated synchronously on render so stale closures from a previous workspace exit before aborting new work.
-  const scopeRef = useRef(scope);
-  scopeRef.current = scope;
+  const load = useCallback(async (silent = false, preserveCount = false) => {
+    if (!active || key !== rt.current.key || !enabled || !config.workspaceId || !config.token) return;
+    cancelMore(); rt.current.abort?.abort();
+    const ctrl = new AbortController(); rt.current.abort = ctrl; const reqId = ++rt.current.seq;
+    setSt((p) => (rt.current.loadedKey !== key && !silent ? { ...p, loading: true } : { ...p, refreshing: true }));
+    try {
+      const res = await fetchWindow(config, filter, preserveCount ? rt.current.items.length : PAGE_SIZE, ctrl.signal);
+      if (ctrl.signal.aborted || key !== rt.current.key || reqId !== rt.current.seq) return;
+      rt.current.loadedKey = key;
+      setSt((p) => ({ ...p, items: res.items ?? [], counts: res.counts ?? EMPTY_TRIAGE_COUNTS, total: res.total ?? 0, hasMore: Boolean(res.has_more), unavailableKinds: res.unavailable_kinds ?? [], failure: null, loading: false, refreshing: false }));
+      rt.current.onSummary?.(res, scope);
+    } catch (err) { if (!ctrl.signal.aborted && key === rt.current.key && reqId === rt.current.seq) setSt((p) => ({ ...p, failure: toApiFailure(err, true), loading: false, refreshing: false })); }
+  }, [active, key, scope, filter, enabled, config.baseUrl, config.workspaceId, config.token, cancelMore]);
+  rt.current.load = load;
 
-  const prevScopeRef = useRef(scope);
-  const loadedOnceRef = useRef(false);
-  const requestSeqRef = useRef(0);
-  const itemsRef = useRef<TriageItem[]>(items);
-  itemsRef.current = items;
-  const loadingMoreRef = useRef(false);
-  const lastSeqRef = useRef(0);
-  const lastResetRef = useRef(0);
-  const debounceTimerRef = useRef<number | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-
-  const cancelLoadMore = useCallback(() => {
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    if (loadingMoreRef.current) {
-      loadingMoreRef.current = false;
-      setLoadingMore(false);
-    }
-  }, []);
-
-  const clearDebounce = useCallback(() => {
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-  }, []);
-
-  const load = useCallback(
-    async (silent = false, preserveLoadedCount = false) => {
-      const capturedScope = scope;
-      if (capturedScope !== scopeRef.current) return;
-      if (!enabled || !config.workspaceId || !config.token) return;
-
-      cancelLoadMore();
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      const reqId = ++requestSeqRef.current;
-
-      if (!loadedOnceRef.current && !silent) setLoading(true);
-      else setRefreshing(true);
-
-      const targetCount = preserveLoadedCount ? itemsRef.current.length : TRIAGE_PAGE_SIZE;
-
-      try {
-        const res = await fetchTriageWindow(config, "all", targetCount, controller.signal);
-        if (controller.signal.aborted || capturedScope !== scopeRef.current || reqId !== requestSeqRef.current) {
-          return;
-        }
-        setItems(res.items ?? []);
-        setCounts(res.counts ?? EMPTY_TRIAGE_COUNTS);
-        setTotal(res.total ?? 0);
-        setHasMore(Boolean(res.has_more));
-        setUnavailableKinds(res.unavailable_kinds ?? []);
-        setFailure(null);
-        loadedOnceRef.current = true;
-      } catch (err) {
-        if (!controller.signal.aborted && capturedScope === scopeRef.current && reqId === requestSeqRef.current) {
-          setFailure(asFailure(err));
-        }
-      } finally {
-        if (!controller.signal.aborted && capturedScope === scopeRef.current && reqId === requestSeqRef.current) {
-          setLoading(false);
-          setRefreshing(false);
-        }
-      }
-    },
-    [scope, enabled, config.baseUrl, config.workspaceId, config.token, cancelLoadMore],
-  );
-
-  const loadRef = useRef(load);
-  loadRef.current = load;
-
-  // Reset queue state and SSE cursors on workspace or account switch.
   useEffect(() => {
-    if (prevScopeRef.current !== scope) {
-      prevScopeRef.current = scope;
-      loadedOnceRef.current = false;
-      requestSeqRef.current += 1;
-      lastSeqRef.current = 0;
-      lastResetRef.current = 0;
-      clearDebounce();
-      cancelLoadMore();
-      abortRef.current?.abort();
-      abortRef.current = null;
-      setItems([]);
-      setCounts(EMPTY_TRIAGE_COUNTS);
-      setTotal(0);
-      setHasMore(false);
-      setUnavailableKinds([]);
-      setFailure(null);
-    }
-    void loadRef.current(false, false);
-    return () => {
-      clearDebounce();
-      cancelLoadMore();
-      abortRef.current?.abort();
-    };
-  }, [scope, load, clearDebounce, cancelLoadMore]);
-
-  // Reload immediately when the SSE stream resets (old cursor unusable).
-  useEffect(() => {
-    if (!enabled) return;
-    if (stream.resetCount > lastResetRef.current) {
-      lastResetRef.current = stream.resetCount;
-      lastSeqRef.current = stream.cursor;
-      clearDebounce();
-      setSyncVersion((v) => v + 1);
-      void loadRef.current(true, true);
-    }
-  }, [enabled, stream.resetCount, stream.cursor, clearDebounce]);
-
-  // Process every newly arrived SSE envelope by sequence rather than inspecting only the last element.
-  useEffect(() => {
-    if (!enabled || stream.events.length === 0) return;
-    let maxSeq = lastSeqRef.current;
-    let matched = false;
-    for (const envelope of stream.events) {
-      if (envelope.sequence <= lastSeqRef.current) continue;
-      if (envelope.sequence > maxSeq) maxSeq = envelope.sequence;
-      if (TRIAGE_EVENT_TYPES.has(envelope.type)) {
-        matched = true;
-      }
-    }
-    if (maxSeq > lastSeqRef.current) {
-      lastSeqRef.current = maxSeq;
-    }
-    if (!matched) return;
-
-    const timerScope = scopeRef.current;
-    clearDebounce();
-    debounceTimerRef.current = window.setTimeout(() => {
-      debounceTimerRef.current = null;
-      if (timerScope !== scopeRef.current) return;
-      setSyncVersion((v) => v + 1);
-      void loadRef.current(true, true);
-    }, SSE_DEBOUNCE_MS);
-  }, [enabled, stream.events, clearDebounce]);
-
-  useEffect(() => clearDebounce, [clearDebounce]);
-
-  // Periodic background refresh for alerts and TTL expiries while the tab is visible.
-  useEffect(() => {
-    if (!enabled) return;
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        setSyncVersion((v) => v + 1);
-        void loadRef.current(true, true);
-      }
-    };
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        setSyncVersion((v) => v + 1);
-        void loadRef.current(true, true);
-      }
-    }, POLL_INTERVAL_MS);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [enabled]);
-
-  const refresh = useCallback(async () => {
-    const capturedScope = scope;
-    if (capturedScope !== scopeRef.current) return;
-    await load(true, true);
-  }, [scope, load]);
+    if (!active) { cancelMore(); rt.current.abort?.abort(); return; }
+    if (rt.current.loadedKey !== key) { rt.current.seq += 1; cancelMore(); rt.current.abort?.abort(); rt.current.abort = null; setSt(EMPTY_FEED); }
+    void rt.current.load(false, false);
+    return () => { cancelMore(); rt.current.abort?.abort(); };
+  }, [active, key, load, cancelMore]);
 
   const loadMore = useCallback(async () => {
-    const capturedScope = scope;
-    if (capturedScope !== scopeRef.current) return;
-    if (!enabled || !config.workspaceId || !config.token || loadingMoreRef.current || !hasMore) return;
-
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    loadingMoreRef.current = true;
-    const reqId = ++requestSeqRef.current;
-    setLoadingMore(true);
-
+    if (!active || key !== rt.current.key || !enabled || !config.workspaceId || !config.token || rt.current.loadingMore || !st.hasMore) return;
+    const ctrl = new AbortController(); rt.current.moreAbort = ctrl; rt.current.loadingMore = true; const reqId = ++rt.current.seq;
+    setSt((p) => ({ ...p, loadingMore: true }));
     try {
-      const res = await listTriage(config, {
-        limit: TRIAGE_PAGE_SIZE,
-        offset: itemsRef.current.length,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || capturedScope !== scopeRef.current || reqId !== requestSeqRef.current) {
-        return;
-      }
-      setItems((prev) => mergeUniqueItems(prev, res.items ?? []));
-      setCounts(res.counts ?? EMPTY_TRIAGE_COUNTS);
-      setTotal(res.total ?? 0);
-      setHasMore(Boolean(res.has_more));
-      setUnavailableKinds(res.unavailable_kinds ?? []);
-      setFailure(null);
-    } catch (err) {
-      if (!controller.signal.aborted && capturedScope === scopeRef.current && reqId === requestSeqRef.current) {
-        setFailure(asFailure(err));
-      }
-    } finally {
-      if (loadMoreAbortRef.current === controller) {
-        loadMoreAbortRef.current = null;
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
-      }
-    }
-  }, [scope, enabled, config.baseUrl, config.workspaceId, config.token, hasMore]);
+      const res = await listTriage(config, { ...(filter !== "all" ? { kind: filter } : {}), limit: PAGE_SIZE, offset: rt.current.items.length, signal: ctrl.signal });
+      if (ctrl.signal.aborted || key !== rt.current.key || reqId !== rt.current.seq) return;
+      setSt((p) => ({ ...p, items: mergeUnique(p.items, res.items ?? []), counts: res.counts ?? EMPTY_TRIAGE_COUNTS, total: res.total ?? 0, hasMore: Boolean(res.has_more), unavailableKinds: res.unavailable_kinds ?? [], failure: null }));
+      rt.current.onSummary?.(res, scope);
+    } catch (err) { if (!ctrl.signal.aborted && key === rt.current.key && reqId === rt.current.seq) setSt((p) => ({ ...p, failure: toApiFailure(err, true) })); }
+    finally { if (rt.current.moreAbort === ctrl) { rt.current.moreAbort = null; rt.current.loadingMore = false; setSt((p) => ({ ...p, loadingMore: false })); } }
+  }, [active, key, scope, filter, enabled, config.baseUrl, config.workspaceId, config.token, st.hasMore]);
 
-  const dismissLocal = useCallback(
-    (id: string, fallbackKind?: TriageKind) => {
-      const capturedScope = scope;
-      if (capturedScope !== scopeRef.current) return;
-      const target = itemsRef.current.find((item) => item.id === id);
-      const resolvedKind = target?.kind ?? fallbackKind;
-      if (target) {
-        setItems((current) => current.filter((item) => item.id !== id));
-      }
-      if (resolvedKind) {
-        setCounts((prev) => decrementCount(prev, resolvedKind));
-        setTotal((prev) => Math.max(0, prev - 1));
-      }
-    },
-    [scope],
-  );
-
-  const syncSummary = useCallback((res: TriageResponse, expectedScope: string) => {
-    if (expectedScope !== scopeRef.current) return;
-    setCounts(res.counts ?? EMPTY_TRIAGE_COUNTS);
-    setTotal(res.total ?? 0);
-    setUnavailableKinds(res.unavailable_kinds ?? []);
-  }, []);
-
-  const value = useMemo<TriageValue>(
-    () => ({
-      config,
-      scope,
-      enabled,
-      items,
-      counts,
-      total,
-      hasMore,
-      unavailableKinds,
-      loading,
-      refreshing,
-      loadingMore,
-      failure,
-      syncVersion,
-      refresh,
-      loadMore,
-      dismissLocal,
-      syncSummary,
-    }),
-    [
-      config,
-      scope,
-      enabled,
-      items,
-      counts,
-      total,
-      hasMore,
-      unavailableKinds,
-      loading,
-      refreshing,
-      loadingMore,
-      failure,
-      syncVersion,
-      refresh,
-      loadMore,
-      dismissLocal,
-      syncSummary,
-    ],
-  );
-
-  return <TriageContext.Provider value={value}>{children}</TriageContext.Provider>;
+  return { st, setSt, rt, load, loadMore };
 }
 
-export interface TriageCategoryView {
-  items: TriageItem[];
-  counts: TriageCounts;
-  total: number;
-  hasMore: boolean;
-  unavailableKinds: TriageKind[];
-  loading: boolean;
-  refreshing: boolean;
-  loadingMore: boolean;
-  failure: ApiFailure | null;
-  refresh: () => Promise<void>;
-  loadMore: () => Promise<void>;
-  dismissLocal: (id: string) => void;
+export function TriageProvider({ config, scope, stallTimeoutMs = null, enabled = true, children }: { config: ClientConfig; scope: string; stallTimeoutMs?: number | null; enabled?: boolean; children: ReactNode }) {
+  const stream = useEventStream(config, enabled && Boolean(config.workspaceId && config.token), { stallTimeoutMs });
+  const [syncVersion, setSyncVersion] = useState(0);
+  const scopeRef = useRef(scope); scopeRef.current = scope;
+  const feed = useTriageFeed(config, scope, enabled, "all", true);
+  const triggerSync = useCallback(() => { setSyncVersion((v) => v + 1); void feed.rt.current.load(true, true); }, [feed.rt]);
+  useEventRefresh(stream, enabled, (e) => TRIAGE_EVENTS.has(e.type), triggerSync, { debounceMs: 250, onReset: triggerSync, scopeKey: scope });
+  useVisiblePolling(triggerSync, enabled, 45_000);
+
+  const refresh = useCallback(async () => { if (scope === scopeRef.current) await feed.load(true, true); }, [scope, feed.load]);
+  const dismissLocal = useCallback((id: string, fallbackKind?: TriageKind) => {
+    if (scope !== scopeRef.current) return;
+    const target = feed.rt.current.items.find((x) => x.id === id), kind = target?.kind ?? fallbackKind;
+    feed.setSt((p) => ({ ...p, items: target ? p.items.filter((x) => x.id !== id) : p.items, counts: kind ? { ...p.counts, [kind]: Math.max(0, p.counts[kind] - 1) } : p.counts, total: kind ? Math.max(0, p.total - 1) : p.total }));
+  }, [scope, feed.rt, feed.setSt]);
+  const syncSummary = useCallback((res: TriageResponse, expected: string) => { if (expected === scopeRef.current) feed.setSt((p) => ({ ...p, counts: res.counts ?? EMPTY_TRIAGE_COUNTS, total: res.total ?? 0, unavailableKinds: res.unavailable_kinds ?? [] })); }, [feed.setSt]);
+
+  const value = useMemo<TriageValue>(() => ({ config, scope, enabled, ...feed.st, syncVersion, refresh, loadMore: feed.loadMore, dismissLocal, syncSummary }), [config, scope, enabled, feed.st, syncVersion, refresh, feed.loadMore, dismissLocal, syncSummary]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/**
- * Provides server-backed category filtering and pagination for the inbox drawer's Needs You tab.
- * For `filter === "all"`, it shares TriageProvider's live state directly; for specific kinds,
- * it queries `?kind=<filter>` so categories remain reachable even when another category overflows.
- */
 export function useTriageCategoryView(filter: TriageFilter): TriageCategoryView {
-  const triage = useTriage();
-  const [kindItems, setKindItems] = useState<TriageItem[]>([]);
-  const [kindHasMore, setKindHasMore] = useState(false);
-  const [kindLoading, setKindLoading] = useState(false);
-  const [kindRefreshing, setKindRefreshing] = useState(false);
-  const [kindLoadingMore, setKindLoadingMore] = useState(false);
-  const [kindFailure, setKindFailure] = useState<ApiFailure | null>(null);
-  const [kindUnavailable, setKindUnavailable] = useState<TriageKind[]>([]);
-
-  const activeKey = `${triage.scope}|${filter}`;
-  const activeKeyRef = useRef(activeKey);
-  activeKeyRef.current = activeKey;
-  const reqSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const loadMoreAbortRef = useRef<AbortController | null>(null);
-  const kindLoadingMoreRef = useRef(false);
-  const kindItemsRef = useRef<TriageItem[]>(kindItems);
-  kindItemsRef.current = kindItems;
-  const loadedKeyRef = useRef<string | null>(null);
-
-  const cancelKindLoadMore = useCallback(() => {
-    loadMoreAbortRef.current?.abort();
-    loadMoreAbortRef.current = null;
-    if (kindLoadingMoreRef.current) {
-      kindLoadingMoreRef.current = false;
-      setKindLoadingMore(false);
-    }
-  }, []);
-
-  const fetchKind = useCallback(
-    async (silent: boolean, preserveLoadedCount = false) => {
-      if (filter === "all") return;
-      const capturedKey = `${triage.scope}|${filter}`;
-      const capturedScope = triage.scope;
-      if (capturedKey !== activeKeyRef.current) return;
-      if (!triage.enabled || !triage.config.workspaceId || !triage.config.token) return;
-
-      cancelKindLoadMore();
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      const reqId = ++reqSeqRef.current;
-
-      if (loadedKeyRef.current !== capturedKey && !silent) setKindLoading(true);
-      else setKindRefreshing(true);
-
-      const targetCount = preserveLoadedCount ? kindItemsRef.current.length : TRIAGE_PAGE_SIZE;
-
-      try {
-        const res = await fetchTriageWindow(triage.config, filter, targetCount, controller.signal);
-        if (controller.signal.aborted || capturedKey !== activeKeyRef.current || reqId !== reqSeqRef.current) {
-          return;
-        }
-        setKindItems(res.items ?? []);
-        setKindHasMore(Boolean(res.has_more));
-        setKindUnavailable(res.unavailable_kinds ?? []);
-        setKindFailure(null);
-        loadedKeyRef.current = capturedKey;
-        triage.syncSummary(res, capturedScope);
-      } catch (err) {
-        if (!controller.signal.aborted && capturedKey === activeKeyRef.current && reqId === reqSeqRef.current) {
-          setKindFailure(asFailure(err));
-        }
-      } finally {
-        if (!controller.signal.aborted && capturedKey === activeKeyRef.current && reqId === reqSeqRef.current) {
-          setKindLoading(false);
-          setKindRefreshing(false);
-        }
-      }
-    },
-    [filter, triage.scope, triage.enabled, triage.config, triage.syncSummary, cancelKindLoadMore],
-  );
-
-  // Reset and fetch whenever the selected category or workspace scope changes.
-  useEffect(() => {
-    if (filter === "all") {
-      cancelKindLoadMore();
-      abortRef.current?.abort();
-      return;
-    }
-    if (loadedKeyRef.current !== activeKey) {
-      cancelKindLoadMore();
-      setKindItems([]);
-      setKindHasMore(false);
-      setKindFailure(null);
-    }
-    void fetchKind(false, false);
-    return () => {
-      cancelKindLoadMore();
-      abortRef.current?.abort();
-    };
-  }, [filter, activeKey, fetchKind, cancelKindLoadMore]);
-
-  // Keep filtered view synchronized with SSE / periodic refreshes while preserving the loaded window.
-  const prevSyncRef = useRef(triage.syncVersion);
-  useEffect(() => {
-    if (prevSyncRef.current === triage.syncVersion) return;
-    prevSyncRef.current = triage.syncVersion;
-    if (filter !== "all") {
-      void fetchKind(true, true);
-    }
-  }, [filter, triage.syncVersion, fetchKind]);
-
-  const loadMoreKind = useCallback(async () => {
-    if (filter === "all") return;
-    const capturedKey = `${triage.scope}|${filter}`;
-    const capturedScope = triage.scope;
-    if (capturedKey !== activeKeyRef.current) return;
-    if (!triage.enabled || !triage.config.workspaceId || !triage.config.token || kindLoadingMoreRef.current || !kindHasMore) {
-      return;
-    }
-
-    const controller = new AbortController();
-    loadMoreAbortRef.current = controller;
-    kindLoadingMoreRef.current = true;
-    const reqId = ++reqSeqRef.current;
-    setKindLoadingMore(true);
-
-    try {
-      const res = await listTriage(triage.config, {
-        kind: filter,
-        limit: TRIAGE_PAGE_SIZE,
-        offset: kindItemsRef.current.length,
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || capturedKey !== activeKeyRef.current || reqId !== reqSeqRef.current) {
-        return;
-      }
-      setKindItems((prev) => mergeUniqueItems(prev, res.items ?? []));
-      setKindHasMore(Boolean(res.has_more));
-      setKindUnavailable(res.unavailable_kinds ?? []);
-      setKindFailure(null);
-      triage.syncSummary(res, capturedScope);
-    } catch (err) {
-      if (!controller.signal.aborted && capturedKey === activeKeyRef.current && reqId === reqSeqRef.current) {
-        setKindFailure(asFailure(err));
-      }
-    } finally {
-      if (loadMoreAbortRef.current === controller) {
-        loadMoreAbortRef.current = null;
-        kindLoadingMoreRef.current = false;
-        setKindLoadingMore(false);
-      }
-    }
-  }, [filter, triage.scope, triage.enabled, triage.config, triage.syncSummary, kindHasMore]);
-
-  const refreshKind = useCallback(async () => {
-    const capturedKey = `${triage.scope}|${filter}`;
-    if (capturedKey !== activeKeyRef.current) return;
-    await Promise.all([fetchKind(true, true), triage.refresh()]);
-  }, [filter, triage.scope, triage.refresh, fetchKind]);
-
-  const dismissKindLocal = useCallback(
-    (id: string) => {
-      const capturedKey = `${triage.scope}|${filter}`;
-      if (capturedKey !== activeKeyRef.current) return;
-      setKindItems((prev) => prev.filter((item) => item.id !== id));
-      triage.dismissLocal(id, filter === "all" ? undefined : filter);
-    },
-    [filter, triage.scope, triage.dismissLocal],
-  );
-
-  if (filter === "all") {
-    return {
-      items: triage.items,
-      counts: triage.counts,
-      total: triage.total,
-      hasMore: triage.hasMore,
-      unavailableKinds: triage.unavailableKinds,
-      loading: triage.loading,
-      refreshing: triage.refreshing,
-      loadingMore: triage.loadingMore,
-      failure: triage.failure,
-      refresh: triage.refresh,
-      loadMore: triage.loadMore,
-      dismissLocal: triage.dismissLocal,
-    };
-  }
-
-  return {
-    items: kindItems,
-    counts: triage.counts,
-    total: triage.total,
-    hasMore: kindHasMore,
-    unavailableKinds: kindUnavailable.length > 0 ? kindUnavailable : triage.unavailableKinds,
-    loading: kindLoading,
-    refreshing: kindRefreshing,
-    loadingMore: kindLoadingMore,
-    failure: kindFailure,
-    refresh: refreshKind,
-    loadMore: loadMoreKind,
-    dismissLocal: dismissKindLocal,
-  };
+  const t = useTriage(), isAll = filter === "all";
+  const feed = useTriageFeed(t.config, t.scope, t.enabled, filter, !isAll, t.syncSummary);
+  const prevSync = useRef(t.syncVersion);
+  useEffect(() => { if (prevSync.current !== t.syncVersion) { prevSync.current = t.syncVersion; if (!isAll) void feed.rt.current.load(true, true); } }, [isAll, t.syncVersion, feed.rt]);
+  const refresh = useCallback(async () => { await Promise.all([feed.load(true, true), t.refresh()]); }, [feed.load, t.refresh]);
+  const dismissLocal = useCallback((id: string) => { feed.setSt((p) => ({ ...p, items: p.items.filter((x) => x.id !== id) })); t.dismissLocal(id, isAll ? undefined : filter); }, [feed.setSt, t.dismissLocal, isAll, filter]);
+  return isAll
+    ? { items: t.items, counts: t.counts, total: t.total, hasMore: t.hasMore, unavailableKinds: t.unavailableKinds, loading: t.loading, refreshing: t.refreshing, loadingMore: t.loadingMore, failure: t.failure, refresh: t.refresh, loadMore: t.loadMore, dismissLocal: t.dismissLocal }
+    : { ...feed.st, counts: t.counts, total: t.total, unavailableKinds: feed.st.unavailableKinds.length ? feed.st.unavailableKinds : t.unavailableKinds, refresh, loadMore: feed.loadMore, dismissLocal };
 }
 
-export function useTriage(): TriageValue {
-  const value = useContext(TriageContext);
-  if (!value) throw new Error("useTriage must be used inside TriageProvider");
-  return value;
-}
-
-export function useOptionalTriage(): TriageValue | null {
-  return useContext(TriageContext);
-}
+export function useTriage(): TriageValue { const v = useContext(Ctx); if (!v) throw new Error("useTriage must be used inside TriageProvider"); return v; }
+export const useOptionalTriage = (): TriageValue | null => useContext(Ctx);

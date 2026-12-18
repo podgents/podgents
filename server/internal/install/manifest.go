@@ -1,7 +1,6 @@
 package install
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,15 +8,6 @@ import (
 
 // Manifest is a fixed-version artifact manifest: per-artifact versions, minimum Daemon
 // version, and checksum info for each installable target.
-//
-// Version is always the Daemon artifact version, because install and update both download a
-// `podgents-agent-<version>-*` archive. The remaining versions describe what the instance ships
-// next to that Daemon and let the control plane detect a partially copied release directory.
-//
-// It is the single source of truth for "server-pinned version + allowlist": the
-// platforms used to generate onboarding instructions, the target checksums served by
-// the download endpoint, and the uname mapping in install scripts must all derive from
-// this one config; any mismatch is an implementation defect.
 type Manifest struct {
 	Version             string           `json:"version"`
 	ControlplaneVersion string           `json:"controlplane_version,omitempty"`
@@ -45,53 +35,62 @@ func (m Manifest) Target(osName, arch string) (ManifestTarget, bool) {
 	return ManifestTarget{}, false
 }
 
-// Validate checks the manifest structure. allowlist is the server-pinned set of
-// installable targets: any target outside the allowlist makes the manifest invalid,
-// so scripts and pages never expose an unvetted download surface.
+// Validate checks the manifest structure against the server-pinned install allowlist.
 func (m Manifest) Validate(allowlist []string) error {
 	if strings.TrimSpace(m.Version) == "" {
 		return fmt.Errorf("artifact manifest: missing version")
 	}
-	for name, version := range map[string]string{
-		"version": m.Version, "controlplane_version": m.ControlplaneVersion,
-		"web_version": m.WebVersion, "desktop_version": m.DesktopVersion,
-		"min_daemon_version": m.MinDaemonVersion,
-	} {
-		if version == "" {
-			continue
-		}
-		if !validVersion(version) {
-			return fmt.Errorf("artifact manifest: invalid %s %q", name, version)
+	versionFields := [5]struct{ name, version string }{
+		{"version", m.Version},
+		{"controlplane_version", m.ControlplaneVersion},
+		{"web_version", m.WebVersion},
+		{"desktop_version", m.DesktopVersion},
+		{"min_daemon_version", m.MinDaemonVersion},
+	}
+	for _, field := range versionFields {
+		if field.version != "" && !validVersion(field.version) {
+			return fmt.Errorf("artifact manifest: invalid %s %q", field.name, field.version)
 		}
 	}
 	if len(m.Targets) == 0 {
 		return fmt.Errorf("artifact manifest: no targets")
 	}
-	allowed := make(map[string]bool, len(allowlist))
+	allowed := make(map[string]struct{}, len(allowlist))
 	for _, target := range allowlist {
-		allowed[target] = true
+		allowed[target] = struct{}{}
 	}
-	seen := make(map[string]bool, len(m.Targets))
+	seen := make(map[string]struct{}, len(m.Targets))
 	for _, target := range m.Targets {
 		key := target.OS + "/" + target.Arch
-		if !allowed[key] {
+		if _, ok := allowed[key]; !ok {
 			return fmt.Errorf("artifact manifest: target %s is not in the install allowlist", key)
 		}
-		if seen[key] {
+		if _, dup := seen[key]; dup {
 			return fmt.Errorf("artifact manifest: duplicate target %s", key)
 		}
-		seen[key] = true
+		seen[key] = struct{}{}
 		if target.Size <= 0 {
 			return fmt.Errorf("artifact manifest: target %s has invalid size", key)
 		}
-		if len(target.SHA256) != 64 {
+		if !isValidSHA256(target.SHA256) {
 			return fmt.Errorf("artifact manifest: target %s has invalid sha256", key)
-		}
-		if _, err := hex.DecodeString(target.SHA256); err != nil {
-			return fmt.Errorf("artifact manifest: target %s has invalid sha256: %w", key, err)
 		}
 	}
 	return nil
+}
+
+// isValidSHA256 reports whether s is a 64-character hexadecimal SHA-256 digest.
+func isValidSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 // validVersion accepts x.y.z with an optional fourth numeric segment (server artifacts) or an
@@ -135,7 +134,7 @@ func validPrerelease(value string) bool {
 	return true
 }
 
-// ParseManifest decodes and structurally validates the manifest (no allowlist check).
+// ParseManifest decodes the manifest JSON without allowlist validation.
 func ParseManifest(data []byte) (Manifest, error) {
 	var manifest Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {

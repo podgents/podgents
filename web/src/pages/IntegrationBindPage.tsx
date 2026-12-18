@@ -18,17 +18,9 @@ import {
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 
-const PENDING_BIND_KEY = "podgents.pending_integration_bind";
+import { consumePendingIntegrationBind, setPendingIntegrationBind } from "@/lib/integrationBindIntent";
 
-export function consumePendingIntegrationBind(): string | null {
-  try {
-    const val = sessionStorage.getItem(PENDING_BIND_KEY);
-    if (val) sessionStorage.removeItem(PENDING_BIND_KEY);
-    return val;
-  } catch {
-    return null;
-  }
-}
+export { consumePendingIntegrationBind };
 
 /**
  * Confirmation page for linking an external Feishu account to the signed-in PodGents user
@@ -108,11 +100,7 @@ export function IntegrationBindPage({
             variant="primary"
             className="h-11 w-full rounded-[10px]"
             onClick={() => {
-              try {
-                sessionStorage.setItem(PENDING_BIND_KEY, `integrations/${provider}/bind?token=${encodeURIComponent(token)}`);
-              } catch {
-                // Ignore storage unavailability.
-              }
+              setPendingIntegrationBind(`integrations/${provider}/bind?token=${encodeURIComponent(token)}`);
               navigate("login");
             }}
           >

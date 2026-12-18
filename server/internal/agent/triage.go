@@ -4,6 +4,7 @@ import (
 	"context"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // PendingOperation enriches an open elevation request with display metadata for triage views.
@@ -33,7 +34,7 @@ func (s *Service) ListPendingOperations(
 	}
 	now := s.now().UTC()
 
-	rows, err := s.pool.Query(ctx, `
+	candidates, err := sqlkit.QueryAll(ctx, s.pool, `
 		SELECT
 			o.id, coalesce(o.run_id::text, ''), coalesce(o.topic_id::text, ''), coalesce(o.agent_id::text, ''),
 			coalesce(o.attempt_id::text, ''), o.permission_point, o.app_id, o.target_resource, o.params_digest,
@@ -51,38 +52,18 @@ func (s *Service) ListPendingOperations(
 		  AND o.state = 'requested'
 		  AND o.expires_at > $2
 		  AND (t.id IS NULL OR t.deleted_at IS NULL)
-		ORDER BY o.expires_at ASC, o.id::text ASC`, workspaceID, now)
+		ORDER BY o.expires_at ASC, o.id::text ASC`,
+		func(sc sqlkit.Scanner) (PendingOperation, error) {
+			var item PendingOperation
+			op, err := scanOperation(sc, &item.AgentName, &item.AgentAvatar, &item.TopicTitle, &item.RequestedByName)
+			if err != nil {
+				return PendingOperation{}, err
+			}
+			item.Operation = op
+			return item, nil
+		}, workspaceID, now)
 	if err != nil {
 		return nil, 0, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-
-	candidates := make([]PendingOperation, 0)
-	for rows.Next() {
-		var item PendingOperation
-		var result []byte
-		if err := rows.Scan(
-			&item.ID, &item.RunID, &item.TopicID, &item.AgentID, &item.AttemptID, &item.PermissionPoint,
-			&item.AppID, &item.TargetResource, &item.ParamsDigest, &item.SummaryKey, &item.State, &item.RequestedBy,
-			&item.DecidedBy, &item.DecidedByRole, &item.DecidedAt, &item.RequestedAt, &item.ExpiresAt,
-			&result, &item.ExternalEvidence, &item.Note,
-			&item.AgentName, &item.AgentAvatar, &item.TopicTitle, &item.RequestedByName,
-		); err != nil {
-			return nil, 0, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		item.RequestedAt = item.RequestedAt.UTC()
-		item.ExpiresAt = item.ExpiresAt.UTC()
-		if item.DecidedAt != nil {
-			utc := item.DecidedAt.UTC()
-			item.DecidedAt = &utc
-		}
-		if len(result) > 0 {
-			item.Result = result
-		}
-		candidates = append(candidates, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 
 	actor := operationActor{
@@ -119,8 +100,6 @@ func (s *Service) ListPendingOperations(
 		canDecide := allowed
 		item.CanDecide = &canDecide
 		item.DecisionBlockedReason = reason
-		// Partition actionable (tier 1) before non-actionable (tier 4) so the top-K slice
-		// matches the aggregator's exact global ordering before offset truncation.
 		if allowed {
 			if len(actionable) < limit {
 				actionable = append(actionable, item)

@@ -2,13 +2,12 @@ package run
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Get returns run detail: trigger source, agent, machine, tools, timing, input scope, tool calls, result, error and usage (EX-11).
@@ -56,9 +55,9 @@ func (s *Service) ListTopicRuns(ctx context.Context, workspaceID, topicID, viewe
 		if _, err := uuid.Parse(beforeID); err != nil {
 			return nil, invalid("before_id", "invalid_uuid")
 		}
-		var exists bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM runs
-			WHERE workspace_id = $1 AND topic_id = $2 AND id = $3)`, workspaceID, topicID, beforeID).Scan(&exists); err != nil {
+		exists, err := sqlkit.QueryScalar[bool](ctx, s.pool, `SELECT EXISTS(SELECT 1 FROM runs
+			WHERE workspace_id = $1 AND topic_id = $2 AND id = $3)`, workspaceID, topicID, beforeID)
+		if err != nil {
 			return nil, unavailable()
 		}
 		if !exists {
@@ -68,24 +67,12 @@ func (s *Service) ListTopicRuns(ctx context.Context, workspaceID, topicID, viewe
 			WHERE workspace_id = $1 AND topic_id = $2 AND id = $4)`
 		args = append(args, beforeID)
 	}
-	rows, err := s.pool.Query(ctx, `
+	out, err := sqlkit.QueryAll(ctx, s.pool, `
 		SELECT `+runColumns+` FROM runs
 		WHERE workspace_id = $1 AND topic_id = $2`+before+`
 		ORDER BY created_at DESC, id DESC
-		LIMIT $3`, args...)
+		LIMIT $3`, scanRun, args...)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	out := make([]Run, 0)
-	for rows.Next() {
-		item, err := scanRun(rows)
-		if err != nil {
-			return nil, unavailable()
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, unavailable()
 	}
 	// Load all attempts for all runs in one query to avoid per-run queries (N+1).
@@ -119,27 +106,20 @@ func (s *Service) ListTopicRuns(ctx context.Context, workspaceID, topicID, viewe
 
 // Read final replies in bulk instead of requesting messages per run; workspace and topic must match.
 func (s *Service) resultPreviews(ctx context.Context, workspaceID, topicID string, runIDs []string) (map[string]string, error) {
-	out := make(map[string]string)
 	if len(runIDs) == 0 {
-		return out, nil
+		return map[string]string{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT r.id::text,
+	out, err := sqlkit.QueryMap(ctx, s.pool, `SELECT r.id::text,
 		left(regexp_replace(m.body, '[[:space:]]+', ' ', 'g'), 240)
 		FROM runs r JOIN topic_messages m ON m.id = r.result_message_id
 			AND m.workspace_id = r.workspace_id AND m.topic_id = r.topic_id
-		WHERE r.workspace_id = $1 AND r.topic_id = $2 AND r.id = ANY($3::uuid[])`, workspaceID, topicID, runIDs)
+		WHERE r.workspace_id = $1 AND r.topic_id = $2 AND r.id = ANY($3::uuid[])`,
+		func(sc sqlkit.Scanner) (string, string, error) {
+			var id, preview string
+			err := sc.Scan(&id, &preview)
+			return id, strings.TrimSpace(preview), err
+		}, workspaceID, topicID, runIDs)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, preview string
-		if err := rows.Scan(&id, &preview); err != nil {
-			return nil, unavailable()
-		}
-		out[id] = strings.TrimSpace(preview)
-	}
-	if rows.Err() != nil {
 		return nil, unavailable()
 	}
 	return out, nil
@@ -148,121 +128,74 @@ func (s *Service) resultPreviews(ctx context.Context, workspaceID, topicID strin
 // RunningAgentsByTopic reports which agents are executing in each topic; list rows use it for the running state.
 // Queued and waiting runs are not running: only a claimed attempt counts.
 func (s *Service) RunningAgentsByTopic(ctx context.Context, workspaceID string, topicIDs []string) (map[string][]string, error) {
-	out := make(map[string][]string, len(topicIDs))
 	if len(topicIDs) == 0 {
-		return out, nil
+		return map[string][]string{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `
+	out, err := sqlkit.QueryGrouped(ctx, s.pool, `
 		SELECT DISTINCT topic_id::text, agent_id::text
 		FROM runs
 		WHERE workspace_id = $1 AND topic_id = ANY($2::uuid[]) AND state IN ('leased', 'running')
-		ORDER BY topic_id, agent_id`, workspaceID, topicIDs)
+		ORDER BY topic_id, agent_id`,
+		func(sc sqlkit.Scanner) (string, string, error) {
+			var topicID, agentID string
+			err := sc.Scan(&topicID, &agentID)
+			return topicID, agentID, err
+		}, workspaceID, topicIDs)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var topicID, agentID string
-		if err := rows.Scan(&topicID, &agentID); err != nil {
-			return nil, unavailable()
-		}
-		out[topicID] = append(out[topicID], agentID)
-	}
-	if rows.Err() != nil {
 		return nil, unavailable()
 	}
 	return out, nil
 }
 
 func (s *Service) attemptsForRuns(ctx context.Context, workspaceID string, runIDs []string) (map[string][]Attempt, error) {
-	out := map[string][]Attempt{}
 	if len(runIDs) == 0 {
-		return out, nil
+		return map[string][]Attempt{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+attemptSummaryColumns+`
+	out, err := sqlkit.QueryGrouped(ctx, s.pool, `SELECT `+attemptSummaryColumns+`
 		FROM run_attempts WHERE workspace_id = $1 AND run_id = ANY($2::uuid[])
-		ORDER BY run_id, attempt_no`, workspaceID, runIDs)
+		ORDER BY run_id, attempt_no`,
+		func(sc sqlkit.Scanner) (string, Attempt, error) {
+			item, err := scanAttemptSummary(sc)
+			return item.RunID, item, err
+		}, workspaceID, runIDs)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	for rows.Next() {
-		item, err := scanAttemptSummary(rows)
-		if err != nil {
-			return nil, unavailable()
-		}
-		out[item.RunID] = append(out[item.RunID], item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, unavailable()
 	}
 	return out, nil
 }
 
 func (s *Service) listAttempts(ctx context.Context, workspaceID, runID string) ([]Attempt, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+attemptColumns+`
+	out, err := sqlkit.QueryAllCap(ctx, s.pool, 2, `SELECT `+attemptColumns+`
 		FROM run_attempts WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY attempt_no`, workspaceID, runID)
+		ORDER BY attempt_no`, scanAttempt, workspaceID, runID)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	out := make([]Attempt, 0, 2)
-	for rows.Next() {
-		item, err := scanAttempt(rows)
-		if err != nil {
-			return nil, unavailable()
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, unavailable()
 	}
 	return out, nil
 }
 
 func (s *Service) inputsForRuns(ctx context.Context, workspaceID string, runIDs []string) (map[string][]RunInput, error) {
-	out := map[string][]RunInput{}
 	if len(runIDs) == 0 {
-		return out, nil
+		return map[string][]RunInput{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `SELECT `+inputColumns+`
+	out, err := sqlkit.QueryGrouped(ctx, s.pool, `SELECT `+inputColumns+`
 		FROM run_inputs WHERE workspace_id = $1 AND run_id = ANY($2::uuid[])
-		ORDER BY run_id, watermark, created_at`, workspaceID, runIDs)
+		ORDER BY run_id, watermark, created_at`,
+		func(sc sqlkit.Scanner) (string, RunInput, error) {
+			item, err := scanInput(sc)
+			return item.RunID, item, err
+		}, workspaceID, runIDs)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	for rows.Next() {
-		item, err := scanInput(rows)
-		if err != nil {
-			return nil, unavailable()
-		}
-		out[item.RunID] = append(out[item.RunID], item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, unavailable()
 	}
 	return out, nil
 }
 
 func (s *Service) listInputs(ctx context.Context, workspaceID, runID string) ([]RunInput, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+inputColumns+`
+	out, err := sqlkit.QueryAll(ctx, s.pool, `SELECT `+inputColumns+`
 		FROM run_inputs WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY watermark, created_at`, workspaceID, runID)
+		ORDER BY watermark, created_at`, scanInput, workspaceID, runID)
 	if err != nil {
-		return nil, unavailable()
-	}
-	defer rows.Close()
-	out := make([]RunInput, 0)
-	for rows.Next() {
-		item, err := scanInput(rows)
-		if err != nil {
-			return nil, unavailable()
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, unavailable()
 	}
 	return out, nil
@@ -274,17 +207,14 @@ func (s *Service) TopicForRun(ctx context.Context, workspaceID, runID string) (s
 	if _, err := uuid.Parse(runID); err != nil {
 		return "", false, nil
 	}
-	var topicID string
-	err := s.pool.QueryRow(ctx, `
+	topicID, err := sqlkit.QueryScalar[string](ctx, s.pool, `
 		SELECT topic_id FROM runs WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, runID).Scan(&topicID)
+		workspaceID, runID)
 	if err != nil {
-		if isNoRows(err) {
+		if sqlkit.IsNotFound(err) {
 			return "", false, nil
 		}
 		return "", false, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	return topicID, true, nil
 }
-
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

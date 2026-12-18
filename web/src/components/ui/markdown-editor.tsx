@@ -1,277 +1,95 @@
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderExtension } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
-import { GFM } from "@lezer/markdown";
-import { forwardRef, useEffect, useImperativeHandle, useRef, type CSSProperties } from "react";
-
-import { cn } from "@/lib/cn";
-import { clipboardFiles } from "@/lib/clipboard";
-import { markdownLivePreview } from "@/lib/markdownLivePreview";
-import { extractSlashQuery } from "@/lib/slashMenu";
+import { Compartment, EditorState, type Extension } from "@codemirror/state"
+import { EditorView, keymap, placeholder as placeholderExt } from "@codemirror/view"
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands"
+import { markdown } from "@codemirror/lang-markdown"
+import { GFM } from "@lezer/markdown"
+import { forwardRef, useEffect, useImperativeHandle, useRef, type CSSProperties } from "react"
+import { cn } from "@/lib/cn"
+import { clipboardFiles } from "@/lib/clipboard"
+import { markdownLivePreview } from "@/lib/markdownLivePreview"
+import { extractSlashQuery } from "@/lib/slashMenu"
 
 export interface MarkdownEditorHandle {
-  focus: () => void;
-  view: () => EditorView | null;
-  getMarkdown: () => string;
-  /** Replace the document from outside (toolbar, draft restore); the caret lands at `caret` or stays put. */
-  setMarkdown: (next: string, caret?: number) => void;
-  insertText: (text: string) => void;
-  clear: () => void;
-  selection: () => { start: number; end: number };
-  textBeforeCaret: () => string;
+  focus: () => void; view: () => EditorView | null; getMarkdown: () => string; setMarkdown: (next: string, caret?: number) => void
+  insertText: (text: string) => void; clear: () => void; selection: () => { start: number; end: number }; textBeforeCaret: () => string
 }
-
 export interface MarkdownEditorProps {
-  /** Markdown source; the editor renders it live but never rewrites it. */
-  value: string;
-  onChange: (next: string) => void;
-  ariaLabel?: string;
-  placeholder?: string;
-  autoFocus?: boolean;
-  disabled?: boolean;
-  /** Mod-Enter submits (the composer); Enter inserts a new line. */
-  onSubmit?: () => void;
-  /** Called after every change with the text before the caret, for the `@` picker. */
-  onMention?: (query: string | null) => void;
-  /** Called after every change with the active `/` query before the caret, or null when inactive. */
-  onSlash?: (query: string | null) => void;
-  /** Files pasted into the editor. */
-  onPasteFiles?: (files: File[]) => void;
-  onBlur?: () => void;
-  /** Extra extensions, e.g. attachment widgets in the composer. */
-  extensions?: Extension;
-  /** Heights come from CSS variables so the same editor serves dialogs and the composer. */
-  style?: CSSProperties;
-  className?: string;
-  spellCheck?: boolean;
-  /** Native DOM id, so labels and dialogs can point at the editable area. */
-  id?: string;
-  /** Character cap for the Markdown source; further input is trimmed instead of being dropped. */
-  maxLength?: number;
+  value: string; onChange: (next: string) => void; ariaLabel?: string; placeholder?: string; autoFocus?: boolean
+  disabled?: boolean; onSubmit?: () => void; onMention?: (query: string | null) => void; onSlash?: (query: string | null) => void
+  onPasteFiles?: (files: File[]) => void; onBlur?: () => void; extensions?: Extension; style?: CSSProperties
+  className?: string; spellCheck?: boolean; id?: string; maxLength?: number
 }
 
 const THEME = EditorView.theme({
-  "&": { backgroundColor: "transparent", color: "inherit", fontSize: "inherit" },
-  "&.cm-focused": { outline: "none" },
+  "&": { backgroundColor: "transparent", color: "inherit", fontSize: "inherit" }, "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowY: "auto", maxHeight: "var(--md-max-h, 46dvh)" },
-  ".cm-content": { padding: "0", caretColor: "var(--ink)", fontFamily: "inherit" },
-  ".cm-line": { padding: "0" },
-});
+  ".cm-content": { padding: "0", caretColor: "var(--ink)", fontFamily: "inherit" }, ".cm-line": { padding: "0" },
+})
+const MENTION_TAIL = /@([\p{L}\p{N}_.-]*)$/u
+const lengthLimit = (max: number): Extension => EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.newDoc.length <= max) return tr
+  let count = 0; let only = { from: 0, to: 0, insert: "" }
+  tr.changes.iterChanges((fromA, toA, _fb, _tb, ins) => { count += 1; only = { from: fromA, to: toA, insert: ins.toString() } })
+  const room = count === 1 ? max - (tr.startState.doc.length - (only.to - only.from)) : 0
+  return room > 0 ? { changes: { from: only.from, to: only.to, insert: only.insert.slice(0, room) }, scrollIntoView: true } : []
+})
 
-/** Keeps the document within `maxLength`; a pasted block is trimmed instead of vanishing. */
-function lengthLimit(maxLength: number): Extension {
-  return EditorState.transactionFilter.of((transaction) => {
-    if (!transaction.docChanged || transaction.newDoc.length <= maxLength) return transaction;
-    let count = 0;
-    let only = { from: 0, to: 0, insert: "" };
-    transaction.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-      count += 1;
-      only = { from: fromA, to: toA, insert: inserted.toString() };
-    });
-    if (count !== 1) return [];
-    const room = maxLength - (transaction.startState.doc.length - (only.to - only.from));
-    if (room <= 0) return [];
-    return { changes: { from: only.from, to: only.to, insert: only.insert.slice(0, room) }, scrollIntoView: true };
-  });
-}
+export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(props, ref) {
+  const { value, onChange, ariaLabel, placeholder, autoFocus = false, disabled = false, onSubmit, onMention, onSlash, onPasteFiles, onBlur, extensions, style, className, spellCheck = true, id, maxLength } = props
+  const hostRef = useRef<HTMLDivElement | null>(null); const viewRef = useRef<EditorView | null>(null)
+  const editableRef = useRef(new Compartment()); const extrasRef = useRef(new Compartment())
+  const latest = useRef({ value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit })
+  latest.current = { value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit }
 
-/** Same query the composer picks up after `@`: letters, digits, dots, underscores and dashes. */
-const MENTION_TAIL = /@([\p{L}\p{N}_.-]*)$/u;
-
-/**
- * Markdown editor: a CodeMirror surface that renders the Markdown source while typing.
- *
- * The document text is still Markdown, so callers keep sending what the server stores and
- * the formatting toolbar keeps editing markers. `markdownLivePreview` only changes the
- * drawing, and shows syntax marks again while the caret is on them.
- */
-export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(
-  {
-    value,
-    onChange,
-    ariaLabel,
-    placeholder,
-    autoFocus = false,
-    disabled = false,
-    onSubmit,
-    onMention,
-    onSlash,
-    onPasteFiles,
-    onBlur,
-    extensions,
-    style,
-    className,
-    spellCheck = true,
-    id,
-    maxLength,
-  },
-  ref,
-) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewRef = useRef<EditorView | null>(null);
-  const onChangeRef = useRef(onChange);
-  const onMentionRef = useRef(onMention);
-  const onSlashRef = useRef(onSlash);
-  const onPasteRef = useRef(onPasteFiles);
-  const onBlurRef = useRef(onBlur);
-  const onSubmitRef = useRef(onSubmit);
-  const valueRef = useRef(value);
-  const editableRef = useRef<Compartment | null>(null);
-  const extras = useRef(new Compartment());
-
-  onChangeRef.current = onChange;
-  onMentionRef.current = onMention;
-  onSlashRef.current = onSlash;
-  onPasteRef.current = onPasteFiles;
-  onBlurRef.current = onBlur;
-  onSubmitRef.current = onSubmit;
-  valueRef.current = value;
-
-  // Create the view once: recreating it on every keystroke would drop the caret and the undo history.
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-
-    const editable = new Compartment();
+    const host = hostRef.current; if (!host) return
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
-        doc: valueRef.current,
+        doc: latest.current.value,
         extensions: [
-          history(),
-          keymap.of([
-            // Mod-Enter sends when the composer asked for it; Enter always inserts a new line.
-            { key: "Mod-Enter", run: (view) => (onSubmitRef.current && !view.composing ? (onSubmitRef.current(), true) : false) },
-            ...defaultKeymap,
-            ...historyKeymap,
-          ]),
-          markdown({ extensions: [GFM] }),
-          markdownLivePreview(),
-          maxLength ? lengthLimit(maxLength) : [],
-          EditorView.lineWrapping,
-          THEME,
-          editable.of([EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled)]),
-          placeholderExtension(placeholder ?? ""),
-          EditorView.contentAttributes.of({
-            "aria-label": ariaLabel ?? "",
-            "aria-multiline": "true",
-            spellcheck: String(spellCheck),
-            ...(id ? { id } : {}),
-          }),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChangeRef.current(update.state.doc.toString());
-            if ((!onMentionRef.current && !onSlashRef.current) || (!update.docChanged && !update.selectionSet)) return;
-            const head = update.state.selection.main.head;
-            const before = update.state.doc.sliceString(0, head);
-            const mentionMatch = onMentionRef.current ? MENTION_TAIL.exec(before) : null;
-            if (onMentionRef.current) {
-              onMentionRef.current(mentionMatch ? (mentionMatch[1] ?? "") : null);
-            }
-            if (onSlashRef.current) {
-              onSlashRef.current(mentionMatch ? null : extractSlashQuery(before));
-            }
+          history(), keymap.of([{ key: "Mod-Enter", run: (v) => (latest.current.onSubmit && !v.composing ? (latest.current.onSubmit(), true) : false) }, ...defaultKeymap, ...historyKeymap]),
+          markdown({ extensions: [GFM] }), markdownLivePreview(), maxLength ? lengthLimit(maxLength) : [], EditorView.lineWrapping, THEME,
+          editableRef.current.of([EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled)]), placeholderExt(placeholder ?? ""),
+          EditorView.contentAttributes.of({ "aria-label": ariaLabel ?? "", "aria-multiline": "true", spellcheck: String(spellCheck), ...(id ? { id } : {}) }),
+          EditorView.updateListener.of((u) => {
+            const cb = latest.current
+            if (u.docChanged) cb.onChange(u.state.doc.toString())
+            if ((!cb.onMention && !cb.onSlash) || (!u.docChanged && !u.selectionSet)) return
+            const before = u.state.doc.sliceString(0, u.state.selection.main.head)
+            const m = cb.onMention ? MENTION_TAIL.exec(before) : null
+            cb.onMention?.(m ? (m[1] ?? "") : null); cb.onSlash?.(m ? null : extractSlashQuery(before))
           }),
           EditorView.domEventHandlers({
-            paste(event) {
-              const files = clipboardFiles(event.clipboardData);
-              if (!files.length || !onPasteRef.current) return false;
-              event.preventDefault();
-              onPasteRef.current(files);
-              return true;
-            },
-            blur() {
-              onBlurRef.current?.();
-            },
+            paste(e) { const files = clipboardFiles(e.clipboardData); if (!files.length || !latest.current.onPasteFiles) return false; e.preventDefault(); latest.current.onPasteFiles(files); return true },
+            blur() { latest.current.onBlur?.() },
           }),
-          extras.current.of(extensions ?? []),
+          extrasRef.current.of(extensions ?? []),
         ],
       }),
-    });
-    viewRef.current = view;
-    editableRef.current = editable;
-    if (autoFocus) view.focus();
-    return () => {
-      view.destroy();
-      viewRef.current = null;
-    };
-  }, []);
+    })
+    viewRef.current = view; if (autoFocus) view.focus()
+    return () => { view.destroy(); viewRef.current = null }
+  }, [])
 
-  // Caller extensions (attachment chips) are rebuilt from new props without touching the document.
+  useEffect(() => { viewRef.current?.dispatch({ effects: extrasRef.current.reconfigure(extensions ?? []) }) }, [extensions])
+  useEffect(() => { viewRef.current?.dispatch({ effects: editableRef.current.reconfigure([EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled)]) }) }, [disabled])
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: extras.current.reconfigure(extensions ?? []) });
-  }, [extensions]);
+    const view = viewRef.current; const cur = view?.state.doc.toString()
+    if (!view || cur === undefined || cur === value) return
+    let pre = 0; while (pre < cur.length && pre < value.length && cur[pre] === value[pre]) pre += 1
+    let suf = 0; while (suf < cur.length - pre && suf < value.length - pre && cur[cur.length - 1 - suf] === value[value.length - 1 - suf]) suf += 1
+    view.dispatch({ changes: { from: pre, to: cur.length - suf, insert: value.slice(pre, value.length - suf) }, selection: { anchor: Math.min(value.length, view.state.selection.main.head + value.length - cur.length) } })
+  }, [value])
 
-  // Read-only is toggled after mount (e.g. a send in progress), without rebuilding the view.
-  useEffect(() => {
-    const view = viewRef.current;
-    const compartment = editableRef.current;
-    if (!view || !compartment) return;
-    view.dispatch({
-      effects: compartment.reconfigure([EditorView.editable.of(!disabled), EditorState.readOnly.of(disabled)]),
-    });
-  }, [disabled]);
+  useImperativeHandle(ref, () => ({
+    focus: () => viewRef.current?.focus(), view: () => viewRef.current, getMarkdown: () => viewRef.current?.state.doc.toString() ?? latest.current.value,
+    setMarkdown: (next, caret) => { const v = viewRef.current; if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: next }, selection: { anchor: caret ?? Math.min(next.length, v.state.selection.main.head) } }) },
+    insertText: (text) => { const v = viewRef.current; if (v) { v.dispatch(v.state.replaceSelection(text)); v.focus() } },
+    clear: () => { const v = viewRef.current; if (v?.state.doc.length) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: "" } }) },
+    selection: () => { const r = viewRef.current?.state.selection.main; return { start: r?.from ?? 0, end: r?.to ?? 0 } },
+    textBeforeCaret: () => { const s = viewRef.current?.state; return s ? s.doc.sliceString(0, s.selection.main.head) : "" },
+  }), [])
 
-  // External value edits (toolbar, draft restore, expand dialog) are written only when they differ.
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    const current = view.state.doc.toString();
-    if (current === value) return;
-    let prefix = 0;
-    while (prefix < current.length && prefix < value.length && current[prefix] === value[prefix]) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < current.length - prefix &&
-      suffix < value.length - prefix &&
-      current[current.length - 1 - suffix] === value[value.length - 1 - suffix]
-    ) {
-      suffix += 1;
-    }
-    const head = view.state.selection.main.head;
-    view.dispatch({
-      changes: { from: prefix, to: current.length - suffix, insert: value.slice(prefix, value.length - suffix) },
-      selection: { anchor: Math.min(value.length, head + value.length - current.length) },
-    });
-  }, [value]);
-
-  useImperativeHandle(
-    ref,
-    () => ({
-      focus: () => viewRef.current?.focus(),
-      view: () => viewRef.current,
-      getMarkdown: () => viewRef.current?.state.doc.toString() ?? valueRef.current,
-      setMarkdown: (next: string, caret?: number) => {
-        const view = viewRef.current;
-        if (!view) return;
-        const length = view.state.doc.length;
-        view.dispatch({
-          changes: { from: 0, to: length, insert: next },
-          selection: { anchor: caret === undefined ? Math.min(next.length, view.state.selection.main.head) : caret },
-        });
-      },
-      insertText: (text: string) => {
-        const view = viewRef.current;
-        if (!view) return;
-        view.dispatch(view.state.replaceSelection(text));
-        view.focus();
-      },
-      clear: () => {
-        const view = viewRef.current;
-        if (!view || view.state.doc.length === 0) return;
-        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
-      },
-      selection: () => {
-        const range = viewRef.current?.state.selection.main;
-        return { start: range?.from ?? 0, end: range?.to ?? 0 };
-      },
-      textBeforeCaret: () => {
-        const state = viewRef.current?.state;
-        return state ? state.doc.sliceString(0, state.selection.main.head) : "";
-      },
-    }),
-    [],
-  );
-
-  return <div ref={hostRef} data-slot="markdown-editor" className={cn("live-md", className)} style={style} />;
-});
+  return <div ref={hostRef} data-slot="markdown-editor" className={cn("live-md", className)} style={style} />
+})

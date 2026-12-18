@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/podgents/podgents/server/internal/naming"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Duplicate copies a recipe's steps, trigger, look and group binding into a new recipe owned by
@@ -54,22 +55,14 @@ func copyTrigger(trigger Trigger, now time.Time) Trigger {
 
 // copyName picks the first unused "<name> (n)" within the recipe name limit.
 func (s *Service) copyName(ctx context.Context, workspaceID, base string) (string, error) {
-	rows, err := s.pool.Query(ctx, `
+	names, err := sqlkit.QueryScalars[string](ctx, s.pool, `
 		SELECT name FROM workflows WHERE workspace_id = $1 AND deleted_at IS NULL`, workspaceID)
 	if err != nil {
 		return "", unavailable()
 	}
-	defer rows.Close()
-	used := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return "", unavailable()
-		}
+	used := make(map[string]bool, len(names))
+	for _, name := range names {
 		used[strings.ToLower(name)] = true
-	}
-	if rows.Err() != nil {
-		return "", unavailable()
 	}
 	name, ok := naming.Copy(base, maxNameRunes, func(candidate string) bool {
 		return used[strings.ToLower(candidate)]

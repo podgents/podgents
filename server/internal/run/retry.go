@@ -2,13 +2,12 @@ package run
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Retry queues a failed or unverified run again. The retry reuses the same logical work and
@@ -66,8 +65,7 @@ func (s *Service) Retry(ctx context.Context, workspaceID, runID, actorUserID str
 		       updated_at = $3
 		WHERE workspace_id = $1 AND id = $2 AND state IN ('failed', 'unknown')`,
 		workspaceID, run.ID, now); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if sqlkit.IsUniqueViolation(err) {
 			// The agent already has another non-terminal run in this topic.
 			return Run{}, retryConflict("run_active", run.ID)
 		}
@@ -110,11 +108,11 @@ func (s *Service) Retry(ctx context.Context, workspaceID, runID, actorUserID str
 // agentUsable reports whether the agent can still run work in this workspace. A disabled or
 // deleted agent would only fail again, so the retry is refused instead of starting a doomed run.
 func (s *Service) agentUsable(ctx context.Context, tx pgx.Tx, workspaceID, agentID string) (bool, error) {
-	var usable bool
-	if err := tx.QueryRow(ctx, `
+	usable, err := sqlkit.QueryScalar[bool](ctx, tx, `
 		SELECT enabled AND deleted_at IS NULL FROM agents
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, agentID).Scan(&usable); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		WHERE workspace_id = $1 AND id = $2`, workspaceID, agentID)
+	if err != nil {
+		if sqlkit.IsNotFound(err) {
 			return false, nil
 		}
 		return false, unavailable()
