@@ -1,384 +1,101 @@
 import { useEffect, useRef, useState } from "react";
 
-/** Hash routing (`#/page`), also accepting plain paths redirected by the control plane. */
-
-export const SETTINGS_SECTIONS = [
-  "desktop",
-  "preferences",
-  "guides",
-  "notifications",
-  "credentials",
-  "members",
-  "apps",
-  "roles",
-  "connections",
-  "skills",
-  "fields",
-  "repositories",
-  "modelService",
-  "modelUsage",
-  "audit",
-  "workspace",
-] as const;
+export const SETTINGS_SECTIONS = ["desktop", "preferences", "guides", "notifications", "credentials", "members", "apps", "roles", "connections", "skills", "fields", "repositories", "modelService", "modelUsage", "audit", "workspace"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
-
 export const INFRA_TABS = ["machines", "clusters", "environments"] as const;
 export type InfraTab = (typeof INFRA_TABS)[number];
-
 export const MONITORING_TABS = ["overview", "alerts", "ops", "dashboards", "configs", "explorer"] as const;
 export type MonitoringTab = (typeof MONITORING_TABS)[number];
-
-/** The app modules: profile (all environments), deploy, deployment, config, logs, ingress, monitoring, alerts. */
 export const APP_TABS = ["profile", "config", "deploy", "deployment", "logs", "ingress", "monitoring", "alerts"] as const;
 export type AppTab = (typeof APP_TABS)[number];
 
 export type Route =
-  | { name: "home" }
-  | { name: "docs"; slug: string | null }
-  | { name: "login" }
-  | { name: "register" }
-  | { name: "reset-password"; token: string | null }
+  | { name: "home" | "login" | "register" | "new-workspace" | "welcome" | "console" | "topic-plaza" | "agents" | "groups" | "projects" | "apps" | "stats" | "baseline" }
+  | { name: "docs"; slug: string | null } | { name: "reset-password" | "invite"; token: string | null }
   | { name: "oauth"; provider: string; code: string | null; state: string | null }
-  | { name: "invite"; token: string | null }
-  /** External integration account bind confirmation (`#/integrations/feishu/bind?token=…`). */
   | { name: "integration-bind"; provider: string; token: string | null }
-  /** CLI browser pairing (`#/cli-login?state=…`), not a navigation route. */
   | { name: "cli-login"; state: string | null; redirectUri: string | null; challenge: string | null }
-  | { name: "new-workspace" }
-  | { name: "welcome" }
-  | { name: "console" }
   | { name: "topics"; id: string | null; creating?: boolean; layout?: "split" }
-  /** Workspace-wide topic Kanban board (`#/topics/plaza`). */
-  | { name: "topic-plaza" }
-  /** Single run detail (`#/topics/{topicId}/runs/{runId}`), opened as a dialog above the conversation. */
-  | { name: "run"; topicId: string; runId: string; layout?: "split" }
-  | { name: "agents" }
-  | { name: "agent"; id: string }
-  | { name: "bot"; id: string }
-  | { name: "groups" }
-  | { name: "group"; id: string }
+  | { name: "run"; topicId: string; runId: string; layout?: "split" } | { name: "agent" | "bot" | "group" | "project"; id: string }
   | { name: "automations"; id: string | null; groupId?: string }
-  | { name: "projects" }
-  | { name: "project"; id: string }
-  | { name: "apps" }
   | { name: "app"; id: string; tab: AppTab; originRun?: string; environment?: string; conflictDeployId?: string }
   | { name: "infra"; tab: InfraTab; id?: string }
-  | {
-      name: "monitoring";
-      tab: MonitoringTab;
-      eventId?: string;
-      incidentId?: string;
-      metric?: string;
-      targetKind?: string;
-      targetId?: string;
-      from?: string;
-      to?: string;
-    }
-  | { name: "stats" }
-  | { name: "settings"; section: SettingsSection }
-  | { name: "baseline" }
-  | { name: "not-found"; path: string };
+  | { name: "monitoring"; tab: MonitoringTab; eventId?: string; incidentId?: string; metric?: string; targetKind?: string; targetId?: string; from?: string; to?: string }
+  | { name: "settings"; section: SettingsSection } | { name: "not-found"; path: string };
 
-interface LocationParts {
-  path: string;
-  query: URLSearchParams;
-}
+const inList = <T extends string>(list: readonly T[], v?: string): v is T => Boolean(v && (list as readonly string[]).includes(v));
+const SIMPLE = new Set(["login", "register", "new-workspace", "welcome", "console", "stats"]);
 
-function isSettingsSection(value: string): value is SettingsSection {
-  return (SETTINGS_SECTIONS as readonly string[]).includes(value);
-}
-
-function isInfraTab(value: string): value is InfraTab {
-  return (INFRA_TABS as readonly string[]).includes(value);
-}
-
-function isMonitoringTab(value: string): value is MonitoringTab {
-  return (MONITORING_TABS as readonly string[]).includes(value);
-}
-
-function isAppTab(value: string): value is AppTab {
-  return (APP_TABS as readonly string[]).includes(value);
-}
-
-function normalizeAppTab(value: string | undefined): AppTab | null {
-  if (!value) return null;
-  return isAppTab(value) ? value : null;
-}
-
-function parseAppRoute(appId: string, rest: string[], query: URLSearchParams): Route {
-  const [seg0, seg1, seg2, seg3] = rest;
-  // `#/apps/:id/profile` or legacy `#/apps/:id/:tab?env=...`
-  const directTab = normalizeAppTab(seg0);
-  if (directTab) {
-    const conflictDeployId = directTab === "deploy" && seg1 === "conflict" && seg2 ? seg2 : undefined;
-    return {
-      name: "app",
-      id: appId,
-      tab: directTab,
-      environment: directTab === "profile" ? undefined : query.get("env") ?? undefined,
-      originRun: query.get("origin_run") ?? undefined,
-      conflictDeployId,
-    };
-  }
-  // `#/apps/:id/:env/:module` and `#/apps/:id/:env/deploy/conflict/:deployId`
-  if (seg0) {
-    const envTab = normalizeAppTab(seg1) ?? "deploy";
-    const conflictDeployId = envTab === "deploy" && seg2 === "conflict" && seg3 ? seg3 : undefined;
-    return {
-      name: "app",
-      id: appId,
-      tab: envTab,
-      environment: envTab === "profile" ? undefined : seg0,
-      originRun: query.get("origin_run") ?? undefined,
-      conflictDeployId,
-    };
-  }
-  return {
-    name: "app",
-    id: appId,
-    tab: "deploy",
-    environment: query.get("env") ?? undefined,
-    originRun: query.get("origin_run") ?? undefined,
-  };
-}
-
-/**
- * Reads both plain paths and the hash:
- * - control-plane emails use `/reset-password?token=…` and OAuth returns to `/login/oauth/github?code=…`;
- * - in-product navigation uses `#/page?query`.
- * Hash query parameters win over location.search so a page can replace them.
- */
-function parseLocation(href: string): LocationParts {
-  const url = new URL(href, "http://localhost");
-  const query = new URLSearchParams(url.search);
-  const rawHash = url.hash.replace(/^#\/?/, "");
-  const hashIndex = rawHash.indexOf("?");
-  const hashPath = (hashIndex >= 0 ? rawHash.slice(0, hashIndex) : rawHash).replace(/^\/+|\/+$/g, "");
-  if (hashIndex >= 0) {
-    new URLSearchParams(rawHash.slice(hashIndex + 1)).forEach((value, key) => query.set(key, value));
-  }
-  const hasHashRoute = url.hash.startsWith("#/");
-  const path = hasHashRoute ? hashPath : hashPath || url.pathname.replace(/^\/+|\/+$/g, "");
-  return { path, query };
+function parseAppRoute(id: string, [s0, s1, s2, s3]: string[], query: URLSearchParams): Route {
+  const isDirect = inList(APP_TABS, s0);
+  const tab: AppTab = isDirect ? s0 : s0 && inList(APP_TABS, s1) ? s1 : "deploy";
+  const conflictDeployId = tab === "deploy" ? (isDirect ? (s1 === "conflict" && s2 ? s2 : undefined) : (s2 === "conflict" && s3 ? s3 : undefined)) : undefined;
+  return { name: "app", id, tab, originRun: query.get("origin_run") ?? undefined, environment: tab === "profile" ? undefined : isDirect || !s0 ? (query.get("env") ?? undefined) : s0, ...(conflictDeployId ? { conflictDeployId } : {}) };
 }
 
 export function parseRoute(location: string): Route {
-  const { path, query } = parseLocation(location);
-  const [head = "", tail, ...rest] = path.split("/");
-  const remainder = [tail, ...rest].filter(Boolean).join("/");
+  const url = new URL(location, "http://localhost"), query = new URLSearchParams(url.search);
+  const rawHash = url.hash.replace(/^#\/?/, ""), qIdx = rawHash.indexOf("?");
+  const hashPath = (qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash).replace(/^\/+|\/+$/g, "");
+  if (qIdx >= 0) new URLSearchParams(rawHash.slice(qIdx + 1)).forEach((v, k) => query.set(k, v));
+  const path = url.hash.startsWith("#/") ? hashPath : hashPath || url.pathname.replace(/^\/+|\/+$/g, "");
+  const [head = "", tail, ...rest] = path.split("/"), rem = [tail, ...rest].filter(Boolean).join("/"), q = (k: string) => query.get(k) ?? undefined;
 
-  if (head === "login" && remainder.startsWith("oauth/")) {
-    return {
-      name: "oauth",
-      provider: remainder.slice("oauth/".length),
-      code: query.get("code"),
-      state: query.get("state"),
-    };
+  if (head === "login" && rem.startsWith("oauth/")) return { name: "oauth", provider: rem.slice(6), code: query.get("code"), state: query.get("state") };
+  if (!head) return { name: "home" };
+  if (SIMPLE.has(head)) return { name: head } as Route;
+  if (head === "docs") return { name: "docs", slug: rem || null };
+  if (head === "reset-password" || head === "invite") return { name: head, token: query.get("token") };
+  if (head === "cli-login") return { name: "cli-login", state: query.get("state"), redirectUri: query.get("redirect_uri"), challenge: query.get("challenge") };
+  if (head === "invitations") return tail === "accept" ? { name: "invite", token: query.get("token") } : { name: "not-found", path };
+  if (head === "integrations") return tail && rest[0] === "bind" ? { name: "integration-bind", provider: tail, token: query.get("token") } : { name: "not-found", path };
+  if (head === "topics" || head === "topic") {
+    if (tail === "new") return { name: "topics", id: null, creating: true };
+    if (tail === "plaza") return { name: "topic-plaza" };
+    const layout = query.get("view") === "split" ? { layout: "split" as const } : {};
+    return tail && rest[0] === "runs" && rest[1] ? { name: "run", topicId: tail, runId: rest[1], ...layout } : { name: "topics", id: tail || null, ...layout };
   }
-
-  switch (head) {
-    case "":
-      return { name: "home" };
-    case "docs":
-      return { name: "docs", slug: remainder || null };
-    case "login":
-      return { name: "login" };
-    case "register":
-      return { name: "register" };
-    case "reset-password":
-      return { name: "reset-password", token: query.get("token") };
-    case "invite":
-      return { name: "invite", token: query.get("token") };
-    case "cli-login":
-      return {
-        name: "cli-login",
-        state: query.get("state"),
-        redirectUri: query.get("redirect_uri"),
-        challenge: query.get("challenge"),
-      };
-    case "invitations":
-      if (tail === "accept") return { name: "invite", token: query.get("token") };
-      return { name: "not-found", path };
-    case "integrations":
-      if (tail && rest[0] === "bind") return { name: "integration-bind", provider: tail, token: query.get("token") };
-      return { name: "not-found", path };
-    case "new-workspace":
-      return { name: "new-workspace" };
-    case "welcome":
-      return { name: "welcome" };
-    case "console":
-      return { name: "console" };
-    case "topics":
-    case "topic":
-      if (tail === "new") return { name: "topics", id: null, creating: true };
-      if (tail === "plaza") return { name: "topic-plaza" };
-      if (tail && rest[0] === "runs" && rest[1]) {
-        return {
-          name: "run",
-          topicId: tail,
-          runId: rest[1],
-          ...(query.get("view") === "split" ? { layout: "split" as const } : {}),
-        };
-      }
-      return {
-        name: "topics",
-        id: tail || null,
-        ...(query.get("view") === "split" ? { layout: "split" as const } : {}),
-      };
-    case "agents":
-    case "agent":
-      if (!tail) return { name: "agents" };
-      if (rest[0] === "bot") return { name: "bot", id: tail };
-      return { name: "agent", id: tail };
-    case "groups":
-      return tail ? { name: "group", id: tail } : { name: "groups" };
-    case "automations":
-      return { name: "automations", id: tail || null, groupId: query.get("group") ?? undefined };
-    case "projects":
-      return tail ? { name: "project", id: tail } : { name: "projects" };
-    case "apps":
-    case "app":
-      if (!tail) return { name: "apps" };
-      return parseAppRoute(tail, rest, query);
-    case "infra": {
-      const tab = tail && isInfraTab(tail) ? tail : "machines";
-      const id = tail && isInfraTab(tail) ? rest[0] || undefined : undefined;
-      return id ? { name: "infra", tab, id } : { name: "infra", tab };
-    }
-    case "monitoring": {
-      const tab = tail && isMonitoringTab(tail) ? tail : "overview";
-      return {
-        name: "monitoring",
-        tab,
-        eventId: query.get("event") ?? undefined,
-        incidentId: query.get("incident") ?? undefined,
-        metric: query.get("metric") ?? undefined,
-        targetKind: query.get("target_kind") ?? undefined,
-        targetId: query.get("target_id") ?? undefined,
-        from: query.get("from") ?? undefined,
-        to: query.get("to") ?? undefined,
-      };
-    }
-    case "stats":
-      return { name: "stats" };
-    case "settings":
-      return { name: "settings", section: tail && isSettingsSection(tail) ? tail : "preferences" };
-    case "__baseline":
-      // Diagnostics page for local development; production builds do not expose it.
-      return import.meta.env.DEV ? { name: "baseline" } : { name: "not-found", path };
-    default:
-      return { name: "not-found", path };
-  }
+  if (head === "agents" || head === "agent") return !tail ? { name: "agents" } : { name: rest[0] === "bot" ? "bot" : "agent", id: tail };
+  if (head === "groups") return tail ? { name: "group", id: tail } : { name: "groups" };
+  if (head === "automations") return { name: "automations", id: tail || null, groupId: q("group") };
+  if (head === "projects") return tail ? { name: "project", id: tail } : { name: "projects" };
+  if (head === "apps" || head === "app") return tail ? parseAppRoute(tail, rest, query) : { name: "apps" };
+  if (head === "infra") { const v = inList(INFRA_TABS, tail), tab: InfraTab = v ? tail : "machines"; return v && rest[0] ? { name: "infra", tab, id: rest[0] } : { name: "infra", tab }; }
+  if (head === "monitoring") return { name: "monitoring", tab: inList(MONITORING_TABS, tail) ? tail : "overview", eventId: q("event"), incidentId: q("incident"), metric: q("metric"), targetKind: q("target_kind"), targetId: q("target_id"), from: q("from"), to: q("to") };
+  if (head === "settings") return { name: "settings", section: inList(SETTINGS_SECTIONS, tail) ? tail : "preferences" };
+  return head === "__baseline" && import.meta.env.DEV ? { name: "baseline" } : { name: "not-found", path };
 }
 
 const routeListeners = new Set<() => void>();
-
-/** An unchanged address fires no `hashchange`, so notify once to keep the in-memory route in sync. */
-function notifyRoute() {
-  for (const listener of routeListeners) listener();
-}
-
-export function navigate(path: string, query?: Record<string, string>) {
-  const search = query ? new URLSearchParams(query).toString() : "";
-  const next = `#/${path.replace(/^\/+/, "")}${search ? `?${search}` : ""}`;
-  if (window.location.hash === next) {
-    notifyRoute();
-    return;
-  }
-  window.location.hash = next;
-}
-
-/**
- * Replaces the address without a history entry and syncs the in-memory route.
- * `history.replaceState` alone fires no `hashchange`, which would leave the page on the old route.
- */
-export function replaceHash(path: string, query?: Record<string, string>) {
-  const search = query ? new URLSearchParams(query).toString() : "";
-  const next = `#/${path.replace(/^\/+/, "")}${search ? `?${search}` : ""}`;
-  window.history.replaceState(null, "", next);
+const notifyRoute = () => { for (const fn of routeListeners) fn(); };
+const fmtHash = (p: string, q?: Record<string, string>) => `#/${p.replace(/^\/+/, "")}${q && Object.keys(q).length ? `?${new URLSearchParams(q)}` : ""}`;
+export const navigate = (p: string, q?: Record<string, string>) => { const n = fmtHash(p, q); if (window.location.hash === n) notifyRoute(); else window.location.hash = n; };
+export const replaceHash = (p: string, q?: Record<string, string>) => { window.history.replaceState(null, "", fmtHash(p, q)); notifyRoute(); };
+export function replaceRoute(p: string) {
+  const n = `/#/${p.replace(/^\/+/, "")}`;
+  if (!(window.location.pathname === "/" && !window.location.search && window.location.hash === n.slice(1))) window.history.replaceState(null, "", n);
   notifyRoute();
 }
 
-/**
- * Replaces the address (path and query) without a history entry and syncs the route.
- * Used after an OAuth return to strip the one-time `code` and `state` from the address bar.
- */
-export function replaceRoute(path: string) {
-  const next = `/#/${path.replace(/^\/+/, "")}`;
-  if (window.location.pathname === "/" && window.location.search === "" && `${window.location.hash}` === next.slice(1)) {
-    notifyRoute();
-    return;
-  }
-  window.history.replaceState(null, "", next);
-  notifyRoute();
-}
+const LIST_PATH: Partial<Record<Route["name"], string>> = { run: "topics", agent: "agents", bot: "agents", group: "groups", project: "projects", app: "apps" };
+export const sectionListPath = (r: Route): string | null =>
+  r.name === "topics" ? (r.id || r.creating ? "topics" : null) : r.name === "automations" ? (r.id || r.groupId ? "automations" : null)
+    : r.name === "infra" ? (r.id ? `infra/${r.tab}` : null) : (LIST_PATH[r.name] ?? null);
 
-function sameRoute(left: Route, right: Route) {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-/**
- * The list page that owns the current workspace-scoped id, or null for routes that
- * already address a page rather than a record.
- */
-export function sectionListPath(route: Route): string | null {
-  switch (route.name) {
-    case "topics":
-      return route.id || route.creating ? "topics" : null;
-    case "run":
-      return "topics";
-    case "agent":
-    case "bot":
-      return "agents";
-    case "group":
-      return "groups";
-    case "automations":
-      return route.id || route.groupId ? "automations" : null;
-    case "project":
-      return "projects";
-    case "app":
-      return "apps";
-    case "infra":
-      return route.id ? `infra/${route.tab}` : null;
-    default:
-      return null;
-  }
-}
-
-/**
- * Records belong to one workspace, so a switch keeps the current section and drops its id.
- * The address is replaced rather than pushed: the old id cannot resolve in the new workspace.
- * The first resolved workspace is not a switch, which keeps deep links intact after a reload.
- */
 export function useWorkspaceSwitchReset(workspaceId: string | null, route: Route) {
-  const previous = useRef<string | null>(null);
+  const prev = useRef<string | null>(null);
   useEffect(() => {
-    const last = previous.current;
-    previous.current = workspaceId;
-    if (!workspaceId || !last || last === workspaceId) return;
-    const path = sectionListPath(route);
-    if (path) replaceHash(path);
+    const last = prev.current; prev.current = workspaceId;
+    if (workspaceId && last && last !== workspaceId) { const p = sectionListPath(route); if (p) replaceHash(p); }
   }, [workspaceId, route]);
 }
 
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.href));
-
   useEffect(() => {
-    const onChange = () =>
-      setRoute((current) => {
-        const next = parseRoute(window.location.href);
-        return sameRoute(current, next) ? current : next;
-      });
-    window.addEventListener("hashchange", onChange);
-    window.addEventListener("popstate", onChange);
-    routeListeners.add(onChange);
-    return () => {
-      window.removeEventListener("hashchange", onChange);
-      window.removeEventListener("popstate", onChange);
-      routeListeners.delete(onChange);
-    };
+    const onChange = () => setRoute((c) => { const n = parseRoute(window.location.href); return JSON.stringify(c) === JSON.stringify(n) ? c : n; });
+    window.addEventListener("hashchange", onChange); window.addEventListener("popstate", onChange); routeListeners.add(onChange);
+    return () => { window.removeEventListener("hashchange", onChange); window.removeEventListener("popstate", onChange); routeListeners.delete(onChange); };
   }, []);
-
   return route;
 }

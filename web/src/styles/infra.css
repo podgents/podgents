@@ -1,8 +1,5 @@
-/*
- * Infrastructure page styles: execution tool tiles.
- */
+/* Infrastructure execution tool tiles. */
 
-/* Execution tool icons: one small icon per runtime, with state shown by fill and stroke. */
 .runtime-tile {
   position: relative;
   display: inline-flex;
@@ -15,12 +12,7 @@
   border-radius: 9px;
   background: var(--surface);
   color: var(--ink-2);
-  transition:
-    color 0.16s ease,
-    border-color 0.16s ease,
-    background 0.16s ease,
-    box-shadow 0.16s ease,
-    transform 0.16s ease;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
 .runtime-tile:hover {
@@ -30,17 +22,9 @@
   box-shadow: var(--sh-sm);
   transform: translateY(-1px);
 }
+.runtime-tile:active { transform: translateY(0); }
+.runtime-tile:focus-visible { outline: none; box-shadow: var(--ring); }
 
-.runtime-tile:active {
-  transform: translateY(0);
-}
-
-.runtime-tile:focus-visible {
-  outline: none;
-  box-shadow: var(--ring);
-}
-
-/* With many tools, extras fold into "+N" and expand on click without widening the column. */
 .runtime-tile-more {
   font-size: 11px;
   font-weight: 600;
@@ -49,20 +33,10 @@
   color: var(--ink-2);
   background: var(--surface-3);
 }
+.runtime-tile-more:hover { color: var(--ink); }
 
-.runtime-tile-more:hover {
-  color: var(--ink);
-}
-
-.runtime-tile.warn {
-  border-color: var(--warn-line);
-}
-
-.runtime-tile.err {
-  border-color: var(--err-line);
-}
-
-/* Pending or unavailable badge: the icon keeps its brand colour and one dot carries the state. */
+.runtime-tile.warn { border-color: var(--warn-line); }
+.runtime-tile.err { border-color: var(--err-line); }
 .runtime-tile.warn::after,
 .runtime-tile.err::after {
   content: "";
@@ -74,17 +48,6 @@
   border-radius: 999px;
   box-shadow: 0 0 0 2px var(--surface);
 }
-
-.runtime-tile.warn::after {
-  background: var(--warn);
-}
-
-.runtime-tile.err::after {
-  background: var(--err);
-}
-
-.runtime-tile-lg {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-}
+.runtime-tile.warn::after { background: var(--warn); }
+.runtime-tile.err::after { background: var(--err); }
+.runtime-tile-lg { width: 36px; height: 36px; border-radius: 10px; }

@@ -1,3 +1,3 @@
-import type { zhCN } from "./zh-CN";
+import type { messagePairs } from "./pairs";
 
-export type MessageKey = keyof typeof zhCN;
+export type MessageKey = keyof typeof messagePairs;

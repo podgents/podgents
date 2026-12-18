@@ -1,169 +1,49 @@
-import { baseUrl, request, type ClientConfig } from "@/lib/api";
+import { baseUrl, encodeSegment, parseResponseFailure, postJson, triggerBlobDownload, workspacePath, type ClientConfig } from "@/lib/api";
 import type { BotStageTicket } from "@/lib/bot";
 import type { StageDisplayMode } from "@/lib/desktop";
-import { ApiFailure, parseApiFailure } from "@/lib/errors";
+import { ApiFailure } from "@/lib/errors";
+import { readStorage, writeStorage } from "./storage";
 
 export const TOPIC_STAGE_MODE_STORAGE_KEY = "podgents.topicStageDisplayMode";
-const TOPIC_STAGE_MODE_EVENT = "podgents:topic-stage-mode";
+const MODE_EVENT = "podgents:topic-stage-mode";
+export interface TopicStageTicketInput { agent_id: string; session_name?: string; takeover_id?: string; max_fps?: number; max_width?: number; quality?: number }
+export interface TopicStageTicket extends BotStageTicket { topic_id?: string; topic_title?: string; agent_id?: string; agent_name?: string }
 
-export interface TopicStageTicketInput {
-  agent_id: string;
-  session_name?: string;
-  takeover_id?: string;
-  max_fps?: number;
-  max_width?: number;
-  quality?: number;
-}
-
-export interface TopicStageTicket extends BotStageTicket {
-  topic_id?: string;
-  topic_title?: string;
-  agent_id?: string;
-  agent_name?: string;
-}
-
-function compactStageId(raw: string, maxLen: number): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "")
-    .slice(0, maxLen);
-}
-
-/** Derives the deterministic persistent browser session name matching Go `v1.BotBrowserSessionName`. */
-export function botBrowserSessionName(agentId: string): string {
-  const shortAgent = compactStageId(agentId, 12);
-  return shortAgent ? `bot-${shortAgent}` : "bot-default";
-}
-
-/** Derives the deterministic agent-browser session name matching Go `v1.TopicBrowserSessionName`. */
+const compact = (raw: string, n: number) => raw.trim().toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, n);
+export const botBrowserSessionName = (agentId: string) => { const s = compact(agentId, 12); return s ? `bot-${s}` : "bot-default"; };
 export function topicBrowserSessionName(topicId: string, agentId: string): string {
-  const shortTopic = compactStageId(topicId, 8);
-  const shortAgent = compactStageId(agentId, 8);
-  if (shortTopic && shortAgent) return `topic-${shortTopic}-${shortAgent}`;
-  if (shortTopic) return `topic-${shortTopic}`;
-  if (shortAgent) return `agent-${shortAgent}`;
-  return "default";
+  const [t, a] = [compact(topicId, 8), compact(agentId, 8)];
+  return t && a ? `topic-${t}-${a}` : t ? `topic-${t}` : a ? `agent-${a}` : "default";
 }
-
-/** Reads the persisted topic stage display preference, defaulting to embedded mode. */
-export function readTopicStageDisplayMode(): StageDisplayMode {
-  if (typeof window === "undefined") return "embedded";
-  try {
-    return window.localStorage.getItem(TOPIC_STAGE_MODE_STORAGE_KEY) === "window" ? "window" : "embedded";
-  } catch {
-    return "embedded";
-  }
-}
-
-/** Persists the topic stage display preference and notifies sibling topic panes. */
+export const readTopicStageDisplayMode = (): StageDisplayMode => (readStorage(TOPIC_STAGE_MODE_STORAGE_KEY) === "window" ? "window" : "embedded");
 export function writeTopicStageDisplayMode(mode: StageDisplayMode): void {
   if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(TOPIC_STAGE_MODE_STORAGE_KEY, mode);
-  } catch {
-    /* Ignore storage quota or sandbox restrictions. */
-  }
-  window.dispatchEvent(new CustomEvent<StageDisplayMode>(TOPIC_STAGE_MODE_EVENT, { detail: mode }));
+  writeStorage(TOPIC_STAGE_MODE_STORAGE_KEY, mode);
+  window.dispatchEvent(new CustomEvent<StageDisplayMode>(MODE_EVENT, { detail: mode }));
 }
-
-/** Subscribes to in-tab display mode changes across mounted topic panes. */
 export function subscribeTopicStageDisplayMode(listener: (mode: StageDisplayMode) => void): () => void {
   if (typeof window === "undefined") return () => undefined;
-  const onCustom = (event: Event) => {
-    const mode = (event as CustomEvent<StageDisplayMode>).detail;
-    if (mode === "embedded" || mode === "window") listener(mode);
-  };
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== TOPIC_STAGE_MODE_STORAGE_KEY) return;
-    listener(event.newValue === "window" ? "window" : "embedded");
-  };
-  window.addEventListener(TOPIC_STAGE_MODE_EVENT, onCustom);
-  window.addEventListener("storage", onStorage);
-  return () => {
-    window.removeEventListener(TOPIC_STAGE_MODE_EVENT, onCustom);
-    window.removeEventListener("storage", onStorage);
-  };
+  const onCustom = (e: Event) => { const m = (e as CustomEvent<StageDisplayMode>).detail; if (m === "embedded" || m === "window") listener(m); };
+  const onStorage = (e: StorageEvent) => { if (e.key === TOPIC_STAGE_MODE_STORAGE_KEY) listener(e.newValue === "window" ? "window" : "embedded"); };
+  window.addEventListener(MODE_EVENT, onCustom); window.addEventListener("storage", onStorage);
+  return () => { window.removeEventListener(MODE_EVENT, onCustom); window.removeEventListener("storage", onStorage); };
 }
 
-function topicStagePath(workspaceId: string, topicId: string, suffix: string): string {
-  return `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/topics/${encodeURIComponent(topicId)}${suffix}`;
-}
+const stagePath = (ws: string, topicId: string, s: string) => workspacePath(ws, `/topics/${encodeSegment(topicId)}${s}`);
+export const createTopicStageTicket = (c: ClientConfig, ws: string, topicId: string, body: TopicStageTicketInput, s?: AbortSignal) =>
+  postJson<TopicStageTicket>(c, stagePath(ws, topicId, "/stage/tickets"), body, { signal: s });
 
-export function createTopicStageTicket(
-  config: ClientConfig,
-  workspaceId: string,
-  topicId: string,
-  body: TopicStageTicketInput,
-  signal?: AbortSignal,
-) {
-  return request<TopicStageTicket>(config, topicStagePath(workspaceId, topicId, "/stage/tickets"), {
-    method: "POST",
-    body,
-    signal,
-  });
-}
-
-function parseFilenameFromDisposition(header: string | null, fallback: string): string {
-  if (!header) return fallback;
-  const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
-  if (star?.[1]) {
-    try {
-      return decodeURIComponent(star[1].trim());
-    } catch {
-      /* Fall back to quoted filename below. */
-    }
-  }
-  const plain = /filename="([^"]+)"/i.exec(header);
-  return plain?.[1]?.trim() || fallback;
-}
-
-/** Downloads one authorized JPEG screenshot from the active topic stage session. */
 export async function downloadTopicStageScreenshot(
-  config: ClientConfig,
-  workspaceId: string,
-  topicId: string,
-  body: { agent_id: string; session_name?: string; takeover_id?: string; fresh?: boolean },
+  config: ClientConfig, workspaceId: string, topicId: string, body: { agent_id: string; session_name?: string; takeover_id?: string; fresh?: boolean },
 ): Promise<string> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "image/jpeg, image/png, application/json",
-  };
-  if (config.token) headers["Authorization"] = `Bearer ${config.token}`;
-  const response = await fetch(`${baseUrl(config)}${topicStagePath(workspaceId, topicId, "/stage/screenshot")}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    let payload: unknown = null;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
-    const parsed = parseApiFailure(payload);
-    if (parsed) throw parsed;
-    throw new ApiFailure({
-      code: "unavailable",
-      message_key: "error.unavailable",
-      retryable: true,
-      schema_version: "v1",
-      details: { status: response.status },
-    });
-  }
-  const blob = await response.blob();
-  const fallback = `topic-stage-${body.session_name || "frame"}.jpg`;
-  const filename = parseFilenameFromDisposition(response.headers.get("Content-Disposition"), fallback);
-  if (typeof window !== "undefined" && typeof document !== "undefined") {
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-  }
+  const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "image/jpeg, image/png, application/json", ...(config.token ? { Authorization: `Bearer ${config.token}` } : {}) };
+  const res = await fetch(`${baseUrl(config)}${stagePath(workspaceId, topicId, "/stage/screenshot")}`, { method: "POST", headers, body: JSON.stringify(body) });
+  if (!res.ok) throw (await parseResponseFailure(res)) ?? new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: { status: res.status } });
+  const hdr = res.headers.get("Content-Disposition") ?? "";
+  let filename = `topic-stage-${body.session_name || "frame"}.jpg`;
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(hdr)?.[1];
+  if (star) { try { filename = decodeURIComponent(star.trim()); } catch { /* fallback */ } }
+  else filename = /filename="([^"]+)"/i.exec(hdr)?.[1]?.trim() || filename;
+  triggerBlobDownload(await res.blob(), filename, 1000);
   return filename;
 }

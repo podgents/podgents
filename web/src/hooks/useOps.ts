@@ -1,59 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import type { ClientConfig } from "@/lib/api";
-import {
-  listOpsAssignments,
-  subscribeOpsChanges,
-  type OpsAssignment,
-  type OpsObjectKind,
-} from "@/lib/ops";
+import { listOpsAssignments, subscribeOpsChanges, type OpsAssignment, type OpsObjectKind } from "@/lib/ops";
+import { catalogKey, isCatalogReady, useScopedFetch } from "./useAsyncResource";
 
-/**
- * Loads all responsible-agent assignments in the active workspace and indexes them
- * by `${object_kind}:${object_id}` so list cards render guardian chips in one request.
- */
+/** Loads workspace responsible-agent assignments indexed by `kind:id`. */
 export function useWorkspaceOpsAssignments(config: ClientConfig, enabled = true) {
-  const ws = config.workspaceId ?? "";
-  const [items, setItems] = useState<OpsAssignment[]>([]);
-
-  const reload = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!enabled || !ws || !config.token) return;
-      try {
-        const list = await listOpsAssignments(config, ws, undefined, signal);
-        if (!signal?.aborted) setItems(list);
-      } catch {
-        // Non-blocking enrichment for cards.
-      }
-    },
-    [config.baseUrl, config.token, ws, enabled],
+  const ready = isCatalogReady(config) && enabled;
+  const s = useScopedFetch<OpsAssignment[]>(
+    catalogKey(config, "ops:assignments"),
+    ready,
+    (sig) => listOpsAssignments(config, config.workspaceId ?? "", undefined, sig).catch(() => []),
   );
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void reload(controller.signal);
-    return () => controller.abort();
-  }, [reload]);
-
-  useEffect(() => {
-    if (!enabled) return;
-    return subscribeOpsChanges(() => {
-      void reload();
-    });
-  }, [enabled, reload]);
-
-  const byObject = useMemo(() => {
-    const map = new Map<string, OpsAssignment>();
-    for (const item of items) {
-      map.set(`${item.object_kind}:${item.object_id}`, item);
-    }
-    return map;
-  }, [items]);
-
-  const forObject = useCallback(
-    (kind: OpsObjectKind, id: string): OpsAssignment | undefined => byObject.get(`${kind}:${id}`),
-    [byObject],
-  );
-
-  return { items, byObject, forObject, reload };
+  useEffect(() => (enabled ? subscribeOpsChanges(s.reload) : undefined), [enabled, s.reload]);
+  const items = s.data ?? [];
+  const byObject = useMemo(() => new Map(items.map((x) => [`${x.object_kind}:${x.object_id}`, x])), [items]);
+  const forObject = useCallback((kind: OpsObjectKind, id: string) => byObject.get(`${kind}:${id}`), [byObject]);
+  return { items, byObject, forObject, reload: s.reload };
 }

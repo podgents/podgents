@@ -31,8 +31,8 @@ export function loadLocaleMessages(locale: Locale): Promise<void> {
   if (existing) return existing;
   const pending = (
     locale === "zh-CN"
-      ? import("./catalog/zh-CN").then((mod) => registerLocaleMessages("zh-CN", mod.zhCN))
-      : import("./catalog/en").then((mod) => registerLocaleMessages("en", mod.en))
+      ? import("virtual:podgents-locale/zh-CN").then((mod) => registerLocaleMessages("zh-CN", mod.zhCN))
+      : import("virtual:podgents-locale/en").then((mod) => registerLocaleMessages("en", mod.en))
   ).finally(() => {
     inflight.delete(locale);
   });

@@ -1,164 +1,51 @@
 import type { Locale } from "./messages";
 
-/**
- * Locale formatting.
- *
- * Display formats with the viewer's language and time zone; storage, requests, sorting and filtering use UTC machine values.
- * Everything goes through `Intl` with no hand-built dates, so language never changes ranges, order or precision.
- */
+interface FormatContext { locale: Locale; timeZone: string }
+const COMMON_ZONES = ["UTC", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Tokyo", "Asia/Singapore", "Asia/Kolkata", "Europe/London", "Europe/Berlin", "Europe/Paris", "America/New_York", "America/Chicago", "America/Los_Angeles", "America/Sao_Paulo", "Australia/Sydney"];
+const REL_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [["second", 60], ["minute", 60], ["hour", 24], ["day", 7], ["week", 4.35], ["month", 12], ["year", Infinity]];
+const validZones = new Map<string, boolean>(), dtfCache = new Map<string, Intl.DateTimeFormat>(), nfCache = new Map<string, Intl.NumberFormat>(), rtfCache = new Map<string, Intl.RelativeTimeFormat>();
 
-interface FormatContext {
-  locale: Locale;
-  timeZone: string;
+function safeZone(tz: string): string | undefined {
+  if (!tz) return undefined;
+  let ok = validZones.get(tz);
+  if (ok === undefined) { try { new Intl.DateTimeFormat("en", { timeZone: tz }); ok = true; } catch { ok = false; } validZones.set(tz, ok); }
+  return ok ? tz : undefined;
 }
-
-/** Common time zones; `Intl.supportedValuesOf("timeZone")` wins when available. */
-const COMMON_TIMEZONES: string[] = [
-  "UTC",
-  "Asia/Shanghai",
-  "Asia/Hong_Kong",
-  "Asia/Tokyo",
-  "Asia/Singapore",
-  "Asia/Kolkata",
-  "Europe/London",
-  "Europe/Berlin",
-  "Europe/Paris",
-  "America/New_York",
-  "America/Chicago",
-  "America/Los_Angeles",
-  "America/Sao_Paulo",
-  "Australia/Sydney",
-];
-
-function safeZone(timeZone: string): string | undefined {
-  try {
-    new Intl.DateTimeFormat("en", { timeZone });
-    return timeZone;
-  } catch {
-    return undefined;
-  }
-}
-
-export function isValidTimeZone(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && safeZone(value) !== undefined;
-}
-
+export const isValidTimeZone = (v: unknown): v is string => typeof v === "string" && v.length > 0 && safeZone(v) !== undefined;
 export function listTimeZones(current?: string): string[] {
-  const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
-  let all: string[] = COMMON_TIMEZONES;
-  if (typeof intl.supportedValuesOf === "function") {
-    try {
-      all = intl.supportedValuesOf("timeZone");
-    } catch {
-      all = COMMON_TIMEZONES;
-    }
-  }
-  const merged = new Set(all);
-  if (current) merged.add(current);
-  return [...merged].sort((a, b) => a.localeCompare(b));
+  const intl = Intl as typeof Intl & { supportedValuesOf?: (k: string) => string[] };
+  let all = COMMON_ZONES;
+  if (typeof intl.supportedValuesOf === "function") try { all = intl.supportedValuesOf("timeZone"); } catch { all = COMMON_ZONES; }
+  return [...new Set(current ? [...all, current] : all)].sort((a, b) => a.localeCompare(b));
 }
-
-/** Zone label such as `Asia/Shanghai (UTC+08:00)`, using the zone's current offset. */
+const dtf = (ctx: FormatContext, opts: Intl.DateTimeFormatOptions) => {
+  const k = `${ctx.locale}|${ctx.timeZone}|${JSON.stringify(opts)}`;
+  return dtfCache.get(k) ?? dtfCache.set(k, new Intl.DateTimeFormat(ctx.locale, { timeZone: safeZone(ctx.timeZone), ...opts })).get(k)!;
+};
+const fmtDate = (v: string | number | Date, ctx: FormatContext, opts: Intl.DateTimeFormatOptions) => { const d = v instanceof Date ? v : new Date(v); return Number.isNaN(d.getTime()) ? "—" : dtf(ctx, opts).format(d); };
 export function timeZoneLabel(timeZone: string, locale: Locale, at: Date = new Date()): string {
-  const offset = offsetLabel(timeZone, at, locale);
-  return offset ? `${timeZone} (UTC${offset})` : timeZone;
-}
-
-function offsetLabel(timeZone: string, at: Date, locale: Locale): string {
   const zone = safeZone(timeZone);
-  if (!zone) return "";
+  if (!zone) return timeZone;
   try {
-    const parts = new Intl.DateTimeFormat(locale, {
-      timeZone: zone,
-      timeZoneName: "longOffset",
-    }).formatToParts(at);
-    const name = parts.find((part) => part.type === "timeZoneName")?.value ?? "";
-    if (name === "GMT") return "+00:00";
-    return name.replace(/^GMT/, "") || "";
-  } catch {
-    return "";
-  }
+    const name = dtf({ locale, timeZone: zone }, { timeZoneName: "longOffset" }).formatToParts(at).find((p) => p.type === "timeZoneName")?.value ?? "";
+    const offset = name === "GMT" ? "+00:00" : name.replace(/^GMT/, "");
+    return offset ? `${timeZone} (UTC${offset})` : timeZone;
+  } catch { return timeZone; }
 }
-
-function join(context: FormatContext): string {
-  return `${context.locale}|${context.timeZone}`;
+export const formatDateTime = (v: string | number | Date, ctx: FormatContext) => fmtDate(v, ctx, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+export const formatDate = (v: string | number | Date, ctx: FormatContext) => fmtDate(v, ctx, { year: "numeric", month: "2-digit", day: "2-digit" });
+export const formatTime = (v: string | number | Date, ctx: FormatContext, seconds = false) => fmtDate(v, ctx, seconds ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+export function formatNumber(v: number, ctx: FormatContext, opts: Intl.NumberFormatOptions = {}): string {
+  const k = `${ctx.locale}|${JSON.stringify(opts)}`;
+  return (nfCache.get(k) ?? nfCache.set(k, new Intl.NumberFormat(ctx.locale, opts)).get(k)!).format(v);
 }
-
-const cache = new Map<string, Intl.DateTimeFormat>();
-
-function dateTimeFormat(context: FormatContext, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `${join(context)}|${JSON.stringify(options)}`;
-  const cached = cache.get(key);
-  if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat(context.locale, { timeZone: safeZone(context.timeZone), ...options });
-  cache.set(key, formatter);
-  return formatter;
-}
-
-export function formatDateTime(value: string | number | Date, context: FormatContext): string {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return dateTimeFormat(context, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
-export function formatDate(value: string | number | Date, context: FormatContext): string {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return dateTimeFormat(context, { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
-}
-
-export function formatTime(value: string | number | Date, context: FormatContext, seconds = false): string {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return dateTimeFormat(
-    context,
-    seconds ? { hour: "2-digit", minute: "2-digit", second: "2-digit" } : { hour: "2-digit", minute: "2-digit" },
-  ).format(date);
-}
-
-export function formatNumber(value: number, context: FormatContext, options: Intl.NumberFormatOptions = {}): string {
-  return new Intl.NumberFormat(context.locale, options).format(value);
-}
-
-/** Percentage from a 0-1 `ratio`; a null denominator shows "—" instead of 0. */
-export function formatPercent(ratio: number | null, context: FormatContext, fractionDigits = 1): string {
-  if (ratio === null || !Number.isFinite(ratio)) return "—";
-  return new Intl.NumberFormat(context.locale, {
-    style: "percent",
-    minimumFractionDigits: 0,
-    maximumFractionDigits: fractionDigits,
-  }).format(ratio);
-}
-
-/** Relative time formatted per language; the zone is irrelevant for a difference. */
-export function formatRelative(
-  value: string | number | Date,
-  context: FormatContext,
-  now: Date = new Date(),
-): string {
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  const diffSeconds = Math.round((date.getTime() - now.getTime()) / 1000);
-  const units: [Intl.RelativeTimeFormatUnit, number][] = [
-    ["second", 60],
-    ["minute", 60],
-    ["hour", 24],
-    ["day", 7],
-    ["week", 4.35],
-    ["month", 12],
-    ["year", Number.POSITIVE_INFINITY],
-  ];
-  let amount = diffSeconds;
-  const formatter = new Intl.RelativeTimeFormat(context.locale, { numeric: "auto" });
-  for (const [unit, size] of units) {
-    if (Math.abs(amount) < size) return formatter.format(Math.round(amount), unit);
-    amount /= size;
-  }
-  return formatter.format(Math.round(amount), "year");
+export const formatPercent = (ratio: number | null, ctx: FormatContext, fd = 1) =>
+  ratio === null || !Number.isFinite(ratio) ? "—" : formatNumber(ratio, ctx, { style: "percent", minimumFractionDigits: 0, maximumFractionDigits: fd });
+export function formatRelative(v: string | number | Date, ctx: FormatContext, now: Date = new Date()): string {
+  const d = v instanceof Date ? v : new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  const fmt = rtfCache.get(ctx.locale) ?? rtfCache.set(ctx.locale, new Intl.RelativeTimeFormat(ctx.locale, { numeric: "auto" })).get(ctx.locale)!;
+  let amount = Math.round((d.getTime() - now.getTime()) / 1000);
+  for (const [unit, size] of REL_UNITS) { if (Math.abs(amount) < size) return fmt.format(Math.round(amount), unit); amount /= size; }
+  return fmt.format(Math.round(amount), "year");
 }
