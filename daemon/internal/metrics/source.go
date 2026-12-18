@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/prometheus/prometheus/prompb"
 )
 
 const (
@@ -42,7 +40,7 @@ type collector struct {
 	name             string
 	interval, jitter time.Duration
 	align            bool
-	gather           func() ([]prompb.TimeSeries, error)
+	gather           func() ([]TimeSeries, error)
 }
 
 type localConfig struct {
@@ -54,7 +52,7 @@ type localConfig struct {
 type Runner struct {
 	opts         Options
 	logger       *slog.Logger
-	write        func(context.Context, []prompb.TimeSeries) error
+	write        func(context.Context, []TimeSeries) error
 	pollInterval time.Duration
 	managed      managedCollector
 }
@@ -66,7 +64,7 @@ func New(opts Options, logger *slog.Logger) (*Runner, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var writeFn func(context.Context, []prompb.TimeSeries) error
+	var writeFn func(context.Context, []TimeSeries) error
 	if opts.WriteURL != "" {
 		w, err := newWriter(opts.WriteURL, opts.TokenFile)
 		if err != nil {
@@ -134,7 +132,7 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
-func (r *Runner) startWithWriter(ctx context.Context, jobs []collector, writeFn func(context.Context, []prompb.TimeSeries) error) func() {
+func (r *Runner) startWithWriter(ctx context.Context, jobs []collector, writeFn func(context.Context, []TimeSeries) error) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	// Limit collection concurrency without allowing overlapping runs of any input.
@@ -184,7 +182,7 @@ func (r *Runner) startWithWriter(ctx context.Context, jobs []collector, writeFn 
 	return func() { cancel(); wg.Wait() }
 }
 
-func gatherSafely(job collector) (series []prompb.TimeSeries, err error) {
+func gatherSafely(job collector) (series []TimeSeries, err error) {
 	defer func() {
 		if recover() != nil {
 			err = errors.New("input panicked during collection")

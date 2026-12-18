@@ -10,14 +10,13 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
-	"github.com/prometheus/prometheus/prompb"
 )
 
 func TestManagedWorkspaceControlsCategrafOnlyAndPlugins(t *testing.T) {
 	r := &Runner{
 		opts:   Options{ManagedWorkspace: "allowed", HostID: "fixture"},
 		logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		write:  func(context.Context, []prompb.TimeSeries) error { return nil },
+		write:  func(context.Context, []TimeSeries) error { return nil },
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -155,13 +154,13 @@ func BenchmarkControlPlaneWriterGzip(b *testing.B) {
 	writer := newControlPlaneWriter(srv.URL, "tok", "m-1")
 	defer writer.close()
 
-	series := []prompb.TimeSeries{
+	series := []TimeSeries{
 		{
-			Labels: []prompb.Label{
+			Labels: []Label{
 				{Name: "__name__", Value: "cpu_usage_idle"},
 				{Name: "podgents_plugin", Value: "cpu"},
 			},
-			Samples: []prompb.Sample{{Value: 92.5, Timestamp: time.Now().UnixMilli()}},
+			Samples: []Sample{{Value: 92.5, Timestamp: time.Now().UnixMilli()}},
 		},
 	}
 

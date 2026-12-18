@@ -701,8 +701,28 @@ func (m *Manager) refreshToolsInternal(ctx context.Context, force bool) bool {
 			return false
 		}
 	}
-	detections, detectDuration := m.detectAllIsolated(ctx, m.Detector)
-	bundled, bundledDuration := m.detectAllIsolated(ctx, m.BundledDetector)
+	var (
+		detections      []tools.Detection
+		detectDuration  time.Duration
+		bundled         []tools.Detection
+		bundledDuration time.Duration
+	)
+	if m.Detector != nil && m.BundledDetector != nil {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			detections, detectDuration = m.detectAllIsolated(ctx, m.Detector)
+		}()
+		go func() {
+			defer wg.Done()
+			bundled, bundledDuration = m.detectAllIsolated(ctx, m.BundledDetector)
+		}()
+		wg.Wait()
+	} else {
+		detections, detectDuration = m.detectAllIsolated(ctx, m.Detector)
+		bundled, bundledDuration = m.detectAllIsolated(ctx, m.BundledDetector)
+	}
 	if ctx.Err() != nil {
 		return false
 	}

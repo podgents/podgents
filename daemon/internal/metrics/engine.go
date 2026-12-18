@@ -5,43 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	cgconfig "flashcat.cloud/categraf/config"
-	"flashcat.cloud/categraf/inputs"
-	_ "flashcat.cloud/categraf/inputs/cpu"
-	_ "flashcat.cloud/categraf/inputs/disk"
-	_ "flashcat.cloud/categraf/inputs/diskio"
-	_ "flashcat.cloud/categraf/inputs/dns_query"
-	_ "flashcat.cloud/categraf/inputs/docker"
-	_ "flashcat.cloud/categraf/inputs/http_response"
-	_ "flashcat.cloud/categraf/inputs/mem"
-	_ "flashcat.cloud/categraf/inputs/mysql"
-	_ "flashcat.cloud/categraf/inputs/net"
-	_ "flashcat.cloud/categraf/inputs/net_response"
-	_ "flashcat.cloud/categraf/inputs/nginx"
-	_ "flashcat.cloud/categraf/inputs/ping"
-	_ "flashcat.cloud/categraf/inputs/postgresql"
-	_ "flashcat.cloud/categraf/inputs/processes"
-	_ "flashcat.cloud/categraf/inputs/procstat"
-	_ "flashcat.cloud/categraf/inputs/prometheus"
-	_ "flashcat.cloud/categraf/inputs/redis"
-	_ "flashcat.cloud/categraf/inputs/system"
-	_ "flashcat.cloud/categraf/inputs/x509_cert"
-	"flashcat.cloud/categraf/types"
 	"github.com/BurntSushi/toml"
-	"github.com/prometheus/prometheus/prompb"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
-var initCategraf sync.Once
-
 // defaultHostInputs are collected automatically on every enrolled machine.
 var defaultHostInputs = []string{"cpu", "mem", "disk", "diskio", "net", "system", "processes"}
 
-// hostInputPlugins lists host-local Categraf plugins that run on every targeted machine.
+// hostInputPlugins lists host-local plugins that run on every targeted machine.
 var hostInputPlugins = map[string]bool{
 	"cpu":       true,
 	"mem":       true,
@@ -58,7 +32,7 @@ func isHostInputPlugin(plugin string) bool {
 	return hostInputPlugins[plugin]
 }
 
-// supportedInputs lists all Categraf plugins compiled into the daemon.
+// supportedInputs lists all native Categraf-compatible plugins compiled into the daemon.
 var supportedInputs = map[string]bool{
 	"cpu":           true,
 	"mem":           true,
@@ -88,16 +62,6 @@ type categrafSettings struct {
 	Labels              map[string]string
 }
 
-func ensureCategrafGlobals(host string) {
-	// Upstream processing reads these globals. Keep them neutral and immutable;
-	// per-config settings remain owned by each collector instance.
-	initCategraf.Do(func() {
-		cgconfig.Config = &cgconfig.ConfigType{Global: cgconfig.Global{OmitHostname: true}}
-		cgconfig.HostInfo = &cgconfig.HostInfoCache{}
-		cgconfig.HostInfo.SetHostname(host)
-	})
-}
-
 func prepareCategraf(files []configFile) ([]collector, error) {
 	if len(files) == 0 {
 		return nil, nil
@@ -106,7 +70,6 @@ func prepareCategraf(files []configFile) ([]collector, error) {
 	if err != nil {
 		return nil, err
 	}
-	ensureCategrafGlobals(host)
 	cfg := struct{ Global categrafSettings }{Global: categrafSettings{Precision: "ms", Hostname: host}}
 	if err := decodeCategraf(files[0], &cfg); err != nil {
 		return nil, err
@@ -121,12 +84,12 @@ func prepareCategraf(files []configFile) ([]collector, error) {
 	default:
 		return nil, fmt.Errorf("Categraf precision must be ms, s or m")
 	}
-	c.Hostname = cgconfig.Expand(c.Hostname)
+	c.Hostname = expandEnvValue(c.Hostname)
 	if c.Hostname == "" {
 		c.Hostname = host
 	}
 	for k, v := range c.Labels {
-		c.Labels[k] = cgconfig.Expand(v)
+		c.Labels[k] = expandEnvValue(v)
 	}
 	var jobs []collector
 	for _, f := range files[1:] {
@@ -151,7 +114,6 @@ func prepareManagedCategraf(c v1.CollectorConfig) ([]collector, []string, error)
 	if err != nil {
 		host = "localhost"
 	}
-	ensureCategrafGlobals(host)
 	settings := categrafSettings{
 		Precision: "ms",
 		Hostname:  host,
@@ -242,7 +204,7 @@ func buildCategrafJob(plugin, fileName string, raw []byte, defaultInterval time.
 	if !supportedInputs[plugin] {
 		return collector{}, fmt.Errorf("Categraf %s: unsupported input %s", fileName, plugin)
 	}
-	creator, ok := inputs.InputCreators[plugin]
+	builder, ok := pluginBuilders[plugin]
 	if !ok {
 		return collector{}, fmt.Errorf("Categraf %s: input %s not registered", fileName, plugin)
 	}
@@ -277,21 +239,18 @@ func buildCategrafJob(plugin, fileName string, raw []byte, defaultInterval time.
 		}
 	}
 
-	in := creator()
-	if err := decodeCategraf(configFile{name: fileName, data: []byte(encoded.String())}, in); err != nil {
+	plg, err := builder(fileName, []byte(encoded.String()))
+	if err != nil {
 		return collector{}, err
 	}
-	if err := in.InitInternalConfig(); err != nil {
-		return collector{}, fmt.Errorf("Categraf %s: %w", fileName, err)
-	}
-	if err := inputs.MayInit(in); err != nil {
+	if err := plg.common().initCommon(); err != nil {
 		return collector{}, fmt.Errorf("Categraf %s: %w", fileName, err)
 	}
 	return collector{
 		name:     "categraf." + plugin,
 		interval: interval,
-		gather: func() ([]prompb.TimeSeries, error) {
-			return collectCategraf(in, c, extraLabels)
+		gather: func() ([]TimeSeries, error) {
+			return collectNative(plg, c, extraLabels)
 		},
 	}, nil
 }
@@ -330,30 +289,40 @@ func readCategrafInterval(value any, fallback time.Duration) (time.Duration, err
 	return interval, nil
 }
 
-func collectCategraf(in inputs.Input, c categrafSettings, extraLabels map[string]string) ([]prompb.TimeSeries, error) {
-	samples := types.NewSampleList()
-	inputs.MayGather(in, samples)
-	if samples.Len() > maxSeriesPerGather {
+func collectNative(plg nativePlugin, c categrafSettings, extraLabels map[string]string) ([]TimeSeries, error) {
+	sink := &sampleSink{
+		ts:          truncateTimestamp(time.Now(), c.Precision),
+		common:      plg.common(),
+		global:      c,
+		extraLabels: extraLabels,
+	}
+	if err := plg.gather(sink); err != nil {
+		return nil, err
+	}
+	if sink.overflow {
 		return nil, fmt.Errorf("input exceeded the sample limit")
 	}
-	var series []prompb.TimeSeries
-	for _, s := range in.Process(samples).PopBackAll() {
-		for k, v := range c.Labels {
-			if _, exists := s.Labels[k]; !exists {
-				s.Labels[k] = v
-			}
-		}
-		for k, v := range extraLabels {
-			if _, exists := s.Labels[k]; !exists {
-				s.Labels[k] = v
-			}
-		}
-		if _, exists := s.Labels["agent_hostname"]; !exists && !c.OmitHostname {
-			s.Labels["agent_hostname"] = c.Hostname
-		}
-		if ts := s.ConvertTimeSeries(c.Precision); ts != nil {
-			series = append(series, *ts)
-		}
-	}
-	return series, nil
+	return sink.series, nil
+}
+
+var pluginBuilders = map[string]pluginBuilder{
+	"cpu":           buildCPUPlugin,
+	"mem":           buildMemPlugin,
+	"disk":          buildDiskPlugin,
+	"diskio":        buildDiskIOPlugin,
+	"net":           buildNetPlugin,
+	"system":        buildSystemPlugin,
+	"processes":     buildProcessesPlugin,
+	"procstat":      buildProcstatPlugin,
+	"prometheus":    buildPrometheusPlugin,
+	"http_response": buildHTTPResponsePlugin,
+	"net_response":  buildNetResponsePlugin,
+	"ping":          buildPingPlugin,
+	"dns_query":     buildDNSQueryPlugin,
+	"x509_cert":     buildX509CertPlugin,
+	"redis":         buildRedisPlugin,
+	"postgresql":    buildPostgreSQLPlugin,
+	"mysql":         buildMySQLPlugin,
+	"nginx":         buildNginxPlugin,
+	"docker":        buildDockerPlugin,
 }

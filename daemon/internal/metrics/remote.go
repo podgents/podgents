@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -11,40 +12,37 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/golang/snappy"
-	"github.com/prometheus/prometheus/prompb"
 )
 
 const maxSeriesPerGather = 10000
 const maxWriteBytes = 4 << 20
 
 // labelSeries tags samples with collector source and host identity while rejecting duplicate labels.
-func labelSeries(series []prompb.TimeSeries, source, hostID string) error {
+func labelSeries(series []TimeSeries, source, hostID string) error {
 	for i := range series {
 		ts := &series[i]
-		if len(ts.Histograms) != 0 || len(ts.Exemplars) != 0 {
-			return errors.New("unsupported histogram or exemplar in metrics batch")
-		}
-		hasLabel := func(name string) bool {
-			for _, l := range ts.Labels {
-				if l.Name == name {
-					return true
-				}
+		hasCollector := false
+		hasHostID := false
+		for _, l := range ts.Labels {
+			if l.Name == "podgents_collector" {
+				hasCollector = true
+			} else if l.Name == "podgents_host_id" {
+				hasHostID = true
 			}
-			return false
 		}
-		if !hasLabel("podgents_collector") {
-			ts.Labels = append(ts.Labels, prompb.Label{Name: "podgents_collector", Value: source})
+		if !hasCollector {
+			ts.Labels = append(ts.Labels, Label{Name: "podgents_collector", Value: source})
 		}
-		if hostID != "" && !hasLabel("podgents_host_id") {
-			ts.Labels = append(ts.Labels, prompb.Label{Name: "podgents_host_id", Value: hostID})
+		if hostID != "" && !hasHostID {
+			ts.Labels = append(ts.Labels, Label{Name: "podgents_host_id", Value: hostID})
 		}
-		sort.Slice(ts.Labels, func(a, b int) bool { return ts.Labels[a].Name < ts.Labels[b].Name })
+		slices.SortFunc(ts.Labels, func(a, b Label) int { return cmp.Compare(a.Name, b.Name) })
 		for n := 1; n < len(ts.Labels); n++ {
 			if ts.Labels[n-1].Name == ts.Labels[n].Name {
 				return fmt.Errorf("duplicate label %q", ts.Labels[n].Name)
@@ -75,19 +73,24 @@ func newWriter(address, tokenFile string) (*writer, error) {
 	return &writer{url: u.String(), tokenFile: tokenFile, client: client}, nil
 }
 
-func (w *writer) write(ctx context.Context, series []prompb.TimeSeries) error {
+func (w *writer) write(ctx context.Context, series []TimeSeries) error {
 	if len(series) > maxSeriesPerGather {
 		return errors.New("metrics input exceeded the series limit")
 	}
-	batch := &prompb.WriteRequest{Timeseries: series}
-	if batch.Size() > maxWriteBytes {
+	batch := WriteRequest{Timeseries: series}
+	rawSize := batch.Size()
+	if rawSize > maxWriteBytes {
 		return errors.New("metrics input exceeded the write size limit")
 	}
-	data, err := batch.Marshal()
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(snappy.Encode(nil, data)))
+	protoBuf := getPooledBytes(&protoBufPool, rawSize)
+	defer putPooledBytes(&protoBufPool, protoBuf)
+	*protoBuf = batch.AppendTo((*protoBuf)[:0])
+
+	snappyBuf := getPooledBytes(&snappyBufPool, snappy.MaxEncodedLen(len(*protoBuf)))
+	defer putPooledBytes(&snappyBufPool, snappyBuf)
+	*snappyBuf = snappy.Encode((*snappyBuf)[:cap(*snappyBuf)], *protoBuf)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(*snappyBuf))
 	if err != nil {
 		return err
 	}
@@ -133,6 +136,7 @@ type controlPlaneWriter struct {
 	transport *http.Transport
 	client    *http.Client
 	gzipPool  sync.Pool
+	bufPool   sync.Pool
 }
 
 func newControlPlaneWriter(baseURL, machineToken, machineID string) *controlPlaneWriter {
@@ -152,6 +156,9 @@ func newControlPlaneWriter(baseURL, machineToken, machineID string) *controlPlan
 		gzipPool: sync.Pool{
 			New: func() any { return gzip.NewWriter(io.Discard) },
 		},
+		bufPool: sync.Pool{
+			New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
+		},
 	}
 }
 
@@ -161,7 +168,7 @@ func (w *controlPlaneWriter) close() {
 	}
 }
 
-func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeries) error {
+func (w *controlPlaneWriter) write(ctx context.Context, series []TimeSeries) error {
 	if len(series) == 0 {
 		return nil
 	}
@@ -220,14 +227,27 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeri
 		return nil
 	}
 
-	var buf bytes.Buffer
+	buf, _ := w.bufPool.Get().(*bytes.Buffer)
+	if buf == nil {
+		buf = bytes.NewBuffer(make([]byte, 0, 4096))
+	} else {
+		buf.Reset()
+	}
+	defer func() {
+		if buf.Cap() <= maxPooledBufBytes {
+			buf.Reset()
+			w.bufPool.Put(buf)
+		}
+	}()
 	gz, _ := w.gzipPool.Get().(*gzip.Writer)
 	if gz == nil {
-		gz = gzip.NewWriter(&buf)
+		gz = gzip.NewWriter(buf)
 	} else {
-		gz.Reset(&buf)
+		gz.Reset(buf)
 	}
-	encErr := json.NewEncoder(gz).Encode(map[string]any{"samples": samples})
+	encErr := json.NewEncoder(gz).Encode(struct {
+		Samples []controlPlaneSample `json:"samples"`
+	}{Samples: samples})
 	closeErr := gz.Close()
 	gz.Reset(io.Discard)
 	w.gzipPool.Put(gz)
@@ -238,7 +258,7 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []prompb.TimeSeri
 		return closeErr
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.endpoint, &buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.endpoint, bytes.NewReader(buf.Bytes()))
 	if err != nil {
 		return err
 	}
