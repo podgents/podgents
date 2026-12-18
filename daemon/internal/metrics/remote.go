@@ -87,7 +87,12 @@ func (w *writer) write(ctx context.Context, series []TimeSeries) error {
 	*protoBuf = batch.AppendTo((*protoBuf)[:0])
 
 	snappyBuf := getPooledBytes(&snappyBufPool, snappy.MaxEncodedLen(len(*protoBuf)))
-	defer putPooledBytes(&snappyBufPool, snappyBuf)
+	returnSnappyBuf := true
+	defer func() {
+		if returnSnappyBuf {
+			putPooledBytes(&snappyBufPool, snappyBuf)
+		}
+	}()
 	*snappyBuf = snappy.Encode((*snappyBuf)[:cap(*snappyBuf)], *protoBuf)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.url, bytes.NewReader(*snappyBuf))
@@ -108,6 +113,8 @@ func (w *writer) write(ctx context.Context, series []TimeSeries) error {
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
+		// Transport may still be draining req.Body asynchronously after cancellation/timeout.
+		returnSnappyBuf = false
 		return errors.New("metrics write request failed")
 	}
 	defer resp.Body.Close()
@@ -233,8 +240,9 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []TimeSeries) err
 	} else {
 		buf.Reset()
 	}
+	returnBuf := true
 	defer func() {
-		if buf.Cap() <= maxPooledBufBytes {
+		if returnBuf && buf.Cap() <= maxPooledBufBytes {
 			buf.Reset()
 			w.bufPool.Put(buf)
 		}
@@ -270,6 +278,8 @@ func (w *controlPlaneWriter) write(ctx context.Context, series []TimeSeries) err
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {
+		// Transport may still be draining req.Body asynchronously after cancellation/timeout.
+		returnBuf = false
 		return errors.New("control-plane metrics write failed")
 	}
 	defer resp.Body.Close()

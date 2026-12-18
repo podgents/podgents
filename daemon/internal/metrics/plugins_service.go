@@ -85,6 +85,8 @@ func (p *redisPlugin) gather(out *sampleSink) error {
 	return nil
 }
 
+const maxRESPBytes = 4 << 20
+
 func fetchRedisInfo(inst redisInstance) (string, error) {
 	timeout := 3 * time.Second
 	var conn net.Conn
@@ -99,7 +101,7 @@ func fetchRedisInfo(inst redisInstance) (string, error) {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
-	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
+	rw := bufio.NewReadWriter(bufio.NewReader(io.LimitReader(conn, maxRESPBytes)), bufio.NewWriter(conn))
 	if inst.Password != "" {
 		var cmd []string
 		if inst.Username != "" {
@@ -137,7 +139,7 @@ func sendRESP(rw *bufio.ReadWriter, args ...string) (string, error) {
 		return "", errors.New(line[1:])
 	case '$':
 		n, err := strconv.Atoi(line[1:])
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || n > maxRESPBytes {
 			return "", errors.New("invalid RESP bulk length")
 		}
 		buf := make([]byte, n+2)

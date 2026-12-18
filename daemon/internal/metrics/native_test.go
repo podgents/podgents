@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -197,6 +198,139 @@ func TestDefaultHostPluginsGatherFast(t *testing.T) {
 		if len(series) == 0 && plugin != "diskio" {
 			t.Fatalf("host plugin %s returned 0 series", plugin)
 		}
+	}
+}
+
+func TestRedisRejectsOversizedRESP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		for i := 0; i < 3; i++ {
+			_, _ = r.ReadString('\n')
+		}
+		_, _ = conn.Write([]byte("$999999999\r\n"))
+	}()
+
+	if _, err := fetchRedisInfo(redisInstance{Address: ln.Addr().String()}); err == nil {
+		t.Fatal("expected oversized RESP bulk reply to be rejected")
+	}
+}
+
+func TestLabelsPassPreservesGlobalAndRoutingLabels(t *testing.T) {
+	sink := &sampleSink{
+		ts: 1734500000000,
+		common: &commonPluginConfig{
+			Labels:     map[string]string{"keep": "yes", "drop_me": "no"},
+			LabelsPass: []string{"keep"},
+		},
+		global: categrafSettings{
+			Hostname: "node-1",
+			Labels:   map[string]string{"env": "prod"},
+		},
+		extraLabels: map[string]string{
+			"podgents_plugin":      "mem",
+			"podgents_target_kind": "machine",
+		},
+	}
+	sink.add("mem_total", 1024, map[string]string{"extra_metric_lbl": "dropped"})
+	if len(sink.series) != 1 {
+		t.Fatalf("got %d series, want 1", len(sink.series))
+	}
+	got := map[string]string{}
+	for _, l := range sink.series[0].Labels {
+		got[l.Name] = l.Value
+	}
+	if got["keep"] != "yes" || got["env"] != "prod" || got["podgents_plugin"] != "mem" || got["podgents_target_kind"] != "machine" || got["agent_hostname"] != "node-1" {
+		t.Fatalf("missing preserved labels: %+v", got)
+	}
+	if _, exists := got["drop_me"]; exists {
+		t.Fatalf("drop_me should have been filtered: %+v", got)
+	}
+	if _, exists := got["extra_metric_lbl"]; exists {
+		t.Fatalf("extra_metric_lbl should have been filtered: %+v", got)
+	}
+}
+
+func TestGlobFilterMatchesAcrossSlash(t *testing.T) {
+	f, err := compileGlobFilter([]string{"/var/*", "eth[0-9]"})
+	if err != nil {
+		t.Fatalf("compileGlobFilter failed: %v", err)
+	}
+	if !f.match("/var/lib/docker") {
+		t.Fatal("expected /var/* to match /var/lib/docker")
+	}
+	if !f.match("eth0") || f.match("ethA") {
+		t.Fatal("unexpected character class match result")
+	}
+	if _, err := compileGlobFilter([]string{"["}); err == nil {
+		t.Fatal("expected malformed glob '[' to fail")
+	}
+}
+
+func TestPingFlagInjectionAndEmptyRTTLine(t *testing.T) {
+	tx, rx, loss, _, _, _, ok := parsePingOutput("3 packets transmitted, 0 received, 100% packet loss\nround-trip min/avg/max =   \n")
+	if !ok || tx != 3 || rx != 0 || loss != 100 {
+		t.Fatalf("unexpected parsePingOutput result: tx=%d rx=%d loss=%v ok=%v", tx, rx, loss, ok)
+	}
+	sink := &sampleSink{ts: 1734500000000, global: categrafSettings{Hostname: "h1"}}
+	p := &pingPlugin{Instances: []pingInstance{{Targets: []string{"-c"}}}}
+	if err := p.gather(sink); err != nil {
+		t.Fatalf("ping gather failed: %v", err)
+	}
+	foundFail := false
+	for _, ts := range sink.series {
+		for _, l := range ts.Labels {
+			if l.Name == "__name__" && l.Value == "ping_result_code" && ts.Samples[0].Value == 1 {
+				foundFail = true
+			}
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected leading-dash ping target to report ping_result_code=1")
+	}
+}
+
+func TestWritersHandleCancelledContextWithoutRace(t *testing.T) {
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-block
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer func() {
+		close(block)
+		srv.Close()
+	}()
+
+	series := []TimeSeries{{
+		Labels:  []Label{{Name: "__name__", Value: "cpu_usage_active"}},
+		Samples: []Sample{{Value: 12.5, Timestamp: time.Now().UnixMilli()}},
+	}}
+
+	w, err := newWriter(srv.URL+"/write", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel1()
+	if err := w.write(ctx1, series); err == nil {
+		t.Fatal("expected timeout error from remote writer")
+	}
+
+	cpw := newControlPlaneWriter(srv.URL, "tok", "m-1")
+	defer cpw.close()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+	if err := cpw.write(ctx2, series); err == nil {
+		t.Fatal("expected timeout error from control-plane writer")
 	}
 }
 

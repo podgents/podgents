@@ -66,11 +66,105 @@ func (f *globFilter) match(value string) bool {
 		return false
 	}
 	for _, p := range f.patterns {
-		if ok, _ := path.Match(p, value); ok {
+		if matchGlob(p, value) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchGlob matches wildcard patterns (*, ?, [...]) without treating '/' as a separator boundary.
+func matchGlob(pattern, value string) bool {
+	p := []rune(pattern)
+	v := []rune(value)
+	pi, vi := 0, 0
+	starP, starV := -1, -1
+	for vi < len(v) {
+		if pi < len(p) && p[pi] == '*' {
+			starP = pi
+			starV = vi
+			pi++
+			continue
+		}
+		if pi < len(p) && p[pi] == '?' {
+			pi++
+			vi++
+			continue
+		}
+		if pi < len(p) && p[pi] == '[' {
+			if nextP, matched := matchCharClass(p, pi, v[vi]); matched {
+				pi = nextP
+				vi++
+				continue
+			}
+		} else if pi < len(p) && p[pi] == '\\' && pi+1 < len(p) {
+			if p[pi+1] == v[vi] {
+				pi += 2
+				vi++
+				continue
+			}
+		} else if pi < len(p) && p[pi] == v[vi] {
+			pi++
+			vi++
+			continue
+		}
+		if starP != -1 {
+			starV++
+			vi = starV
+			pi = starP + 1
+			continue
+		}
+		return false
+	}
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
+}
+
+func matchCharClass(p []rune, start int, ch rune) (int, bool) {
+	i := start + 1
+	if i >= len(p) {
+		return start, false
+	}
+	negated := false
+	if p[i] == '^' || p[i] == '!' {
+		negated = true
+		i++
+	}
+	matched := false
+	first := true
+	for i < len(p) {
+		if p[i] == ']' && !first {
+			if negated {
+				matched = !matched
+			}
+			return i + 1, matched
+		}
+		first = false
+		lo := p[i]
+		if lo == '\\' && i+1 < len(p) {
+			i++
+			lo = p[i]
+		}
+		if i+2 < len(p) && p[i+1] == '-' && p[i+2] != ']' {
+			hi := p[i+2]
+			if hi == '\\' && i+3 < len(p) {
+				i++
+				hi = p[i+2]
+			}
+			if ch >= lo && ch <= hi {
+				matched = true
+			}
+			i += 3
+			continue
+		}
+		if ch == lo {
+			matched = true
+		}
+		i++
+	}
+	return start, false
 }
 
 type sampleSink struct {
@@ -137,7 +231,7 @@ func (s *sampleSink) add(name string, value float64, metricLabels map[string]str
 		return
 	}
 
-	// Merge labels by precedence: metric -> instance -> plugin -> global -> extra -> hostname.
+	// Merge plugin-scoped labels first, apply plugin label filters, then attach global/routing/host labels.
 	totalHint := 2 + len(metricLabels) + len(s.global.Labels) + len(s.extraLabels)
 	if s.common != nil {
 		totalHint += len(s.common.Labels)
@@ -149,25 +243,25 @@ func (s *sampleSink) add(name string, value float64, metricLabels map[string]str
 	}
 	if s.common != nil {
 		mergeLabels(merged, s.common.Labels)
+		if len(s.common.LabelsDrop) > 0 {
+			for _, drop := range s.common.LabelsDrop {
+				delete(merged, drop)
+			}
+		}
+		if len(s.common.LabelsPass) > 0 {
+			keep := sliceToSet(s.common.LabelsPass)
+			for k := range merged {
+				if !keep[k] {
+					delete(merged, k)
+				}
+			}
+		}
 	}
 	mergeLabels(merged, s.global.Labels)
 	mergeLabels(merged, s.extraLabels)
 	if !s.global.OmitHostname && s.global.Hostname != "" {
 		if _, exists := merged["agent_hostname"]; !exists {
 			merged["agent_hostname"] = s.global.Hostname
-		}
-	}
-	if s.common != nil && len(s.common.LabelsDrop) > 0 {
-		for _, drop := range s.common.LabelsDrop {
-			delete(merged, drop)
-		}
-	}
-	if s.common != nil && len(s.common.LabelsPass) > 0 {
-		keep := sliceToSet(s.common.LabelsPass)
-		for k := range merged {
-			if !keep[k] {
-				delete(merged, k)
-			}
 		}
 	}
 

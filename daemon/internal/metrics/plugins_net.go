@@ -135,6 +135,12 @@ func (p *pingPlugin) gather(out *sampleSink) error {
 			timeoutSec = float64(count)*2 + 3
 		}
 		for _, target := range inst.Targets {
+			lbl := map[string]string{"target": target}
+			if strings.TrimSpace(target) == "" || strings.HasPrefix(strings.TrimSpace(target), "-") {
+				out.add("ping_result_code", 1, lbl, inst.Labels)
+				out.add("ping_percent_packet_loss", 100, lbl, inst.Labels)
+				continue
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec*float64(time.Second)))
 			args := []string{"-c", strconv.Itoa(count)}
 			if runtime.GOOS == "linux" {
@@ -143,11 +149,16 @@ func (p *pingPlugin) gather(out *sampleSink) error {
 			args = append(args, target)
 			rawOut, err := exec.CommandContext(ctx, "ping", args...).CombinedOutput()
 			cancel()
-			lbl := map[string]string{"target": target}
 			tx, rx, loss, minMS, avgMS, maxMS, ok := parsePingOutput(string(rawOut))
-			if err != nil && !ok {
+			if !ok || (err != nil && rx == 0) {
 				out.add("ping_result_code", 1, lbl, inst.Labels)
-				out.add("ping_percent_packet_loss", 100, lbl, inst.Labels)
+				if ok {
+					out.add("ping_packets_transmitted", float64(tx), lbl, inst.Labels)
+					out.add("ping_packets_received", float64(rx), lbl, inst.Labels)
+					out.add("ping_percent_packet_loss", loss, lbl, inst.Labels)
+				} else {
+					out.add("ping_percent_packet_loss", 100, lbl, inst.Labels)
+				}
 				continue
 			}
 			out.add("ping_result_code", 0, lbl, inst.Labels)
@@ -181,11 +192,14 @@ func parsePingOutput(output string) (tx, rx int, loss, minMS, avgMS, maxMS float
 			}
 		}
 		if idx := strings.Index(line, " = "); idx != -1 && (strings.Contains(line, "min/avg/max") || strings.Contains(line, "round-trip")) {
-			parts := strings.Split(strings.Fields(line[idx+3:])[0], "/")
-			if len(parts) >= 3 {
-				minMS, _ = strconv.ParseFloat(parts[0], 64)
-				avgMS, _ = strconv.ParseFloat(parts[1], 64)
-				maxMS, _ = strconv.ParseFloat(parts[2], 64)
+			rttFields := strings.Fields(line[idx+3:])
+			if len(rttFields) > 0 {
+				parts := strings.Split(rttFields[0], "/")
+				if len(parts) >= 3 {
+					minMS, _ = strconv.ParseFloat(parts[0], 64)
+					avgMS, _ = strconv.ParseFloat(parts[1], 64)
+					maxMS, _ = strconv.ParseFloat(parts[2], 64)
+				}
 			}
 		}
 	}
