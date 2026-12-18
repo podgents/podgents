@@ -17,7 +17,6 @@ export default defineConfig({
           // Keep heavyweight, interaction-only features out of the shared application chunk.
           codemirror: ["@codemirror/commands", "@codemirror/lang-markdown", "@codemirror/language", "@codemirror/state", "@codemirror/view", "@lezer/common", "@lezer/markdown"],
           documents: ["pdfjs-dist", "react-pdf"],
-          diagrams: ["mermaid"],
           terminal: ["@xterm/addon-fit", "@xterm/xterm"],
           lightbox: ["yet-another-react-lightbox"],
         },
