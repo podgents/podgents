@@ -127,6 +127,55 @@ func TestPublisherAsyncObserversNonBlockingAndDrainable(t *testing.T) {
 	}
 }
 
+func TestPublisherCloseBeforeAppendAndConcurrentLifecycle(t *testing.T) {
+	ctx := context.Background()
+
+	// Closing before first Append must not start or leak a worker on subsequent Appends.
+	obs := &slowObserver{}
+	pub := &events.Publisher{
+		Journal:   &memJournal{},
+		Hub:       events.NewHub(),
+		Observers: []events.Observer{obs},
+	}
+	if err := pub.Close(ctx); err != nil {
+		t.Fatalf("close before append: %v", err)
+	}
+	if _, err := pub.Append(ctx, testEnvelope("ws-1", 0)); err != nil {
+		t.Fatalf("append after close: %v", err)
+	}
+	if pub.DroppedObserverEvents() != 1 || obs.count.Load() != 0 {
+		t.Fatalf("after-close state: dropped=%d count=%d, want (1, 0)", pub.DroppedObserverEvents(), obs.count.Load())
+	}
+
+	// Concurrent first Append + Drain + Close must be race-free.
+	pub2 := &events.Publisher{
+		Journal:           &memJournal{},
+		Hub:               events.NewHub(),
+		Observers:         []events.Observer{&slowObserver{}},
+		ObserverQueueSize: 16,
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 10 {
+				_, _ = pub2.Append(ctx, testEnvelope("ws-1", 0))
+			}
+		}()
+	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = pub2.Drain(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		_ = pub2.Close(ctx)
+	}()
+	wg.Wait()
+}
+
 func BenchmarkEventFanout(b *testing.B) {
 	const subscribers = 100
 	hub := events.NewHub()

@@ -118,10 +118,55 @@ func TestAuthCacheBoundedCapacity(t *testing.T) {
 		cache.set(digest, auth.Principal{
 			UserID:      fmt.Sprintf("user-%d", i),
 			Memberships: []auth.Membership{{WorkspaceID: "ws-1", Role: v1.RoleMember}},
-		}, now.Add(time.Hour), now)
+		}, now.Add(time.Hour), now, 0)
 	}
 	if len(cache.entries) > 20 {
 		t.Fatalf("cache size %d exceeded maxEntries 20", len(cache.entries))
+	}
+}
+
+func TestAuthCacheConcurrentInvalidationPreventsResurrection(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	loaderEntered := make(chan struct{})
+	releaseLoader := make(chan struct{})
+	var revoked atomic.Bool
+
+	svc := &Service{
+		now:       func() time.Time { return now },
+		authCache: newAuthCache(10*time.Second, 16),
+		sessionLoader: func(_ context.Context, _ []byte, cur time.Time) (auth.Principal, time.Time, error) {
+			if revoked.Load() {
+				return auth.Principal{}, time.Time{}, auth.ErrSessionExpired
+			}
+			close(loaderEntered)
+			<-releaseLoader
+			return auth.Principal{
+				UserID:      "user-1",
+				DisplayName: "Alice",
+				Memberships: []auth.Membership{{WorkspaceID: "ws-1", Role: v1.RoleAdmin}},
+			}, cur.Add(time.Hour), nil
+		},
+	}
+
+	token := "ts_sess_race_token"
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.Resolve(context.Background(), token)
+		done <- err
+	}()
+
+	<-loaderEntered
+	revoked.Store(true)
+	// Invalidate while cache is still empty and Resolve is mid-flight.
+	svc.InvalidateUser("user-1")
+	close(releaseLoader)
+
+	if err := <-done; err != nil {
+		t.Fatalf("in-flight resolve returned unexpected error: %v", err)
+	}
+	// Stale result must NOT have been cached; next resolve must see revocation immediately.
+	if _, err := svc.Resolve(context.Background(), token); err != auth.ErrSessionExpired {
+		t.Fatalf("post-revocation resolve = %v, want ErrSessionExpired", err)
 	}
 }
 

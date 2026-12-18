@@ -303,8 +303,11 @@ func IsAutomationToken(token string) bool {
 func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (auth.Principal, error) {
 	digest := tokenDigestArray(token)
 	now := s.now()
+	var cacheGen uint64
 	if s.authCache != nil {
-		if principal, ok := s.authCache.get(digest, now); ok {
+		var principal auth.Principal
+		var ok bool
+		if principal, cacheGen, ok = s.authCache.get(digest, now); ok {
 			return principal, nil
 		}
 	}
@@ -317,7 +320,7 @@ func (s *Service) ResolveAutomationToken(ctx context.Context, token string) (aut
 		return auth.Principal{}, err
 	}
 	if s.authCache != nil {
-		s.authCache.set(digest, principal, expiresAt.UTC(), now)
+		s.authCache.set(digest, principal, expiresAt.UTC(), now, cacheGen)
 	}
 	return principal, nil
 }

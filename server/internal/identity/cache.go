@@ -29,6 +29,7 @@ type authCache struct {
 	mu           sync.RWMutex
 	ttl          time.Duration
 	maxEntries   int
+	version      uint64
 	entries      map[[32]byte]authCacheEntry
 	byUser       map[string]map[[32]byte]struct{}
 	byWorkspace  map[string]map[[32]byte]struct{}
@@ -61,6 +62,7 @@ func tokenDigestArray(token string) [32]byte {
 
 func (c *authCache) setTTL(ttl time.Duration) {
 	c.mu.Lock()
+	c.version++
 	c.ttl = ttl
 	if ttl <= 0 {
 		c.clearLocked()
@@ -68,27 +70,28 @@ func (c *authCache) setTTL(ttl time.Duration) {
 	c.mu.Unlock()
 }
 
-func (c *authCache) get(digest [32]byte, now time.Time) (auth.Principal, bool) {
+func (c *authCache) get(digest [32]byte, now time.Time) (auth.Principal, uint64, bool) {
 	c.mu.RLock()
+	gen := c.version
 	if c.ttl <= 0 {
 		c.mu.RUnlock()
-		return auth.Principal{}, false
+		return auth.Principal{}, gen, false
 	}
 	entry, ok := c.entries[digest]
 	c.mu.RUnlock()
 	if !ok {
-		return auth.Principal{}, false
+		return auth.Principal{}, gen, false
 	}
 	if !now.Before(entry.cachedUntil) || !now.Before(entry.expiresAt) {
-		return auth.Principal{}, false
+		return auth.Principal{}, gen, false
 	}
-	return entry.principal, true
+	return entry.principal, gen, true
 }
 
-func (c *authCache) set(digest [32]byte, principal auth.Principal, expiresAt, now time.Time) {
+func (c *authCache) set(digest [32]byte, principal auth.Principal, expiresAt, now time.Time, expectedVersion uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ttl <= 0 || !now.Before(expiresAt) {
+	if c.ttl <= 0 || !now.Before(expiresAt) || c.version != expectedVersion {
 		return
 	}
 	cachedUntil := now.Add(c.ttl)
@@ -133,6 +136,7 @@ func (c *authCache) set(digest [32]byte, principal auth.Principal, expiresAt, no
 
 func (c *authCache) invalidateDigest(digest [32]byte) {
 	c.mu.Lock()
+	c.version++
 	c.deleteLocked(digest)
 	c.mu.Unlock()
 }
@@ -143,6 +147,7 @@ func (c *authCache) invalidateUser(userID string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.version++
 	digests := c.byUser[userID]
 	if len(digests) == 0 {
 		return
@@ -162,6 +167,7 @@ func (c *authCache) invalidateWorkspace(workspaceID string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.version++
 	digests := c.byWorkspace[workspaceID]
 	if len(digests) == 0 {
 		return
@@ -180,6 +186,7 @@ func (c *authCache) invalidateCredential(credentialID string) {
 		return
 	}
 	c.mu.Lock()
+	c.version++
 	if digest, ok := c.byCredential[credentialID]; ok {
 		c.deleteLocked(digest)
 	}
@@ -188,6 +195,7 @@ func (c *authCache) invalidateCredential(credentialID string) {
 
 func (c *authCache) invalidateAll() {
 	c.mu.Lock()
+	c.version++
 	c.clearLocked()
 	c.mu.Unlock()
 }

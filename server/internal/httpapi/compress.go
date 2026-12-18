@@ -237,6 +237,9 @@ func (w *gzipWriter) start(wantCompress bool) {
 	if w.compressing {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Del("Content-Length")
+		if etag := w.Header().Get("ETag"); strings.HasPrefix(etag, `"`) {
+			w.Header().Set("ETag", "W/"+etag)
+		}
 	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.compressing {

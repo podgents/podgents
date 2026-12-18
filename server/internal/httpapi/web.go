@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // spaHandler serves the web build output (Vite's dist directory) from an in-memory static index.
@@ -39,7 +38,6 @@ type spaAsset struct {
 	filePath         string
 	contentType      string
 	cacheControl     string
-	modTime          time.Time
 	raw              *spaVariant
 	br               *spaVariant
 	gz               *spaVariant
@@ -116,7 +114,6 @@ func loadSPAAsset(clean, full string, fileSet map[string]struct{}) *spaAsset {
 		filePath:     full,
 		contentType:  mime.TypeByExtension(filepath.Ext(clean)),
 		cacheControl: cacheControl,
-		modTime:      info.ModTime().UTC(),
 	}
 	if info.Size() <= spaMaxMemoryAssetBytes {
 		if data, readErr := os.ReadFile(full); readErr == nil {

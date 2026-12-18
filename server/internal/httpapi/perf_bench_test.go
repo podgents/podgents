@@ -3,7 +3,9 @@ package httpapi
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +14,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/config"
 )
 
@@ -141,6 +145,37 @@ func TestMetaETagConditional(t *testing.T) {
 	handler.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusNotModified || rec2.Body.Len() != 0 {
 		t.Fatalf("conditional meta = (%d, %d bytes), want (304, 0)", rec2.Code, rec2.Body.Len())
+	}
+}
+
+type flakyTopicVisibility struct {
+	fail bool
+}
+
+func (f *flakyTopicVisibility) CanViewTopic(_ context.Context, _, _, _ string) (bool, error) {
+	if f.fail {
+		return false, errors.New("transient db timeout")
+	}
+	return true, nil
+}
+
+func TestEventVisibilityErrorNotNegativelyCached(t *testing.T) {
+	vis := &flakyTopicVisibility{fail: true}
+	srv := New(config.Config{}, nil, nil, nil, nil)
+	srv.TopicVisibility = vis
+	cache := newStreamVisibilityCache(10 * time.Second)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/ws-1/events", nil)
+	env := v1.EventEnvelope{
+		Type:    v1.EventMessageCreated,
+		Subject: v1.Subject{TopicID: "topic-1"},
+	}
+
+	if srv.canViewEvent(context.Background(), req, "ws-1", "user-1", env, cache) {
+		t.Fatal("expected false on transient visibility error")
+	}
+	vis.fail = false
+	if !srv.canViewEvent(context.Background(), req, "ws-1", "user-1", env, cache) {
+		t.Fatal("transient visibility error must not be negatively cached")
 	}
 }
 

@@ -263,12 +263,11 @@ type Publisher struct {
 	// ObserverTimeout overrides DefaultObserverTimeout for each background observer call.
 	ObserverTimeout time.Duration
 
-	workerOnce sync.Once
-	mu         sync.RWMutex
-	closed     bool
-	queue      chan observerTask
-	wg         sync.WaitGroup
-	dropped    atomic.Int64
+	mu      sync.RWMutex
+	closed  bool
+	queue   chan observerTask
+	wg      sync.WaitGroup
+	dropped atomic.Int64
 }
 
 // Append writes to the event log, broadcasts to live subscribers, and dispatches observers.
@@ -295,20 +294,7 @@ func (p *Publisher) Append(ctx context.Context, envelope v1.EventEnvelope) (v1.E
 	return stored, nil
 }
 
-func (p *Publisher) ensureWorker() {
-	p.workerOnce.Do(func() {
-		size := p.ObserverQueueSize
-		if size <= 0 {
-			size = DefaultObserverQueueSize
-		}
-		p.queue = make(chan observerTask, size)
-		p.wg.Add(1)
-		go p.runObserverWorker()
-	})
-}
-
 func (p *Publisher) enqueueObservers(ctx context.Context, envelope v1.EventEnvelope) {
-	p.ensureWorker()
 	task := observerTask{
 		ctx:       context.WithoutCancel(ctx),
 		envelope:  envelope,
@@ -320,21 +306,48 @@ func (p *Publisher) enqueueObservers(ctx context.Context, envelope v1.EventEnvel
 		p.dropped.Add(1)
 		return
 	}
+	if p.queue != nil {
+		select {
+		case p.queue <- task:
+		default:
+			p.dropped.Add(1)
+		}
+		p.mu.RUnlock()
+		return
+	}
+	p.mu.RUnlock()
+
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		p.dropped.Add(1)
+		return
+	}
+	if p.queue == nil {
+		size := p.ObserverQueueSize
+		if size <= 0 {
+			size = DefaultObserverQueueSize
+		}
+		q := make(chan observerTask, size)
+		p.queue = q
+		p.wg.Add(1)
+		go p.runObserverWorker(q)
+	}
 	select {
 	case p.queue <- task:
 	default:
 		p.dropped.Add(1)
 	}
-	p.mu.RUnlock()
+	p.mu.Unlock()
 }
 
-func (p *Publisher) runObserverWorker() {
+func (p *Publisher) runObserverWorker(queue <-chan observerTask) {
 	defer p.wg.Done()
 	timeout := p.ObserverTimeout
 	if timeout <= 0 {
 		timeout = DefaultObserverTimeout
 	}
-	for task := range p.queue {
+	for task := range queue {
 		if task.done != nil {
 			close(task.done)
 			continue

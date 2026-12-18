@@ -200,7 +200,8 @@ func (s *Server) canViewEvent(ctx context.Context, r *http.Request, workspaceID,
 	}
 	visible, err := vis.CanViewTopic(ctx, workspaceID, topicID, viewerID)
 	if err != nil {
-		visible = false
+		// Never negatively cache transient lookup failures.
+		return false
 	}
 	cache.setTopicVisible(topicID, visible, now)
 	return visible
