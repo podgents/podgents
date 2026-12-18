@@ -152,7 +152,10 @@ func cmdCustom(path, sum string, perm v1.PermissionPoint, scope, out string, arg
 }
 
 func (c command) noConfig() command                    { c.NoConfig = true; return c }
-func (c command) repeatable(names string) command      { c.Repeatable = strings.Fields(names); return c }
+func (c command) repeatable(names string) command {
+	c.Repeatable = append(c.Repeatable, strings.Fields(names)...)
+	return c
+}
 func (c command) scope(s string) command               { c.Scope = s; return c }
 func (c command) out(o string) command                 { c.Output = o; return c }
 func (c command) destructive() command                 { c.Destructive = true; return c }

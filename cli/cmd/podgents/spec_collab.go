@@ -26,7 +26,7 @@ func collabCommands() []command {
 			pFlag(fStr("owner", "user:<id> or agent:<id>")), pRep(fStr("participant", "repeatable user:<id> or agent:<id>")),
 			pRep(fStr("mention", "repeatable mention (user id or agent id)")), pFlag(fStr("project", "project id")),
 			pFlag(fStr("group", "work group id")), pRep(fStr("field", "repeatable key=value extension field"))).
-			repeatable("participant field mention").reqFlags("visibility/mode").buildBody(buildTopicCreateBody),
+			reqFlags("visibility/mode").buildBody(buildTopicCreateBody),
 		cmdAct("topic update", "update topic status, people, visibility or fields", v1.PermTopicManage, http.MethodPatch, wsBase+"/topics/{0}", "topic-id",
 			pFlag(fStr("title", "topic title")), pFlag(fStr("status", "todo, in_progress, awaiting_feedback, done or cancelled")),
 			pFlag(fStr("mode", "directed or free")), pFlag(fStr("visibility", "public or private")),
@@ -58,7 +58,7 @@ func collabCommands() []command {
 			pFlag(fReq("body-file", "file with the first message body (- for stdin)")), pFlag(fStr("body-format", "markdown, code or attachment_only")),
 			pFlag(fStr("mode", "directed or free")), pFlag(fReq("owner", "user:<id> or agent:<id>")), pRep(fStr("participant", "repeatable participant")),
 			pRep(fStr("mention", "repeatable mention (user id or agent id)")), pFlag(fStr("background-file", "file with background text (- for stdin)")),
-			pRep(fStr("field", "repeatable key=value extension field"))).repeatable("participant field mention").buildBody(buildSubtopicCreateBody),
+			pRep(fStr("field", "repeatable key=value extension field"))).buildBody(buildSubtopicCreateBody),
 		cmdAct("topic start", "start a dormant subtopic", v1.PermTopicMessage, http.MethodPost, wsBase+"/topics/{0}/start", "topic-id").emptyBody(),
 		cmdAct("topic conclusion post", "post a subtopic conclusion to the parent topic", v1.PermTopicManage, http.MethodPost, wsBase+"/topics/{0}/conclusions", "topic-id",
 			bFileText("body-file", "body", "file with the conclusion body (- for stdin)", "body", true, false)),

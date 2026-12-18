@@ -221,14 +221,9 @@ func (c *Client) Do(ctx context.Context, req Request, target any) (Response, err
 	var bodyReader io.Reader
 	contentType := ""
 	if req.Body != nil {
-		reqBuf := acquireBuffer()
-		defer releaseBuffer(reqBuf)
-		if err := json.NewEncoder(reqBuf).Encode(req.Body); err != nil {
+		data, err := json.Marshal(req.Body)
+		if err != nil {
 			return Response{}, err
-		}
-		data := reqBuf.Bytes()
-		if len(data) > 0 && data[len(data)-1] == '\n' {
-			data = data[:len(data)-1]
 		}
 		bodyReader, contentType = bytes.NewReader(data), "application/json"
 	}
