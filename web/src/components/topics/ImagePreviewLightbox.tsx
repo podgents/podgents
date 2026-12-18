@@ -1,13 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, X } from "lucide-react";
-import Lightbox from "yet-another-react-lightbox";
-import Counter from "yet-another-react-lightbox/plugins/counter";
-import Zoom from "yet-another-react-lightbox/plugins/zoom";
-import "yet-another-react-lightbox/styles.css";
-import "yet-another-react-lightbox/plugins/counter.css";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from "react";
+import { ChevronLeft, ChevronRight, Download, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import type { ClientConfig } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import type { MessageAttachment } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { useReducedMotion } from "@/providers/preferences";
@@ -15,28 +11,18 @@ import { imageAttachmentsOf, useAttachmentUrls } from "./AttachmentPreview";
 import { LightboxDialog } from "./LightboxDialog";
 import { PreviewModal } from "./PreviewModal";
 
-const LIGHTBOX_NO_SCROLL = { disabled: true } as const;
-const LIGHTBOX_CONTROLLER = { closeOnEscape: false } as const;
-const LIGHTBOX_PORTAL_CONTAINER = {
-  role: "presentation",
-  "aria-modal": undefined,
-  "aria-label": undefined,
-} as const;
-
 export interface ImagePreviewLightboxProps {
   attachment: MessageAttachment;
-  /** Images to page through (the same message or the whole topic); the viewer starts at `attachment`. */
   gallery?: MessageAttachment[];
   config?: ClientConfig;
   onClose: () => void;
   onDownload: (attachment: MessageAttachment) => void;
 }
 
-/**
- * Full-screen image viewer with zoom, pan, swipe and keyboard navigation.
- * Bytes come from the existing authenticated blob cache; the download action reuses
- * the conversation download path so the original file name is preserved.
- */
+const BTN =
+  "grid size-10 place-items-center rounded-full text-[var(--yarl__color_button,rgba(245,246,242,0.78))] transition-colors duration-150 hover:bg-white/10 hover:text-[var(--yarl__color_button_active,#f5f6f2)] disabled:pointer-events-none disabled:text-[var(--yarl__color_button_disabled,rgba(245,246,242,0.32))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40";
+
+/** Zero-dependency full-screen image viewer with zoom, pan, swipe, and keyboard navigation. */
 export default function ImagePreviewLightbox({
   attachment,
   gallery,
@@ -46,56 +32,124 @@ export default function ImagePreviewLightbox({
 }: ImagePreviewLightboxProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
+
   const images = useMemo(() => {
-    const source = gallery && gallery.length > 0 ? gallery : [attachment];
-    const list = imageAttachmentsOf(source);
+    const list = imageAttachmentsOf(gallery?.length ? gallery : [attachment]);
     if (!list.some((item) => item.file_id === attachment.file_id)) list.unshift(attachment);
     return list;
   }, [attachment, gallery]);
+
   const fileIds = useMemo(() => images.map((item) => item.file_id), [images]);
   const { urls, failed } = useAttachmentUrls(config, fileIds);
   const clickedFailed = !config || Boolean(failed[attachment.file_id]);
-  const settled = images.every((item) => urls[item.file_id] || failed[item.file_id]);
-  const ready = Boolean(urls[attachment.file_id]) && settled;
+  const ready = Boolean(urls[attachment.file_id]) && images.every((item) => urls[item.file_id] || failed[item.file_id]);
   const visible = useMemo(() => images.filter((item) => urls[item.file_id]), [images, urls]);
-  // The viewer syncs its state from the slides prop, so the array must keep one identity while
-  // the viewer is open; rebuilding it per render would send every navigation back to the start.
-  const slides = useMemo(
-    () =>
-      visible.flatMap((item) => {
-        const src = urls[item.file_id];
-        return src ? [{ src, alt: item.name }] : [];
-      }),
-    [visible, urls],
-  );
   const startIndex = useMemo(
     () => Math.max(0, visible.findIndex((item) => item.file_id === attachment.file_id)),
     [visible, attachment.file_id],
   );
+
   const [current, setCurrent] = useState<number | null>(null);
   const [showLoading, setShowLoading] = useState(false);
-  const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
-  const activeIndex = current ?? startIndex;
-  const currentAttachment = visible[activeIndex] ?? attachment;
-  const onView = useCallback(({ index }: { index: number }) => setCurrent(index), []);
-  const handlers = useMemo(() => ({ view: onView }), [onView]);
-  const single = slides.length <= 1;
-  const plugins = useMemo(() => (single ? [Zoom] : [Zoom, Counter]), [single]);
-  // A one-image gallery has nowhere to page, so the arrows and the counter would only add noise.
-  const render = useMemo(() => (single ? { buttonPrev: () => null, buttonNext: () => null } : undefined), [single]);
-  const portal = useMemo(
-    () => (portalRoot ? { root: portalRoot, container: LIGHTBOX_PORTAL_CONTAINER } : undefined),
-    [portalRoot],
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ id: number; sx: number; sy: number; ox: number; oy: number; pan: boolean } | null>(null);
+  const closedRef = useRef(false);
+  const closeOnce = useCallback(() => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    onClose();
+  }, [onClose]);
+
+  const total = visible.length;
+  const single = total <= 1;
+  const activeIndex = total > 0 ? Math.min(current ?? startIndex, total - 1) : 0;
+  const active = visible[activeIndex] ?? attachment;
+
+  const reset = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const setScale = useCallback((next: number) => {
+    const clamped = Math.max(1, Math.min(4, Math.round(next * 100) / 100));
+    setZoom(clamped);
+    if (clamped <= 1) setPan({ x: 0, y: 0 });
+  }, []);
+
+  const step = useCallback(
+    (delta: number) => {
+      if (total <= 1) return;
+      setCurrent((prev) => ((prev ?? startIndex) + delta + total) % total);
+      reset();
+    },
+    [total, startIndex, reset],
   );
 
   useEffect(() => {
-    if (ready || clickedFailed) {
-      setShowLoading(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setShowLoading(true), 120);
-    return () => window.clearTimeout(timer);
+    if (ready || clickedFailed) return setShowLoading(false);
+    const id = window.setTimeout(() => setShowLoading(true), 120);
+    return () => window.clearTimeout(id);
   }, [ready, clickedFailed]);
+
+  // Capture Escape synchronously during the pending-blob window so underlying sheets never dismiss.
+  useLayoutEffect(() => {
+    if (ready || clickedFailed) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeOnce();
+    };
+    document.addEventListener("keydown", onEscape, true);
+    return () => document.removeEventListener("keydown", onEscape, true);
+  }, [ready, clickedFailed, closeOnce]);
+
+  useEffect(() => {
+    if (!ready || clickedFailed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") step(-1);
+      else if (e.key === "ArrowRight") step(1);
+      else if (e.key === "+" || e.key === "=") setScale(zoom + 0.5);
+      else if (e.key === "-") setScale(zoom - 0.5);
+      else if (e.key === "0") reset();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ready, clickedFailed, step, setScale, reset, zoom]);
+
+  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setScale(zoom + (e.deltaY < 0 ? 0.25 : -0.25));
+  };
+
+  const onDown = (e: PointerEvent<HTMLDivElement>) => {
+    if ((typeof e.button === "number" && e.button !== 0) || (zoom <= 1 && single)) return;
+    if (zoom > 1) {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      setDragging(true);
+    }
+    drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: pan.x, oy: pan.y, pan: zoom > 1 };
+  };
+
+  const onMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (d?.pan && d.id === e.pointerId) setPan({ x: d.ox + e.clientX - d.sx, y: d.oy + e.clientY - d.sy });
+  };
+
+  const onUp = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+    if (!d.pan) {
+      const dx = e.clientX - d.sx;
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(e.clientY - d.sy)) step(dx < 0 ? 1 : -1);
+    }
+  };
 
   if (clickedFailed) {
     return (
@@ -108,19 +162,14 @@ export default function ImagePreviewLightbox({
   if (!ready) {
     return (
       <LightboxDialog
-        onClose={onClose}
+        onClose={closeOnce}
         autoFocus={showLoading}
         className={showLoading ? "grid place-items-center bg-[rgba(11,32,27,0.94)] text-white/80" : undefined}
       >
         {showLoading ? (
           <>
             <MosaicSpinner size={26} />
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t("common.close")}
-              className="absolute right-3 top-3 grid size-10 place-items-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
-            >
+            <button type="button" onClick={closeOnce} aria-label={t("common.close")} className={cn(BTN, "absolute right-3 top-3")}>
               <X className="ic" aria-hidden="true" />
             </button>
           </>
@@ -129,55 +178,101 @@ export default function ImagePreviewLightbox({
     );
   }
 
-  const downloadButton = (
-    <button
-      key="download"
-      type="button"
-      className="yarl__button"
-      aria-label={t("chat.attachmentDownload", { name: currentAttachment.name })}
-      title={t("chat.attachmentDownload", { name: currentAttachment.name })}
-      onClick={() => onDownload(currentAttachment)}
-    >
-      <Download className="yarl__icon" aria-hidden="true" />
-    </button>
-  );
+  const dlLabel = t("chat.attachmentDownload", { name: active.name });
 
   return (
-    <LightboxDialog onClose={onClose} autoFocus={false}>
-      <div ref={setPortalRoot} className="h-full w-full" />
-      {portal ? (
-        <Lightbox
-          open
-          close={onClose}
-          index={startIndex}
-          slides={slides}
-          plugins={plugins}
-          render={render}
-          className="attachment-lightbox"
-          portal={portal}
-          noScroll={LIGHTBOX_NO_SCROLL}
-          controller={LIGHTBOX_CONTROLLER}
-          labels={{
-            Previous: t("chat.viewer.previous"),
-            Next: t("chat.viewer.next"),
-            Close: t("common.close"),
-            Lightbox: t("chat.viewer.lightbox"),
-            Slide: t("chat.viewer.slide"),
-            "Photo gallery": t("chat.viewer.gallery"),
-            "{index} of {total}": t("chat.viewer.imageIndex", { index: "{index}", total: "{total}" }),
-            "Zoom in": t("chat.viewer.zoomIn"),
-            "Zoom out": t("chat.viewer.zoomOut"),
+    <LightboxDialog onClose={closeOnce} autoFocus>
+      <div
+        className="attachment-lightbox relative flex h-full w-full select-none flex-col overflow-hidden bg-[var(--yarl__color_backdrop,rgba(11,32,27,0.94))]"
+        role="region"
+        aria-label={t("chat.viewer.gallery")}
+      >
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between p-3">
+          {!single ? (
+            <div className="yarl__counter pointer-events-auto px-2 py-1 text-small font-medium tabular-nums text-[var(--yarl__counter_color,rgba(245,246,242,0.72))]" aria-live="polite">
+              {`${activeIndex + 1} / ${total}`}
+            </div>
+          ) : (
+            <span />
+          )}
+          <div className="pointer-events-auto flex items-center gap-1">
+            <button type="button" className={BTN} aria-label={t("chat.viewer.zoomOut")} disabled={zoom <= 1} onClick={() => setScale(zoom - 0.5)}>
+              <ZoomOut className="size-5" aria-hidden="true" />
+            </button>
+            <button type="button" className={BTN} aria-label={t("chat.viewer.zoomIn")} disabled={zoom >= 4} onClick={() => setScale(zoom + 0.5)}>
+              <ZoomIn className="size-5" aria-hidden="true" />
+            </button>
+            <button type="button" className={BTN} aria-label={dlLabel} title={dlLabel} onClick={() => onDownload(active)}>
+              <Download className="size-5" aria-hidden="true" />
+            </button>
+            <button type="button" className={BTN} aria-label={t("common.close")} onClick={onClose}>
+              <X className="size-5" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className={cn("relative flex h-full w-full items-center overflow-hidden", zoom > 1 ? (dragging ? "cursor-grabbing" : "cursor-grab") : "")}
+          onWheel={onWheel}
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onClose();
           }}
-          toolbar={{ buttons: [downloadButton, "close"] }}
-          carousel={{ finite: single, padding: "16px", spacing: "24px", imageFit: "contain" }}
-          animation={
-            reducedMotion
-              ? { fade: 0, swipe: 0, navigation: 0 }
-              : { fade: 220, swipe: 320, navigation: 240 }
-          }
-          on={handlers}
-        />
-      ) : null}
+        >
+          <div
+            className="flex h-full w-full"
+            style={{
+              transform: `translate3d(-${activeIndex * 100}%,0,0)`,
+              transition: reducedMotion ? "none" : "transform 240ms cubic-bezier(.2,.8,.2,1)",
+            }}
+          >
+            {visible.map((item, idx) => {
+              const isActive = idx === activeIndex;
+              return (
+                <div
+                  key={item.file_id}
+                  aria-hidden={!isActive}
+                  aria-label={t("chat.viewer.slide")}
+                  className="flex h-full w-full flex-none items-center justify-center p-4 sm:p-8"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) onClose();
+                  }}
+                >
+                  <img
+                    src={urls[item.file_id]}
+                    alt={item.name}
+                    draggable={false}
+                    onDoubleClick={isActive ? () => (zoom > 1 ? reset() : setScale(2)) : undefined}
+                    className="max-h-full max-w-full object-contain"
+                    style={
+                      isActive
+                        ? {
+                            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                            transition: dragging || reducedMotion ? "none" : "transform 180ms cubic-bezier(.2,.8,.2,1)",
+                          }
+                        : undefined
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {!single ? (
+          <>
+            <button type="button" aria-label={t("chat.viewer.previous")} onClick={() => step(-1)} className={cn(BTN, "absolute left-3 top-1/2 z-20 size-11 -translate-y-1/2 bg-black/25 hover:bg-black/45")}>
+              <ChevronLeft className="size-6" aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={t("chat.viewer.next")} onClick={() => step(1)} className={cn(BTN, "absolute right-3 top-1/2 z-20 size-11 -translate-y-1/2 bg-black/25 hover:bg-black/45")}>
+              <ChevronRight className="size-6" aria-hidden="true" />
+            </button>
+          </>
+        ) : null}
+      </div>
     </LightboxDialog>
   );
 }

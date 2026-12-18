@@ -1,10 +1,7 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -49,12 +46,20 @@ import {
 import {
   CommandDialog,
   CommandEmpty,
-  CommandGroup,
+  CommandGroup as CmdkGroup,
   CommandInput,
-  CommandItem,
+  CommandItem as CmdkItem,
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
+import {
+  CommandRegistryProvider,
+  useCommandRegistry,
+  useCommands,
+  useCommandShortcut,
+  type CommandGroup,
+  type CommandItem,
+} from "@/components/shell/CommandRegistryContext";
 import { EmptyHint } from "@/components/ui/empty";
 import { visibleNav } from "@/components/shell/nav";
 import { useLocalePreference } from "@/hooks/useProfilePreference";
@@ -72,70 +77,7 @@ import { useOptionalOnboarding } from "@/providers/onboarding";
  * filtered by the caller's live permissions and visibility.
  */
 
-export type CommandGroup =
-  | "actions"
-  | "topics"
-  | "agents"
-  | "projects"
-  | "apps"
-  | "groups"
-  | "automations"
-  | "infra"
-  | "monitoring"
-  | "resources"
-  | "pages"
-  | "workspace"
-  | "preferences"
-  | "session";
-
-export interface CommandItem {
-  id: string;
-  group: CommandGroup;
-  label: string;
-  /** Extra search terms (page name, English name, error code, etc.); not displayed. */
-  keywords?: string[];
-  icon?: ReactNode;
-  /** Right-side hint, e.g. the current language or entity sub-type. */
-  hint?: string;
-  /** Hidden when the search box is empty; shown once the user starts typing. */
-  searchOnly?: boolean;
-  run: () => void;
-}
-
-interface CommandRegistry {
-  extra: CommandItem[];
-  register: (items: CommandItem[]) => () => void;
-}
-
-const RegistryContext = createContext<CommandRegistry | null>(null);
-
-export function CommandRegistryProvider({ children }: { children: ReactNode }) {
-  const [entries, setEntries] = useState<{ owner: number; items: CommandItem[] }[]>([]);
-  const nextOwner = useRef(1);
-
-  const register = useCallback((items: CommandItem[]) => {
-    const owner = nextOwner.current++;
-    setEntries((current) => [...current, { owner, items }]);
-    return () => setEntries((current) => current.filter((entry) => entry.owner !== owner));
-  }, []);
-
-  const value = useMemo<CommandRegistry>(
-    () => ({ extra: entries.flatMap((entry) => entry.items), register }),
-    [entries, register],
-  );
-
-  return <RegistryContext.Provider value={value}>{children}</RegistryContext.Provider>;
-}
-
-/** Registers page-specific commands while the caller is mounted. */
-export function useCommands(items: CommandItem[]) {
-  const registry = useContext(RegistryContext);
-  const register = registry?.register;
-  useEffect(() => {
-    if (!register || items.length === 0) return;
-    return register(items);
-  }, [register, items]);
-}
+export { CommandRegistryProvider, useCommands, useCommandShortcut, type CommandGroup, type CommandItem };
 
 const SETTINGS_ENTRIES: {
   key: SettingsSection;
@@ -639,7 +581,7 @@ function useWorkspaceSearchResults(open: boolean, query: string): {
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useI18n();
-  const registry = useContext(RegistryContext);
+  const registry = useCommandRegistry();
   const builtin = useBuiltinCommands();
   const [query, setQuery] = useState("");
 
@@ -707,9 +649,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           )}
         </CommandEmpty>
         {grouped.map((entry) => (
-          <CommandGroup key={entry.group} heading={t(`cmdk.group.${entry.group}`)}>
+          <CmdkGroup key={entry.group} heading={t(`cmdk.group.${entry.group}`)}>
             {entry.items.map((item) => (
-              <CommandItem
+              <CmdkItem
                 key={item.id}
                 value={item.id}
                 keywords={[item.label, ...(item.keywords ?? [])]}
@@ -718,9 +660,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                 <span className="flex-none text-ink-3">{item.icon ?? <Bot className="ic" />}</span>
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.hint ? <CommandShortcut>{item.hint}</CommandShortcut> : null}
-              </CommandItem>
+              </CmdkItem>
             ))}
-          </CommandGroup>
+          </CmdkGroup>
         ))}
       </CommandList>
       {failed && grouped.length > 0 ? (
@@ -746,18 +688,4 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       </div>
     </CommandDialog>
   );
-}
-
-/** Shortcut to open the palette: ⌘K / Ctrl+K; also works inside input fields. */
-export function useCommandShortcut(onOpen: () => void) {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        onOpen();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onOpen]);
 }

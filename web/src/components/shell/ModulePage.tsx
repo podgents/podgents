@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { PageScaffold, PageToolbar } from "@/components/shell/AppShell";
+import { PageScaffold, PageToolbar } from "@/components/shell/PageScaffold";
 import { Input } from "@/components/ui/input";
 import { LoadingPanel, StatePanel } from "@/components/ui/state-panel";
 import { Card } from "@/components/ui/card";

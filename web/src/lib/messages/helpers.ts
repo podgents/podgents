@@ -1,4 +1,4 @@
-import type { MessageKey } from "./catalog";
+import type { MessageKey } from "./catalog/types";
 
 /** Known `details.reason` values map to registered text; unknown ones show only the error code. */
 const ERROR_REASON_KEYS: Record<string, MessageKey> = {
