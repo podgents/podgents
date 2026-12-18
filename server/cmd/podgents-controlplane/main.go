@@ -406,13 +406,16 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	wfShutdownCtx, wfShutdownCancel := context.WithTimeout(shutdownCtx, 3*time.Second)
 	services.workflows.Shutdown(wfShutdownCtx)
 	wfShutdownCancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
+	shutdownErr := httpServer.Shutdown(shutdownCtx)
 	if services.publisher != nil {
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_ = services.publisher.Close(pubCtx)
+		if err := services.publisher.Close(pubCtx); err != nil {
+			logger.Warn("event_publisher_close_failed", "error", err.Error())
+		}
 		pubCancel()
+	}
+	if shutdownErr != nil {
+		return fmt.Errorf("shutdown: %w", shutdownErr)
 	}
 	logger.Info("controlplane_stopped")
 	return nil
