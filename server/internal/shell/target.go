@@ -1,24 +1,18 @@
 // Package shell brokers interactive terminal sessions between the SSH gateway and the Daemon
-// that owns the target machine.
-//
-// A session is a durable row with a small state machine (queued -> claimed -> closed); terminal
-// bytes are short-lived frames in PostgreSQL, deleted as soon as the reader has consumed them, so
-// terminal output is never kept as history. Authorization is decided by the caller before a
-// session is created: this package stores who opened which target but does not invent roles.
+// that owns the target machine, or directly proxies Kubernetes pod exec sessions.
 package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // TargetKind distinguishes a machine shell from a pod exec.
@@ -75,18 +69,19 @@ var (
 //	machine/<machine id, name or hostname>
 //	pod/<cluster id or name>/<namespace>/<pod>[:<container>]
 //	[workspace/<workspace id>/]<the above>
-//	<machine id, name or hostname>            (short form, machine only)
+//	<machine id, name or hostname>
 func parseTarget(raw string) (targetSpec, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return targetSpec{}, errTargetInvalid("empty_target", "")
 	}
-	for _, segment := range strings.Split(strings.Trim(trimmed, "/"), "/") {
+	trimmedPath := strings.Trim(trimmed, "/")
+	parts := strings.Split(trimmedPath, "/")
+	for _, segment := range parts {
 		if strings.TrimSpace(segment) == "" {
 			return targetSpec{}, errTargetInvalid("empty_segment", "")
 		}
 	}
-	parts := strings.Split(strings.Trim(trimmed, "/"), "/")
 	spec := targetSpec{}
 	if len(parts) >= 2 && parts[0] == "workspace" {
 		if _, err := uuid.Parse(parts[1]); err != nil {
@@ -127,9 +122,8 @@ func parseTarget(raw string) (targetSpec, error) {
 			return targetSpec{}, errTargetInvalid("container_invalid", "")
 		}
 	default:
-		// A single segment (or a name containing '/') is a machine reference; machine names are free text.
 		spec.kind = KindMachine
-		spec.machine = strings.Trim(trimmed, "/")
+		spec.machine = trimmedPath
 		if spec.workspace != "" {
 			spec.machine = strings.Join(parts, "/")
 		}
@@ -137,9 +131,7 @@ func parseTarget(raw string) (targetSpec, error) {
 	return spec, nil
 }
 
-// ResolveTarget resolves a target reference inside the caller's workspaces. An explicit
-// workspace/<id> prefix narrows the search; without it a reference must match exactly one target
-// so a same-named machine in two workspaces is never picked silently.
+// ResolveTarget resolves a target reference inside the caller's workspaces.
 func (s *Service) ResolveTarget(ctx context.Context, workspaceIDs []string, raw string) (Target, error) {
 	spec, err := parseTarget(raw)
 	if err != nil {
@@ -161,39 +153,26 @@ func (s *Service) ResolveTarget(ctx context.Context, workspaceIDs []string, raw 
 		}
 		workspaceIDs = []string{spec.workspace}
 	}
-	switch spec.kind {
-	case KindMachine:
+	if spec.kind == KindMachine {
 		return s.resolveMachine(ctx, workspaceIDs, spec.machine)
-	default:
-		return s.resolvePod(ctx, workspaceIDs, spec)
 	}
+	return s.resolvePod(ctx, workspaceIDs, spec)
 }
 
 func (s *Service) resolveMachine(ctx context.Context, workspaceIDs []string, ref string) (Target, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, workspace_id, name, coalesce(hostname, '')
+	targets, err := sqlkit.QueryAllCap(ctx, s.pool, 1, `
+		SELECT id, workspace_id, name
 		FROM machines
 		WHERE workspace_id::text = ANY($1::text[])
 		  AND revoked_at IS NULL
-		  -- The official runtime is the control-plane host, not a user machine: it must never be
-		  -- reachable as an SSH terminal target.
 		  AND kind IN ('user', 'desktop')
 		  AND (id::text = $2 OR name = $2 OR (coalesce(hostname, '') <> '' AND hostname = $2))
-		ORDER BY created_at`, workspaceIDs, ref)
+		ORDER BY created_at`, func(row sqlkit.Scanner) (Target, error) {
+		target := Target{Kind: KindMachine}
+		err := row.Scan(&target.MachineID, &target.WorkspaceID, &target.MachineName)
+		return target, err
+	}, workspaceIDs, ref)
 	if err != nil {
-		return Target{}, errUnavailable()
-	}
-	defer rows.Close()
-	targets := make([]Target, 0, 1)
-	for rows.Next() {
-		var target Target
-		target.Kind = KindMachine
-		if err := rows.Scan(&target.MachineID, &target.WorkspaceID, &target.MachineName, new(string)); err != nil {
-			return Target{}, errUnavailable()
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
 		return Target{}, errUnavailable()
 	}
 	switch len(targets) {
@@ -207,27 +186,19 @@ func (s *Service) resolveMachine(ctx context.Context, workspaceIDs []string, ref
 }
 
 func (s *Service) resolvePod(ctx context.Context, workspaceIDs []string, spec targetSpec) (Target, error) {
-	rows, err := s.pool.Query(ctx, `
+	type clusterRef struct{ id, workspaceID, name string }
+	clusters, err := sqlkit.QueryAllCap(ctx, s.pool, 1, `
 		SELECT id, workspace_id, name
 		FROM clusters
 		WHERE workspace_id::text = ANY($1::text[])
 		  AND detached_at IS NULL AND destroyed_at IS NULL
 		  AND (id::text = $2 OR name = $2)
-		ORDER BY created_at`, workspaceIDs, spec.cluster)
-	if err != nil {
-		return Target{}, errUnavailable()
-	}
-	defer rows.Close()
-	type clusterRef struct{ id, workspaceID, name string }
-	clusters := make([]clusterRef, 0, 1)
-	for rows.Next() {
+		ORDER BY created_at`, func(row sqlkit.Scanner) (clusterRef, error) {
 		var item clusterRef
-		if err := rows.Scan(&item.id, &item.workspaceID, &item.name); err != nil {
-			return Target{}, errUnavailable()
-		}
-		clusters = append(clusters, item)
-	}
-	if err := rows.Err(); err != nil {
+		err := row.Scan(&item.id, &item.workspaceID, &item.name)
+		return item, err
+	}, workspaceIDs, spec.cluster)
+	if err != nil {
 		return Target{}, errUnavailable()
 	}
 	switch len(clusters) {
@@ -267,8 +238,6 @@ func errUnavailable() error {
 func errNotFound(reason string) error {
 	return v1.NewAPIError(v1.ErrNotFound, map[string]any{"reason": reason})
 }
-
-func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }
 
 func nowUTC(value *time.Time) *time.Time {
 	if value == nil {

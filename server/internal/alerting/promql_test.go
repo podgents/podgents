@@ -225,3 +225,99 @@ func TestRulePresetsIntegrity(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkParsePromQL(b *testing.B) {
+	expr := `sum by (cluster_id, env) (rate(net_bytes_recv{env="prod", pod=~"orders-.*", region!="us-east"}[5m])) / 1024 > 512`
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := parsePromQL(expr); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParsePromQLUncached(b *testing.B) {
+	expr := `sum by (cluster_id, env) (rate(net_bytes_recv{env="prod", pod=~"orders-.*", region!="us-east"}[5m])) / 1024 > 512`
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := parsePromQLUncached(expr); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkAggregateSamples(b *testing.B) {
+	samples := make([]EvalSample, 200)
+	for i := range samples {
+		samples[i] = EvalSample{
+			MetricName: "http_requests_total",
+			TargetKind: "app",
+			TargetID:   "app-1",
+			Labels: map[string]string{
+				"env":      "prod",
+				"cluster":  "c-" + string(rune('a'+i%5)),
+				"instance": "inst-" + string(rune('0'+i%10)),
+			},
+			Value: float64(i + 1),
+		}
+	}
+	node := &aggNode{
+		op:       "sum",
+		grouping: []string{"env", "cluster"},
+		groupSet: map[string]struct{}{"env": {}, "cluster": {}},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		res := aggregateSamples(node, samples, "", "")
+		if len(res) != 5 {
+			b.Fatalf("expected 5 groups, got %d", len(res))
+		}
+	}
+}
+
+func BenchmarkLexPromQL(b *testing.B) {
+	expr := `sum by (cluster_id, env) (rate(net_bytes_recv{env="prod", pod=~"orders-.*", region!="us-east"}[5m])) / 1024 > 512`
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := lexPromQL(expr); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkMatchLabels(b *testing.B) {
+	labels := map[string]string{"env": "prod", "pod": "orders-api-1", "region": "cn-hangzhou", "cluster_id": "c-1"}
+	matchers := []LabelMatcher{
+		{Key: "env", Op: "=", Value: "prod"},
+		{Key: "pod", Op: "=~", Value: "orders-.*"},
+		{Key: "region", Op: "!=", Value: "us-east"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !MatchLabels(labels, matchers) {
+			b.Fatal("expected match")
+		}
+	}
+}
+
+func BenchmarkLabelSignature(b *testing.B) {
+	labels := map[string]string{"env": "prod", "pod": "orders-api-1", "region": "cn-hangzhou", "cluster_id": "c-1"}
+	b.ReportAllocs()
+	for b.Loop() {
+		if labelSignature(labels) == "" {
+			b.Fatal("empty signature")
+		}
+	}
+}
+
+func BenchmarkProjectLabels(b *testing.B) {
+	labels := map[string]string{"env": "prod", "cluster": "c-a", "instance": "inst-0", "region": "cn-hangzhou"}
+	grouping := []string{"env", "cluster"}
+	b.ReportAllocs()
+	for b.Loop() {
+		out := projectLabels(labels, grouping, false)
+		if len(out) != 2 {
+			b.Fatal("unexpected projected labels")
+		}
+	}
+}

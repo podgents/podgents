@@ -3,17 +3,11 @@ package modelcfg
 import (
 	"encoding/json"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// providerModel is the normalized view of one entry in a model listing.
-//
-// Providers disagree about names and only some report metadata: OpenAI-compatible gateways
-// usually return ids only, OpenRouter adds context and capability fields, Google uses camelCase
-// limits, and Anthropic returns display names. It is filled field by field from raw JSON so one
-// unexpected type (a stringified number, a capability object) cannot drop the whole model.
+// providerModel is the normalized view of one entry in a provider model listing.
 type providerModel struct {
 	ID               string
 	Model            string
@@ -40,8 +34,6 @@ type providerModel struct {
 	ThinkingLevels             []string
 	Vision                     bool
 
-	// Capabilities are kept raw: some endpoints report a boolean, others an object with
-	// supported/effort.
 	Capabilities struct {
 		Reasoning  json.RawMessage
 		Thinking   json.RawMessage
@@ -54,10 +46,7 @@ type providerModel struct {
 	TopProvider struct{ ContextLength, MaxCompletionTokens int }
 }
 
-// parseProviderModels normalizes a model listing into the workspace catalog.
-//
-// It keeps only what the provider states: ids always, display name, context window, output limit
-// and reasoning support when present. Everything else stays empty for the operator to fill in.
+// parseProviderModels normalizes a provider model listing into the workspace catalog.
 func parseProviderModels(body []byte) []Model {
 	items := decodeModelItems(body)
 	out := make([]Model, 0, len(items))
@@ -77,8 +66,7 @@ func parseProviderModels(body []byte) []Model {
 	return out
 }
 
-// decodeModelItems accepts the three listing shapes: {"data": [...]}, {"models": [...]}, or a
-// bare array. Items may be objects or plain strings.
+// decodeModelItems accepts {"data": [...]}, {"models": [...]}, or a bare JSON array.
 func decodeModelItems(body []byte) []providerModel {
 	var envelope struct {
 		Data   []json.RawMessage `json:"data"`
@@ -116,8 +104,7 @@ func decodeItems(raw []json.RawMessage) []providerModel {
 	return items
 }
 
-// decodeItem reads the known fields with permissive helpers; a field with an unexpected type is
-// skipped instead of failing the entry.
+// decodeItem reads known fields permissively so one unexpected type does not drop the entry.
 func decodeItem(fields map[string]json.RawMessage) providerModel {
 	item := providerModel{
 		ID:                         textValue(fields["id"]),
@@ -167,7 +154,6 @@ func decodeItem(fields map[string]json.RawMessage) providerModel {
 func normalizeDetected(item providerModel) Model {
 	id := strings.TrimSpace(firstNonEmpty(item.ID, item.Model, item.Name))
 	id = strings.TrimPrefix(id, "models/")
-	// Google lists every served model, including embedders; those cannot drive an Agent.
 	if len(item.SupportedGenerationMethods) > 0 && !containsFold(item.SupportedGenerationMethods, "generateContent") {
 		return Model{}
 	}
@@ -232,116 +218,6 @@ func detectsVision(item providerModel) bool {
 	return containsFold(item.SupportedParameters, "vision") || containsFold(item.SupportedParameters, "image")
 }
 
-// reasoningCapability reads a capability that may be a boolean or an object describing the
-// supported effort levels. Effort may itself be a list or a single string.
-func reasoningCapability(raw json.RawMessage) (bool, []string) {
-	if len(raw) == 0 {
-		return false, nil
-	}
-	var flag bool
-	if json.Unmarshal(raw, &flag) == nil {
-		return flag, nil
-	}
-	fields, ok := objectField(raw)
-	if !ok {
-		return false, nil
-	}
-	supported := false
-	if value := fields["supported"]; len(value) > 0 {
-		_ = json.Unmarshal(value, &supported)
-	}
-	return supported, stringList(fields["effort"])
-}
-
-// limitValues accepts {"context","output"}, a single number, or a numeric string for the context
-// window: gateways are inconsistent and a wrong type must not drop the model.
-func limitValues(raw json.RawMessage) (int, int) {
-	if fields, ok := objectField(raw); ok {
-		return intValue(fields["context"]), intValue(fields["output"])
-	}
-	return intValue(raw), 0
-}
-
-// textValue accepts a JSON string or number as text; other types are ignored.
-func textValue(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	var number json.Number
-	if json.Unmarshal(raw, &number) == nil {
-		return number.String()
-	}
-	return ""
-}
-
-// intValue accepts numbers and numeric strings; anything else counts as unreported.
-func intValue(raw json.RawMessage) int {
-	if len(raw) == 0 {
-		return 0
-	}
-	var number json.Number
-	if json.Unmarshal(raw, &number) == nil {
-		if parsed, err := number.Int64(); err == nil {
-			return int(parsed)
-		}
-		if parsed, err := number.Float64(); err == nil {
-			return int(parsed)
-		}
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		trimmed := strings.TrimSpace(text)
-		if parsed, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
-			return int(parsed)
-		}
-		if parsed, err := strconv.ParseFloat(trimmed, 64); err == nil {
-			return int(parsed)
-		}
-	}
-	return 0
-}
-
-// stringList accepts a list of strings or one comma-separated string.
-func stringList(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var values []string
-	if json.Unmarshal(raw, &values) == nil {
-		return values
-	}
-	var single string
-	if json.Unmarshal(raw, &single) != nil {
-		return nil
-	}
-	parts := strings.Split(single, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
-}
-
-// objectField reads a JSON object; non-objects report ok=false instead of an error.
-func objectField(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	if len(raw) == 0 {
-		return nil, false
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return nil, false
-	}
-	return fields, true
-}
-
-// nonChatType drops entries an endpoint labels as non-conversational (embeddings, images,
-// speech). Unknown or missing types are kept: most listings do not label chat models at all.
 func nonChatType(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "embedding", "embeddings", "image", "image-generation", "audio", "speech", "tts", "moderation", "rerank":
@@ -350,8 +226,6 @@ func nonChatType(kind string) bool {
 	return false
 }
 
-// nonChatModel drops entries that are obviously not chat models, so an OpenAI catalog does not
-// fill the picker with embedders and audio models. Chat-capable models are never filtered.
 func nonChatModel(id string) bool {
 	lower := strings.ToLower(id)
 	for _, marker := range []string{"embedding", "whisper", "tts", "dall-e", "moderation", "rerank", "text-similarity", "text-search"} {
@@ -362,7 +236,6 @@ func nonChatModel(id string) bool {
 	return false
 }
 
-// containsReasoningParameter reports providers that declare a reasoning/thinking parameter.
 func containsReasoningParameter(parameters []string) bool {
 	for _, parameter := range parameters {
 		switch strings.ToLower(strings.TrimSpace(parameter)) {
@@ -371,31 +244,4 @@ func containsReasoningParameter(parameters []string) bool {
 		}
 	}
 	return false
-}
-
-func containsFold(values []string, want string) bool {
-	for _, value := range values {
-		if strings.EqualFold(strings.TrimSpace(value), want) {
-			return true
-		}
-	}
-	return false
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func firstPositive(values ...int) int {
-	for _, value := range values {
-		if value > 0 {
-			return value
-		}
-	}
-	return 0
 }

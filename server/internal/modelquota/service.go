@@ -2,215 +2,234 @@ package modelquota
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/audit"
+	"github.com/podgents/podgents/server/internal/identity"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
-// memberInfo is one active workspace member shown in the usage table.
-type memberInfo struct {
-	ID   string
-	Name string
+// Service reads and writes quota policies and measures workspace-billed model usage.
+type Service struct {
+	pool *pgxpool.Pool
+	now  func() time.Time
 }
 
-// userUsage is the raw aggregate for one origin user.
-type userUsage struct {
-	name     string
-	input    int64
-	output   int64
-	attempts int64
-	samples  int64
+// New builds the quota service.
+func New(pool *pgxpool.Pool) *Service {
+	return &Service{pool: pool, now: func() time.Time { return time.Now().UTC() }}
 }
 
-// readPolicy returns the stored policy; a workspace without one is disabled with defaults.
-func readPolicy(ctx context.Context, q Querier, workspaceID string) (Policy, error) {
-	policy := Policy{Mode: ModePerMember, Period: PeriodMonth}
-	var updatedAt time.Time
-	err := q.QueryRow(ctx, `
-		SELECT enabled, mode, period, token_limit, updated_at
-		FROM workspace_model_quotas WHERE workspace_id = $1`, workspaceID,
-	).Scan(&policy.Enabled, &policy.Mode, &policy.Period, &policy.TokenLimit, &updatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return policy, nil
-	}
+// Querier is satisfied by the pool and by a transaction so claim-time checks can share a transaction.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// SetNow overrides the clock used for measurement windows in tests.
+func (s *Service) SetNow(now func() time.Time) { s.now = now }
+
+// Get returns the stored policy, or disabled defaults when none was saved.
+func (s *Service) Get(ctx context.Context, workspaceID string) (Policy, error) {
+	policy, err := readPolicy(ctx, s.pool, workspaceID)
 	if err != nil {
-		return Policy{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return Policy{}, err
 	}
-	formatted := updatedAt.UTC().Format(time.RFC3339)
-	policy.UpdatedAt = &formatted
+	overrides, err := readOverrides(ctx, s.pool, workspaceID)
+	if err != nil {
+		return Policy{}, err
+	}
+	policy.Overrides = overrides
 	return policy, nil
 }
 
-// readOverrides returns the stored per-member limits ordered by member.
-func readOverrides(ctx context.Context, q Querier, workspaceID string) ([]Override, error) {
-	rows, err := q.Query(ctx, `
-		SELECT user_id::text, token_limit FROM workspace_model_quota_members
-		WHERE workspace_id = $1 ORDER BY user_id`, workspaceID)
+// Save validates and replaces the policy and its per-member limits, dropping overrides for former members.
+func (s *Service) Save(ctx context.Context, workspaceID, actorID string, in Write, meta identity.RequestMeta) (Policy, error) {
+	policy, err := normalize(in)
 	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return Policy{}, err
 	}
-	defer rows.Close()
-	overrides := make([]Override, 0, 4)
-	for rows.Next() {
-		var item Override
-		if err := rows.Scan(&item.UserID, &item.TokenLimit); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	err = sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if len(policy.Overrides) > 0 {
+			members, err := memberNames(ctx, tx, workspaceID)
+			if err != nil {
+				return err
+			}
+			active := make(map[string]bool, len(members))
+			for _, member := range members {
+				active[member.ID] = true
+			}
+			kept := make([]Override, 0, len(policy.Overrides))
+			for _, item := range policy.Overrides {
+				if active[item.UserID] {
+					kept = append(kept, item)
+				}
+			}
+			policy.Overrides = kept
 		}
-		overrides = append(overrides, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return overrides, nil
-}
 
-// readOverride returns one member's exception, if any.
-func readOverride(ctx context.Context, q Querier, workspaceID, userID string) (int64, bool, error) {
-	var limit int64
-	err := q.QueryRow(ctx, `
-		SELECT token_limit FROM workspace_model_quota_members
-		WHERE workspace_id = $1 AND user_id = $2`, workspaceID, userID).Scan(&limit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return limit, true, nil
-}
-
-// memberNames lists active members so the table can show zero usage rows and validate overrides.
-func memberNames(ctx context.Context, q Querier, workspaceID string) ([]memberInfo, error) {
-	rows, err := q.Query(ctx, `
-		SELECT m.user_id::text, u.display_name
-		FROM workspace_members m
-		JOIN users u ON u.id = m.user_id
-		WHERE m.workspace_id = $1 AND m.removed_at IS NULL
-		ORDER BY u.display_name, m.user_id`, workspaceID)
-	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	members := make([]memberInfo, 0, 8)
-	for rows.Next() {
-		var item memberInfo
-		if err := rows.Scan(&item.ID, &item.Name); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+		batch := &pgx.Batch{}
+		batch.Queue(`
+			INSERT INTO workspace_model_quotas (workspace_id, enabled, mode, period, token_limit, updated_by)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (workspace_id) DO UPDATE SET
+				enabled = EXCLUDED.enabled, mode = EXCLUDED.mode, period = EXCLUDED.period,
+				token_limit = EXCLUDED.token_limit, updated_by = EXCLUDED.updated_by,
+				updated_at = now()`,
+			workspaceID, policy.Enabled, policy.Mode, policy.Period, policy.TokenLimit, actorID)
+		batch.Queue(`DELETE FROM workspace_model_quota_members WHERE workspace_id = $1`, workspaceID)
+		for _, item := range policy.Overrides {
+			batch.Queue(`
+				INSERT INTO workspace_model_quota_members (workspace_id, user_id, token_limit)
+				VALUES ($1, $2, $3)`, workspaceID, item.UserID, item.TokenLimit)
 		}
-		members = append(members, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return members, nil
-}
-
-// usageByUser aggregates workspace-billed attempts by the user who started the work.
-func usageByUser(ctx context.Context, q Querier, workspaceID string, window Window) (map[string]userUsage, error) {
-	rows, err := q.Query(ctx, `
-		SELECT r.origin_user_id::text, u.display_name,
-		       count(*),
-		       count(*) FILTER (WHERE a.usage IS NOT NULL
-		                        AND coalesce(a.usage ->> 'completeness', 'missing') <> 'missing'),
-		       coalesce(sum(CASE WHEN jsonb_typeof(a.usage -> 'input_tokens') = 'number'
-		                         THEN (a.usage ->> 'input_tokens')::bigint END), 0),
-		       coalesce(sum(CASE WHEN jsonb_typeof(a.usage -> 'output_tokens') = 'number'
-		                         THEN (a.usage ->> 'output_tokens')::bigint END), 0)
-		FROM run_attempts a
-		JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
-		JOIN users u ON u.id = r.origin_user_id
-		WHERE a.workspace_id = $1 AND a.created_at >= $2 AND a.created_at < $3 AND a.model_service
-		GROUP BY r.origin_user_id, u.display_name`, workspaceID, window.From, window.To)
-	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := map[string]userUsage{}
-	for rows.Next() {
-		var (
-			userID string
-			usage  userUsage
-		)
-		if err := rows.Scan(&userID, &usage.name, &usage.attempts, &usage.samples, &usage.input, &usage.output); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+		if err := sqlkit.ExecBatch(ctx, tx, batch); err != nil {
+			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		out[userID] = usage
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return out, nil
-}
 
-// usageByModel aggregates workspace-billed attempts by the model the attempt actually ran.
-func usageByModel(ctx context.Context, q Querier, workspaceID string, window Window) ([]ModelUsage, error) {
-	rows, err := q.Query(ctx, `
-		SELECT a.model,
-		       count(*),
-		       count(*) FILTER (WHERE a.usage IS NOT NULL
-		                        AND coalesce(a.usage ->> 'completeness', 'missing') <> 'missing'),
-		       coalesce(sum(CASE WHEN jsonb_typeof(a.usage -> 'input_tokens') = 'number'
-		                         THEN (a.usage ->> 'input_tokens')::bigint END), 0),
-		       coalesce(sum(CASE WHEN jsonb_typeof(a.usage -> 'output_tokens') = 'number'
-		                         THEN (a.usage ->> 'output_tokens')::bigint END), 0)
-		FROM run_attempts a
-		WHERE a.workspace_id = $1 AND a.created_at >= $2 AND a.created_at < $3 AND a.model_service
-		GROUP BY a.model`, workspaceID, window.From, window.To)
-	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := make([]ModelUsage, 0, 8)
-	for rows.Next() {
-		var item ModelUsage
-		if err := rows.Scan(&item.Model, &item.Attempts, &item.UsageSamples, &item.InputTokens, &item.OutputTokens); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+		if err := audit.Write(ctx, tx, audit.Entry{
+			WorkspaceID: workspaceID, ActorKind: "user", ActorID: actorID,
+			Action: "workspace.model_quota.save", TargetKind: "workspace", TargetID: workspaceID,
+			RequestID: meta.RequestID, TraceID: meta.TraceID,
+			Details: map[string]any{
+				"enabled": policy.Enabled, "mode": policy.Mode, "period": policy.Period,
+				"token_limit": policy.TokenLimit, "overrides": len(policy.Overrides),
+			},
+		}); err != nil {
+			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
-		item.TotalTokens = item.InputTokens + item.OutputTokens
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	// Largest consumer first; ties keep the model id stable for a stable table.
-	sortModels(out)
-	return out, nil
-}
-
-// sumTokens adds input and output tokens of workspace-billed attempts in the window; an empty userID
-// measures the whole workspace.
-func sumTokens(ctx context.Context, q Querier, workspaceID, userID string, window Window) (int64, error) {
-	query := `
-		SELECT coalesce(sum(
-		         CASE WHEN jsonb_typeof(a.usage -> 'input_tokens') = 'number'
-		              THEN (a.usage ->> 'input_tokens')::bigint ELSE 0 END +
-		         CASE WHEN jsonb_typeof(a.usage -> 'output_tokens') = 'number'
-		              THEN (a.usage ->> 'output_tokens')::bigint ELSE 0 END), 0)
-		FROM run_attempts a
-		JOIN runs r ON r.workspace_id = a.workspace_id AND r.id = a.run_id
-		WHERE a.workspace_id = $1 AND a.created_at >= $2 AND a.created_at < $3 AND a.model_service`
-	args := []any{workspaceID, window.From, window.To}
-	if userID != "" {
-		query += ` AND r.origin_user_id = $4`
-		args = append(args, userID)
-	}
-	var total int64
-	if err := q.QueryRow(ctx, query, args...).Scan(&total); err != nil {
-		return 0, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return total, nil
-}
-
-// sortModels orders models by total tokens, then by id for a stable table.
-func sortModels(items []ModelUsage) {
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].TotalTokens != items[j].TotalTokens {
-			return items[i].TotalTokens > items[j].TotalTokens
-		}
-		return items[i].Model < items[j].Model
+		return nil
 	})
+	if err != nil {
+		if _, ok := err.(v1.APIError); ok {
+			return Policy{}, err
+		}
+		return Policy{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return s.Get(ctx, workspaceID)
+}
+
+// Usage returns the current policy and the usage it measures.
+func (s *Service) Usage(ctx context.Context, workspaceID string) (UsageView, error) {
+	policy, err := s.Get(ctx, workspaceID)
+	if err != nil {
+		return UsageView{}, err
+	}
+	window, err := WindowFor(policy.Period, s.now())
+	if err != nil {
+		return UsageView{}, err
+	}
+	members, err := memberNames(ctx, s.pool, workspaceID)
+	if err != nil {
+		return UsageView{}, err
+	}
+	byUser, err := usageByUser(ctx, s.pool, workspaceID, window)
+	if err != nil {
+		return UsageView{}, err
+	}
+	models, err := usageByModel(ctx, s.pool, workspaceID, window)
+	if err != nil {
+		return UsageView{}, err
+	}
+
+	memberRows := make([]MemberUsage, 0, len(members))
+	for _, member := range members {
+		memberRows = append(memberRows, MemberUsage{UserID: member.ID, Name: member.Name})
+	}
+	return buildView(policy, window, memberRows, byUser, models), nil
+}
+
+// buildView merges active members with usage while retaining former members' consumption in totals.
+func buildView(policy Policy, window Window, members []MemberUsage, byUser map[string]userUsage, models []ModelUsage) UsageView {
+	limits := make(map[string]int64, len(policy.Overrides))
+	for _, item := range policy.Overrides {
+		limits[item.UserID] = item.TokenLimit
+	}
+	rows := make([]MemberUsage, 0, len(members)+len(byUser))
+	seen := make(map[string]bool, len(members)+len(byUser))
+	appendMember := func(userID, name string, usage userUsage) {
+		if seen[userID] {
+			return
+		}
+		seen[userID] = true
+		row := MemberUsage{
+			UserID: userID, Name: name,
+			InputTokens: usage.input, OutputTokens: usage.output, TotalTokens: usage.input + usage.output,
+			Attempts: usage.attempts, UsageSamples: usage.samples,
+		}
+		if policy.Mode == ModePerMember {
+			row.TokenLimit = policy.TokenLimit
+			if limit, ok := limits[userID]; ok {
+				row.TokenLimit = limit
+				row.Override = true
+			}
+		}
+		rows = append(rows, row)
+	}
+	for _, member := range members {
+		appendMember(member.UserID, member.Name, byUser[member.UserID])
+	}
+	for userID, usage := range byUser {
+		appendMember(userID, usage.name, usage)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].TotalTokens != rows[j].TotalTokens {
+			return rows[i].TotalTokens > rows[j].TotalTokens
+		}
+		return rows[i].Name < rows[j].Name
+	})
+
+	view := UsageView{Policy: policy, Window: window, Members: rows, Models: models}
+	for _, row := range rows {
+		view.Totals.InputTokens += row.InputTokens
+		view.Totals.OutputTokens += row.OutputTokens
+		view.Totals.Attempts += row.Attempts
+		view.Totals.UsageSamples += row.UsageSamples
+	}
+	view.Totals.TotalTokens = view.Totals.InputTokens + view.Totals.OutputTokens
+	return view
+}
+
+// Check decides whether a new bundled-Pi run for userID may start at the given instant.
+func (s *Service) Check(ctx context.Context, q Querier, workspaceID, userID string, at time.Time) (Decision, error) {
+	policy, err := readPolicy(ctx, q, workspaceID)
+	if err != nil {
+		return Decision{}, err
+	}
+	if !policy.Enabled {
+		return Decision{}, nil
+	}
+	window, err := WindowFor(policy.Period, at)
+	if err != nil {
+		return Decision{}, err
+	}
+	decision := Decision{Mode: policy.Mode, Period: policy.Period, WindowFrom: window.From}
+	if policy.Mode == ModeShared {
+		used, err := sumTokens(ctx, q, workspaceID, "", window)
+		if err != nil {
+			return Decision{}, err
+		}
+		decision.Used, decision.Limit = used, policy.TokenLimit
+	} else {
+		limit := policy.TokenLimit
+		override, found, err := readOverride(ctx, q, workspaceID, userID)
+		if err != nil {
+			return Decision{}, err
+		}
+		if found {
+			limit = override
+		}
+		used, err := sumTokens(ctx, q, workspaceID, userID, window)
+		if err != nil {
+			return Decision{}, err
+		}
+		decision.Used, decision.Limit = used, limit
+	}
+	decision.Blocked = decision.Limit > 0 && decision.Used >= decision.Limit
+	return decision, nil
 }

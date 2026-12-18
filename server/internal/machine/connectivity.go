@@ -3,6 +3,8 @@ package machine
 import (
 	"context"
 	"time"
+
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Notifier receives machine lifecycle facts after the registration transaction commits.
@@ -19,8 +21,7 @@ func (s *Service) SetNotifier(notifier Notifier) {
 }
 
 // WatchConnectivity marks machines offline after they stop heartbeating and notifies their owner
-// when a notifier is configured. It runs as a background loop; a machine that is still online but
-// has a stale last_seen_at is persisted as offline so a later heartbeat is a reconnection.
+// when a notifier is configured.
 func (s *Service) WatchConnectivity(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
@@ -46,8 +47,12 @@ func (s *Service) notifyConnectFailure(ctx context.Context, workspaceID, userID,
 }
 
 func (s *Service) sweepOffline(ctx context.Context) {
+	type staleMachine struct {
+		WorkspaceID string
+		MachineID   string
+	}
 	cutoff := s.now().Add(-s.opts.OfflineAfter)
-	rows, err := s.pool.Query(ctx, `
+	items, err := sqlkit.QueryAll(ctx, s.pool, `
 		WITH stale AS (
 			SELECT id
 			FROM machines
@@ -62,28 +67,12 @@ func (s *Service) sweepOffline(ctx context.Context) {
 		SET daemon_state = 'offline', updated_at = now(), version = version + 1
 		FROM stale
 		WHERE m.id = stale.id
-		RETURNING m.workspace_id::text, m.id::text`, cutoff)
-	if err != nil {
-		return
-	}
-	type staleMachine struct {
-		WorkspaceID string
-		MachineID   string
-	}
-	items := make([]staleMachine, 0)
-	for rows.Next() {
-		var item staleMachine
-		if err := rows.Scan(&item.WorkspaceID, &item.MachineID); err != nil {
-			rows.Close()
-			return
-		}
-		items = append(items, item)
-	}
-	rows.Close()
-	if rows.Err() != nil {
-		return
-	}
-	if s.notifier == nil {
+		RETURNING m.workspace_id::text, m.id::text`,
+		func(sc sqlkit.Scanner) (staleMachine, error) {
+			var item staleMachine
+			return item, sc.Scan(&item.WorkspaceID, &item.MachineID)
+		}, cutoff)
+	if err != nil || s.notifier == nil {
 		return
 	}
 	for _, item := range items {

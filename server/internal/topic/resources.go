@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 const (
@@ -62,7 +63,7 @@ func (s *Service) ListResources(ctx context.Context, workspaceID, topicID, viewe
 
 // listFiles groups attachments by file, keeping the newest message that referenced each one.
 func (s *Service) listFiles(ctx context.Context, workspaceID, topicID string) ([]Resource, error) {
-	rows, err := s.pool.Query(ctx, `
+	items, err := sqlkit.QueryAll(ctx, s.pool, `
 		SELECT f.id::text, f.name, f.content_type, f.size_bytes, f.checksum,
 		       CASE WHEN f.deleted_at IS NULL THEN 'attached' ELSE 'missing' END,
 		       f.uploader_id::text, MAX(a.created_at), MAX(m.sequence)
@@ -71,30 +72,20 @@ func (s *Service) listFiles(ctx context.Context, workspaceID, topicID string) ([
 		JOIN files f ON f.id = a.file_id AND f.workspace_id = a.workspace_id
 		WHERE a.workspace_id = $1 AND m.topic_id = $2 AND a.status = 'attached' AND m.withdrawn_at IS NULL
 		GROUP BY f.id, f.name, f.content_type, f.size_bytes, f.checksum, f.deleted_at, f.uploader_id
-		ORDER BY MAX(m.sequence) DESC, MAX(a.created_at) DESC`, workspaceID, topicID)
+		ORDER BY MAX(m.sequence) DESC, MAX(a.created_at) DESC`,
+		func(sc sqlkit.Scanner) (Resource, error) {
+			var file Attachment
+			var sequence int64
+			if err := sc.Scan(&file.FileID, &file.Name, &file.ContentType, &file.SizeBytes,
+				&file.Checksum, &file.Status, &file.UploadedBy, &file.CreatedAt, &sequence); err != nil {
+				return Resource{}, err
+			}
+			file.CreatedAt = file.CreatedAt.UTC()
+			item := file
+			return Resource{Kind: ResourceKindFile, CreatedAt: file.CreatedAt, File: &item, sequence: sequence}, nil
+		}, workspaceID, topicID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	items := make([]Resource, 0)
-	for rows.Next() {
-		var file Attachment
-		var sequence int64
-		if err := rows.Scan(&file.FileID, &file.Name, &file.ContentType, &file.SizeBytes,
-			&file.Checksum, &file.Status, &file.UploadedBy, &file.CreatedAt, &sequence); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		file.CreatedAt = file.CreatedAt.UTC()
-		item := file
-		items = append(items, Resource{
-			Kind:      ResourceKindFile,
-			CreatedAt: file.CreatedAt,
-			File:      &item,
-			sequence:  sequence,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return items, nil
 }

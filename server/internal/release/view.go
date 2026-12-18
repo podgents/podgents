@@ -3,30 +3,27 @@ package release
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
-// listWindowMax is the technical upper bound for a single list query, not a product-level limit.
+// listWindowMax caps single-query pagination windows to avoid unbounded memory usage.
 const listWindowMax = 10000
 
-// loadRelease loads one release with its targets and summary.
+// loadRelease loads one release with its targets, summary, and health receipt.
 func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID string) (Release, error) {
 	if !isUUID(releaseID) {
 		return Release{}, errInvalid("release_id", "")
 	}
 	var item Release
-	var snapshot, reasons []byte
-	var snapshotDigest string
+	var snapshot, reasons, mergeRaw []byte
+	var snapshotDigest, source, branch, commitSHA, commitMessage, commitAuthor string
 	var rollbackOf, retryOf *string
-	var source, branch string
-	var mergeRaw []byte
-	var commitSHA, commitMessage, commitAuthor string
 	var commitAt *time.Time
 	err := s.pool.QueryRow(ctx, `
 		SELECT r.id::text, r.app_id::text, r.environment_id::text, r.state, r.intent,
@@ -52,7 +49,7 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 		&item.CreatedAt, &item.UpdatedAt, &item.FinishedAt,
 		&commitSHA, &commitMessage, &commitAuthor, &commitAt,
 		&source, &branch, &mergeRaw)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if sqlkit.IsNotFound(err) {
 		return Release{}, errNotFound("release_not_found")
 	}
 	if err != nil {
@@ -74,10 +71,7 @@ func (s *Service) loadRelease(ctx context.Context, workspaceID, appID, releaseID
 		item.Snapshot.SnapshotDigest = snapshotDigest
 	}
 	item.SnapshotDigest = snapshotDigest
-	item.Reasons = []Reason{}
-	if len(reasons) > 0 {
-		_ = json.Unmarshal(reasons, &item.Reasons)
-	}
+	item.Reasons = sqlkit.UnmarshalJSONOr(reasons, []Reason{})
 	targets, err := s.loadTargets(ctx, workspaceID, releaseID)
 	if err != nil {
 		return Release{}, err
@@ -141,15 +135,8 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 	if environmentID != "" && !isUUID(environmentID) {
 		return nil, errInvalid("environment_id", "")
 	}
-	// Pagination window: callers may request offset+limit+1 rows to detect "has more";
-	// this only caps unbounded memory instead of forcing the default 50.
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > listWindowMax {
-		limit = listWindowMax
-	}
-	rows, err := s.pool.Query(ctx, `
+	limit = sqlkit.ClampLimit(limit, 50, listWindowMax)
+	out, err := sqlkit.QueryAllCap(ctx, s.pool, limit, `
 		SELECT r.id, r.environment_id, r.state, r.intent, coalesce(r.app_version_id::text, ''),
 		       r.config_version, r.image_ref, r.image_digest,
 		       coalesce(v.commit_sha, ''), coalesce(v.commit_message, ''),
@@ -172,43 +159,34 @@ func (s *Service) List(ctx context.Context, workspaceID, appID, environmentID st
 		  AND ($3 = '' OR r.environment_id = NULLIF($3,'')::uuid)
 		GROUP BY r.id, v.id, a.id
 		ORDER BY r.created_at DESC
-		LIMIT $4`, workspaceID, appID, environmentID, limit)
+		LIMIT $4`,
+		func(row sqlkit.Scanner) (ReleaseSummary, error) {
+			var item ReleaseSummary
+			var mergeRaw []byte
+			if err := row.Scan(&item.ID, &item.EnvironmentID, &item.State, &item.Intent, &item.AppVersionID,
+				&item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
+				&item.CommitSHA, &item.CommitMessage, &item.CommitAuthor, &item.CommitAt,
+				&item.Source, &item.Branch, &mergeRaw,
+				&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID,
+				&item.CreatedAt, &item.FinishedAt, &item.TargetsTotal, &item.TargetsOK, &item.TargetsFailed); err != nil {
+				return ReleaseSummary{}, err
+			}
+			item.AppID = appID
+			item.CreatedAt = item.CreatedAt.UTC()
+			item.FinishedAt = utcPointer(item.FinishedAt)
+			item.CommitAt = utcPointer(item.CommitAt)
+			if len(mergeRaw) > 0 {
+				_ = json.Unmarshal(mergeRaw, &item.MergeBranches)
+			}
+			return item, nil
+		}, workspaceID, appID, environmentID, limit)
 	if err != nil {
-		return nil, errUnavailable("")
-	}
-	defer rows.Close()
-	out := make([]ReleaseSummary, 0, limit)
-	for rows.Next() {
-		var item ReleaseSummary
-		var mergeRaw []byte
-		if err := rows.Scan(&item.ID, &item.EnvironmentID, &item.State, &item.Intent, &item.AppVersionID,
-			&item.ConfigVersion, &item.ImageRef, &item.ImageDigest,
-			&item.CommitSHA, &item.CommitMessage, &item.CommitAuthor, &item.CommitAt,
-			&item.Source, &item.Branch, &mergeRaw,
-			&item.Actor.Kind, &item.Actor.ID, &item.Actor.RunID,
-			&item.CreatedAt, &item.FinishedAt, &item.TargetsTotal, &item.TargetsOK, &item.TargetsFailed); err != nil {
-			return nil, errUnavailable("")
-		}
-		item.AppID = appID
-		item.CreatedAt = item.CreatedAt.UTC()
-		item.FinishedAt = utcPointer(item.FinishedAt)
-		item.CommitAt = utcPointer(item.CommitAt)
-		if len(mergeRaw) > 0 {
-			_ = json.Unmarshal(mergeRaw, &item.MergeBranches)
-		}
-		out = append(out, item)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, errUnavailable("")
 	}
 	return out, nil
 }
 
-// RetryFailed retries only failed or unknown targets of a release, reusing its snapshot.
-//
-// Succeeded targets are not redeployed; unavailable secrets or missing targets in the
-// original snapshot return an explicit blocking reason. The parent record returns to
-// deploying during the retry, and the retry result determines its final state.
+// RetryFailed retries only failed or unknown targets of a release, reusing its original snapshot.
 func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID string, actor Actor,
 	meta RequestMeta) (Release, error) {
 	if s.apps == nil || s.infra == nil {
@@ -247,7 +225,6 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 			"detail": "该发布没有失败目标可重试",
 		})
 	}
-	// Secret refs in the original snapshot must be available; otherwise block instead of using current secrets.
 	if missing := s.apps.AllSecretRefsAvailable(ctx, workspaceID, appID, current.EnvironmentID, current.Snapshot.SecretBindings, current.Snapshot.Config.Components); len(missing) > 0 {
 		return Release{}, v1.NewAPIError(v1.ErrSecretRefUnavailable, map[string]any{
 			"release_id": current.ID, "keys": missing,
@@ -258,12 +235,9 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 	if err != nil {
 		return Release{}, err
 	}
-	mapped := map[string]infraCluster{}
-	for _, item := range environment.Clusters {
-		if item.State == "active" {
-			mapped[item.ClusterID] = infraCluster{State: item.ClusterState, Namespace: item.Namespace}
-		}
-	}
+	mapped := activeClusterMap(environment.Clusters)
+	retryClusterIDs := targetClusterIDs(retryable)
+	endpointReasons := s.clusterEndpointReasons(ctx, workspaceID, retryClusterIDs)
 	for _, target := range retryable {
 		cluster, ok := mapped[target.ClusterID]
 		if !ok {
@@ -272,13 +246,13 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 				"detail": "原快照中的目标集群已不在该环境映射中，无法重试",
 			})
 		}
-		if !clusterUsable(cluster.State) {
+		if !clusterUsable(cluster.ClusterState) {
 			return Release{}, errConflict("cluster_not_deployable", map[string]any{
-				"release_id": current.ID, "cluster_id": target.ClusterID, "state": cluster.State,
+				"release_id": current.ID, "cluster_id": target.ClusterID, "state": cluster.ClusterState,
 				"detail": "集群当前不可部署，修复后再重试",
 			})
 		}
-		if usable, reason := s.clusterEndpointAvailable(ctx, workspaceID, target.ClusterID); !usable {
+		if reason := endpointReasons[target.ClusterID]; reason != "" {
 			return Release{}, errConflict(reason, map[string]any{
 				"release_id": current.ID, "cluster_id": target.ClusterID,
 				"detail": "集群缺少可用的 API 地址或凭据",
@@ -286,7 +260,7 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 		}
 	}
 	changeTarget := map[string]any{
-		"retry_of": current.ID, "cluster_ids": targetClusterIDs(retryable),
+		"retry_of": current.ID, "cluster_ids": retryClusterIDs,
 		"reuse_snapshot": current.SnapshotDigest,
 	}
 	changeID, err := s.beginChange(ctx, workspaceID, appID, current.EnvironmentID, "retry_failed", releaseID,
@@ -295,50 +269,38 @@ func (s *Service) RetryFailed(ctx context.Context, workspaceID, appID, releaseID
 		return Release{}, err
 	}
 	now := s.now()
-	if _, err := s.pool.Exec(ctx, `
+	retryTargetIDs := make([]string, 0, len(retryable))
+	for _, target := range retryable {
+		retryTargetIDs = append(retryTargetIDs, target.ID)
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(`
 		UPDATE releases SET state = 'deploying', finished_at = NULL, updated_at = $3
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, releaseID, now); err != nil {
+		workspaceID, releaseID, now)
+	batch.Queue(`
+		UPDATE release_targets
+		SET state = 'pending', error = NULL, finished_at = NULL, attempt = attempt + 1, updated_at = $3,
+		    evidence = jsonb_set(coalesce(evidence, '{}'::jsonb), '{previous_failure}',
+		                         coalesce(error, '{}'::jsonb))
+		WHERE workspace_id = $1 AND id = ANY($2::uuid[])`,
+		workspaceID, retryTargetIDs, now)
+	if err := sqlkit.ExecBatch(ctx, s.pool, batch); err != nil {
 		s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
 		return Release{}, errUnavailable("")
 	}
-	// Failed targets return to pending with an incremented attempt count; succeeded targets are left untouched.
-	for _, target := range retryable {
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE release_targets
-			SET state = 'pending', error = NULL, finished_at = NULL, attempt = attempt + 1, updated_at = $3,
-			    evidence = jsonb_set(coalesce(evidence, '{}'::jsonb), '{previous_failure}',
-			                         coalesce(error, '{}'::jsonb))
-			WHERE workspace_id = $1 AND id = $2`,
-			workspaceID, target.ID, now); err != nil {
-			s.finishChange(ctx, changeID, "failed", map[string]any{"reason": "unavailable"})
-			return Release{}, errUnavailable("")
-		}
-	}
 	s.auditChange(ctx, workspaceID, "app.release.retry_failed", "release", releaseID, actor, meta, map[string]any{
 		"app_id": appID, "environment_id": current.EnvironmentID,
-		"snapshot_digest": current.SnapshotDigest, "cluster_ids": targetClusterIDs(retryable),
+		"snapshot_digest": current.SnapshotDigest, "cluster_ids": retryClusterIDs,
 	})
-	// Execute against failed targets using the original snapshot; its image, config, secrets, and scope are not re-read.
 	retrySnapshot := current.Snapshot
-	retrySnapshot.Targets = specsForClusters(current.Snapshot.Targets, targetClusterIDs(retryable))
-	retrySnapshot.ExitedTargets = exitedSubset(current.Snapshot.ExitedTargets, targetClusterIDs(retryable))
-	s.executeForTargets(ctx, workspaceID, targetRun{
+	retrySnapshot.Targets = specsForClusters(current.Snapshot.Targets, retryClusterIDs)
+	retrySnapshot.ExitedTargets = exitedSubset(current.Snapshot.ExitedTargets, retryClusterIDs)
+	s.executeWithFilter(ctx, workspaceID, targetRun{
 		ReleaseID: releaseID, AppID: appID, EnvironmentID: current.EnvironmentID,
 		Intent: current.Intent, Actor: actor, Meta: meta,
-	}, retrySnapshot, changeID, targetClusterIDs(retryable))
+	}, retrySnapshot, changeID, retryClusterIDs)
 	return s.loadRelease(ctx, workspaceID, appID, releaseID)
-}
-
-// executeForTargets runs targets for the given clusters only (retry path), leaving other target results untouched.
-func (s *Service) executeForTargets(ctx context.Context, workspaceID string, run targetRun,
-	snapshot Snapshot, changeID string, clusterIDs []string) {
-	s.executeWithFilter(ctx, workspaceID, run, snapshot, changeID, clusterIDs)
-}
-
-type infraCluster struct {
-	State     string
-	Namespace string
 }
 
 func clusterUsable(state string) bool {
@@ -355,10 +317,7 @@ func targetClusterIDs(targets []Target) []string {
 }
 
 func specsForClusters(specs []TargetSpec, clusterIDs []string) []TargetSpec {
-	wanted := map[string]bool{}
-	for _, clusterID := range clusterIDs {
-		wanted[clusterID] = true
-	}
+	wanted := stringSet(clusterIDs)
 	out := make([]TargetSpec, 0, len(clusterIDs))
 	for _, spec := range specs {
 		if wanted[spec.ClusterID] {
@@ -369,10 +328,7 @@ func specsForClusters(specs []TargetSpec, clusterIDs []string) []TargetSpec {
 }
 
 func exitedSubset(exited []string, clusterIDs []string) []string {
-	wanted := map[string]bool{}
-	for _, clusterID := range clusterIDs {
-		wanted[clusterID] = true
-	}
+	wanted := stringSet(clusterIDs)
 	out := make([]string, 0, len(clusterIDs))
 	for _, clusterID := range exited {
 		if wanted[clusterID] {

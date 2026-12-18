@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // FailureVersion returns an opaque version token identifying a specific failure occurrence on a run.
@@ -82,13 +83,13 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 	since := s.now().UTC().Add(-pendingFailureWindow)
 
 	if limit <= 0 {
-		var total int
-		if err := s.pool.QueryRow(ctx, pendingFailedRunsCTE+`
+		total, err := sqlkit.QueryScalar[int](ctx, s.pool, pendingFailedRunsCTE+`
 			SELECT COUNT(*)::int
 			FROM latest_runs lr
 			WHERE lr.state IN ('failed', 'unknown')
 			  AND lr.triage_dismissed_at IS NULL
-			  AND lr.updated_at >= $3`, workspaceID, viewerID, since).Scan(&total); err != nil {
+			  AND lr.updated_at >= $3`, workspaceID, viewerID, since)
+		if err != nil {
 			return nil, 0, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
 		return nil, total, nil

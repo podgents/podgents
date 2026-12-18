@@ -2,17 +2,16 @@ package topic
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/events"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // RunFailureNotice is one terminal run outcome shown in the topic where the run happened.
@@ -96,7 +95,7 @@ func (s *Service) loadRunFailureNotice(ctx context.Context, workspaceID, runID s
 		&notice.Outcome, &notice.FailureStage, &notice.FailureReason, &notice.FailureDetail, &notice.UpdatedAt,
 		&agentEnabled)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if sqlkit.IsNotFound(err) {
 			return RunFailureNotice{}, false, nil
 		}
 		return RunFailureNotice{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -182,13 +181,12 @@ func (s *Service) ReopenWorkTx(ctx context.Context, tx pgx.Tx, workspaceID, work
 		RETURNING topic_id::text, coalesce(trigger_message_id::text, '')`,
 		workspaceID, workID).Scan(&topicID, &triggerMessageID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if sqlkit.IsNotFound(err) {
 			return v1.NewAPIError(v1.ErrConflict, map[string]any{
 				"reason": "work_not_finished", "work_id": workID,
 			})
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if sqlkit.IsUniqueViolation(err) {
 			return v1.NewAPIError(v1.ErrConflict, map[string]any{
 				"reason": "agent_busy", "work_id": workID,
 			})

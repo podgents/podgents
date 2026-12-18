@@ -2,13 +2,13 @@ package run
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/machine"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Run cancellation.
@@ -99,7 +99,7 @@ func (s *Service) InterruptActiveForMessage(ctx context.Context, workspaceID, to
 	if len(agentIDs) == 0 {
 		return nil
 	}
-	rows, err := s.pool.Query(ctx, `
+	ids, err := sqlkit.QueryScalars[string](ctx, s.pool, `
 		SELECT id::text FROM runs
 		WHERE workspace_id = $1 AND topic_id = $2
 		  AND agent_id = ANY($3::uuid[])
@@ -109,20 +109,6 @@ func (s *Service) InterruptActiveForMessage(ctx context.Context, workspaceID, to
 	if err != nil {
 		return unavailable()
 	}
-	ids := make([]string, 0, len(agentIDs))
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return unavailable()
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return unavailable()
-	}
-	rows.Close()
 	for _, runID := range ids {
 		if _, _, err := s.Cancel(ctx, workspaceID, runID, actorUserID); err != nil {
 			return err
@@ -193,15 +179,13 @@ func (s *Service) finalizeCancelTx(ctx context.Context, tx pgx.Tx, run Run, atte
 }
 
 // currentAttempt returns the run's current attempt, or nil if there is none.
-func (s *Service) currentAttempt(ctx context.Context, q interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, workspaceID string, run Run) (*Attempt, error) {
+func (s *Service) currentAttempt(ctx context.Context, q sqlkit.Querier, workspaceID string, run Run) (*Attempt, error) {
 	if run.CurrentAttemptID == "" {
 		return nil, nil
 	}
-	attempt, err := scanAttempt(q.QueryRow(ctx, `SELECT `+attemptColumns+`
-		FROM run_attempts WHERE workspace_id = $1 AND id = $2`, workspaceID, run.CurrentAttemptID))
-	if errors.Is(err, pgx.ErrNoRows) {
+	attempt, err := sqlkit.QueryOne(ctx, q, `SELECT `+attemptColumns+`
+		FROM run_attempts WHERE workspace_id = $1 AND id = $2`, scanAttempt, workspaceID, run.CurrentAttemptID)
+	if sqlkit.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -245,14 +229,14 @@ func (s *Service) AuthorizeAttachment(ctx context.Context, m machine.Credential,
 	if run.MachineID != "" && run.MachineID != m.MachineID {
 		return notFound()
 	}
-	var allowed bool
-	if err := s.pool.QueryRow(ctx, `
+	allowed, err := sqlkit.QueryScalar[bool](ctx, s.pool, `
 		SELECT EXISTS (
 			SELECT 1 FROM topic_message_attachments a
 			JOIN topic_messages msg ON msg.id = a.message_id AND msg.workspace_id = a.workspace_id
 			WHERE a.workspace_id = $1 AND a.file_id = $2 AND a.status = 'attached'
 			  AND msg.topic_id = $3 AND msg.sequence <= $4)`,
-		m.WorkspaceID, fileID, run.TopicID, run.InputWatermark).Scan(&allowed); err != nil {
+		m.WorkspaceID, fileID, run.TopicID, run.InputWatermark)
+	if err != nil {
 		return unavailable()
 	}
 	if !allowed {

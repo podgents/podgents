@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 const (
@@ -116,37 +117,33 @@ func (s *Service) ClaimSkillProbe(ctx context.Context, machineToken string) (Ski
 	if err != nil {
 		return SkillProbeClaim{}, err
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var rawPaths []byte
-	err = tx.QueryRow(ctx, `
-		SELECT skill_probe_paths FROM machines
-		WHERE id = $1 AND workspace_id = $2 AND revoked_at IS NULL
-		  AND skill_probe_requested_at IS NOT NULL
-		FOR UPDATE`, credential.MachineID, credential.WorkspaceID).Scan(&rawPaths)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return SkillProbeClaim{}, nil
+	claim, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (SkillProbeClaim, error) {
+		rawPaths, err := sqlkit.QueryScalar[[]byte](ctx, tx, `
+			SELECT skill_probe_paths FROM machines
+			WHERE id = $1 AND workspace_id = $2 AND revoked_at IS NULL
+			  AND skill_probe_requested_at IS NOT NULL
+			FOR UPDATE`, credential.MachineID, credential.WorkspaceID)
+		if err != nil {
+			if sqlkit.IsNotFound(err) {
+				return SkillProbeClaim{}, nil
+			}
+			return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
-		return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		paths := []string{}
+		if len(rawPaths) > 0 {
+			_ = json.Unmarshal(rawPaths, &paths)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE machines SET skill_probe_requested_at = NULL, skill_probe_paths = '[]'::jsonb
+			WHERE id = $1 AND workspace_id = $2`, credential.MachineID, credential.WorkspaceID); err != nil {
+			return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		return SkillProbeClaim{Requested: true, Paths: paths}, nil
+	})
+	if err != nil {
+		return SkillProbeClaim{}, wrapAPIError(err, v1.ErrUnavailable)
 	}
-	paths := []string{}
-	if len(rawPaths) > 0 {
-		_ = json.Unmarshal(rawPaths, &paths)
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE machines SET skill_probe_requested_at = NULL, skill_probe_paths = '[]'::jsonb
-		WHERE id = $1 AND workspace_id = $2`, credential.MachineID, credential.WorkspaceID); err != nil {
-		return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return SkillProbeClaim{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return SkillProbeClaim{Requested: true, Paths: paths}, nil
+	return claim, nil
 }
 
 // ReportSkillProbe stores the snapshot reported by the Daemon, replacing the whole list with only the skills found by this probe.

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 // CardJSON marshals a card map into the JSON string expected by Feishu IM APIs.
@@ -326,16 +325,16 @@ func SplitMarkdownChunks(body string, maxRunes int) []string {
 	if maxRunes <= 0 {
 		maxRunes = maxCardContentRunes
 	}
-	if utf8.RuneCountInString(body) <= maxRunes {
-		return []string{body}
-	}
 	var chunks []string
 	rest := body
-	for utf8.RuneCountInString(rest) > maxRunes {
-		runes := []rune(rest)
-		cut := maxRunes
+	for rest != "" {
+		byteCut, exceeds := byteOffsetAtRune(rest, maxRunes)
+		if !exceeds {
+			chunks = append(chunks, rest)
+			break
+		}
 		// Prefer splitting on a paragraph or line boundary when available.
-		candidate := string(runes[:cut])
+		candidate := rest[:byteCut]
 		if idx := strings.LastIndex(candidate, "\n\n"); idx > len(candidate)/2 {
 			chunks = append(chunks, strings.TrimSpace(candidate[:idx]))
 			rest = strings.TrimSpace(rest[idx+2:])
@@ -347,21 +346,36 @@ func SplitMarkdownChunks(body string, maxRunes int) []string {
 			continue
 		}
 		chunks = append(chunks, strings.TrimSpace(candidate))
-		rest = strings.TrimSpace(string(runes[cut:]))
-	}
-	if rest != "" {
-		chunks = append(chunks, rest)
+		rest = strings.TrimSpace(rest[byteCut:])
 	}
 	return chunks
 }
 
 func truncateRunes(s string, max int) string {
-	if max <= 0 || utf8.RuneCountInString(s) <= max {
+	if max <= 0 {
 		return s
 	}
-	runes := []rune(s)
-	if max <= 1 {
-		return string(runes[:max])
+	if _, exceeds := byteOffsetAtRune(s, max); !exceeds {
+		return s
 	}
-	return string(runes[:max-1]) + "…"
+	if max <= 1 {
+		cut, _ := byteOffsetAtRune(s, max)
+		return s[:cut]
+	}
+	cut, _ := byteOffsetAtRune(s, max-1)
+	return s[:cut] + "…"
+}
+
+func byteOffsetAtRune(s string, maxRunes int) (int, bool) {
+	if len(s) <= maxRunes {
+		return len(s), false
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return i, true
+		}
+		count++
+	}
+	return len(s), false
 }

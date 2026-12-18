@@ -2,14 +2,13 @@ package bot
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 	"unicode"
-
-	"github.com/jackc/pgx/v5"
+	"unicode/utf8"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
@@ -40,55 +39,62 @@ type SessionArchive struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
+func scanSessionArchive(sc sqlkit.Scanner) (SessionArchive, error) {
+	var a SessionArchive
+	if err := sc.Scan(&a.ID, &a.AgentID, &a.TopicID, &a.Tool, &a.SessionEpoch,
+		&a.StartSequence, &a.EndSequence, &a.MessageCount, &a.TurnCount, &a.LastContextTokens,
+		&a.RotationReason, &a.Title, &a.Summary, &a.SummaryKind, &a.StartedAt, &a.EndedAt, &a.UpdatedAt); err != nil {
+		return SessionArchive{}, err
+	}
+	a.StartedAt = utcPtr(a.StartedAt)
+	a.EndedAt = a.EndedAt.UTC()
+	a.UpdatedAt = a.UpdatedAt.UTC()
+	return a, nil
+}
+
 // ListSessionArchives lists or searches archived session summaries for a bot agent.
 func (s *Service) ListSessionArchives(ctx context.Context, workspaceID, agentID string, actor Actor, query string, limit int) ([]SessionArchive, error) {
 	if _, err := s.loadAccessibleAgent(ctx, workspaceID, agentID, actor, false); err != nil {
 		return nil, err
 	}
-	var homeTopicID string
-	err := s.pool.QueryRow(ctx, `
+	homeTopicID, err := sqlkit.QueryScalar[string](ctx, s.pool, `
 		SELECT coalesce(home_topic_id::text, '')
 		FROM agent_bots
 		WHERE workspace_id = $1 AND agent_id = $2`,
-		workspaceID, agentID).Scan(&homeTopicID)
-	if errors.Is(err, pgx.ErrNoRows) || homeTopicID == "" {
+		workspaceID, agentID)
+	if sqlkit.IsNotFound(err) || homeTopicID == "" {
 		return []SessionArchive{}, nil
 	}
 	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return nil, unavailable()
 	}
 	if _, err := s.topics.Get(ctx, workspaceID, homeTopicID, actor.UserID); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = defaultArchiveListLimit
-	}
-	if limit > maxArchiveListLimit {
-		limit = maxArchiveListLimit
-	}
+	limit = sqlkit.ClampLimit(limit, defaultArchiveListLimit, maxArchiveListLimit)
 	q := clipRunes(strings.TrimSpace(query), maxArchiveQueryRunes)
 
-	var rows pgx.Rows
+	var items []SessionArchive
 	if q == "" {
-		rows, err = s.pool.Query(ctx, `
+		items, err = sqlkit.QueryAll(ctx, s.pool, `
 			SELECT id::text, agent_id::text, topic_id::text, tool, session_epoch,
 			       start_sequence, end_sequence, message_count, turn_count, last_context_tokens,
 			       rotation_reason, title, summary, summary_kind, started_at, ended_at, updated_at
 			FROM agent_bot_session_archives
 			WHERE workspace_id = $1 AND agent_id = $2 AND topic_id = $3
 			ORDER BY end_sequence DESC, ended_at DESC, session_epoch DESC
-			LIMIT $4`, workspaceID, agentID, homeTopicID, limit)
+			LIMIT $4`, scanSessionArchive, workspaceID, agentID, homeTopicID, limit)
 	} else {
 		terms := archiveSearchTerms(q, 6)
 		patterns := make([]string, 0, len(terms)+1)
-		patterns = append(patterns, "%"+escapeArchiveLike(q)+"%")
+		patterns = append(patterns, "%"+escapeSQLLike(q)+"%")
 		for _, term := range terms {
-			pat := "%" + escapeArchiveLike(term) + "%"
+			pat := "%" + escapeSQLLike(term) + "%"
 			if pat != patterns[0] {
 				patterns = append(patterns, pat)
 			}
 		}
-		rows, err = s.pool.Query(ctx, `
+		items, err = sqlkit.QueryAll(ctx, s.pool, `
 			SELECT id::text, agent_id::text, topic_id::text, tool, session_epoch,
 			       start_sequence, end_sequence, message_count, turn_count, last_context_tokens,
 			       rotation_reason, title, summary, summary_kind, started_at, ended_at, updated_at
@@ -102,31 +108,10 @@ func (s *Service) ListSessionArchives(ctx context.Context, workspaceID, agentID 
 			      )
 			  )
 			ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', $4)) DESC, end_sequence DESC, session_epoch DESC
-			LIMIT $6`, workspaceID, agentID, homeTopicID, q, patterns, limit)
+			LIMIT $6`, scanSessionArchive, workspaceID, agentID, homeTopicID, q, patterns, limit)
 	}
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-
-	items := make([]SessionArchive, 0)
-	for rows.Next() {
-		var a SessionArchive
-		if scanErr := rows.Scan(&a.ID, &a.AgentID, &a.TopicID, &a.Tool, &a.SessionEpoch,
-			&a.StartSequence, &a.EndSequence, &a.MessageCount, &a.TurnCount, &a.LastContextTokens,
-			&a.RotationReason, &a.Title, &a.Summary, &a.SummaryKind, &a.StartedAt, &a.EndedAt, &a.UpdatedAt); scanErr != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		if a.StartedAt != nil {
-			u := a.StartedAt.UTC()
-			a.StartedAt = &u
-		}
-		a.EndedAt = a.EndedAt.UTC()
-		a.UpdatedAt = a.UpdatedAt.UTC()
-		items = append(items, a)
-	}
-	if rows.Err() != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return items, nil
 }
@@ -159,16 +144,13 @@ func (s *Service) ListSessionArchiveMessages(ctx context.Context, workspaceID, a
 			ORDER BY ended_at DESC, end_sequence DESC
 			LIMIT 1`, workspaceID, agentID, epoch).Scan(&topicID, &startSeq, &endSeq)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if sqlkit.IsNotFound(err) {
 		return topic.MessageList{}, notFound("session_archive")
 	}
 	if err != nil {
-		return topic.MessageList{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return topic.MessageList{}, unavailable()
 	}
-	floorAfter := startSeq - 1
-	if floorAfter < 0 {
-		floorAfter = 0
-	}
+	floorAfter := max(int64(0), startSeq-1)
 	if after < floorAfter {
 		after = floorAfter
 	}
@@ -178,10 +160,6 @@ func (s *Service) ListSessionArchiveMessages(ctx context.Context, workspaceID, a
 		Query:         query,
 		Limit:         limit,
 	})
-}
-
-func escapeArchiveLike(value string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
 func archiveSearchTerms(text string, maxTerms int) []string {
@@ -194,7 +172,7 @@ func archiveSearchTerms(text string, maxTerms int) []string {
 		}
 		word := strings.ToLower(strings.TrimSpace(string(buf)))
 		buf = buf[:0]
-		if len([]rune(word)) < 2 || seen[word] {
+		if utf8.RuneCountInString(word) < 2 || seen[word] {
 			return
 		}
 		seen[word] = true

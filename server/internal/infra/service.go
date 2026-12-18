@@ -1,111 +1,66 @@
 // Package infra implements workspace-level infrastructure: cluster onboarding and
 // self-hosting, node lifecycle, environments and deployment scopes, unified ingress
 // (domain/path/certificate/state layering), and external action records.
-//
-// Rules:
-//   - Cluster credentials, join tokens, and certificate private keys are write-only:
-//     plaintext appears only in the request, is encrypted via secrets at rest, and
-//     responses only indicate whether they are configured; certificate PEM is public
-//     material and may be echoed back.
-//   - Onboarded clusters must not be reinstalled or have existing workloads
-//     overwritten; self-hosted clusters use only already-onboarded Linux machines.
-//     Offboarding only unbinds the platform; destruction is a separate action that
-//     must explicitly name the target and downtime impact.
-//   - Node readiness (observed from the cluster API) and machine daemon liveness are
-//     two independent pieces of information.
-//   - App deployment scope is stored as an explicit set of clusters: adding a cluster
-//     to an environment does not automatically widen existing app scope.
-//   - Unimplemented release-side capabilities (in-flight release verification, real
-//     load closure) are declared through the DeployTargets interface; when not
-//     injected they return unavailable/blocked rather than faking "no dependencies"
-//     or "closed".
 package infra
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/identity"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/vault"
 )
 
 // RequestMeta carries the request identifier for auditing.
 type RequestMeta = identity.RequestMeta
 
+// querier is satisfied by *pgxpool.Pool, *pgx.Conn, and pgx.Tx.
+type querier = sqlkit.Querier
+
 // Options is the instance-level configuration for the infrastructure module.
 // Zero values are filled with safe defaults.
 type Options struct {
-	// KubernetesMinMinor / KubernetesMaxMinor is the supported range (1.27–1.31).
-	KubernetesMinMinor int
-	KubernetesMaxMinor int
-	// DefaultKubernetesVersion is the version installed by default for self-hosted
-	// clusters (minor version only, e.g. "1.30").
+	KubernetesMinMinor       int
+	KubernetesMaxMinor       int
 	DefaultKubernetesVersion string
-	// StepLeaseTTL is the lease for an executor machine claiming a step.
-	StepLeaseTTL time.Duration
-	// ObservationTTL is how long an ingress observation stays valid; older results
-	// are marked stale and not treated as current.
-	ObservationTTL time.Duration
-	// CertExpiryWarning is the warning window before a certificate expires.
-	CertExpiryWarning time.Duration
-	// VerifyTimeout is the per-check timeout for DNS/connectivity checks.
-	VerifyTimeout time.Duration
-	// GatewayTimeout is the timeout for a single gateway apply/observation call.
-	GatewayTimeout time.Duration
-	// Resolver and HTTPClient are injectable for tests; when nil, system DNS and the
-	// default client are used.
-	Resolver   HostResolver
-	HTTPClient HTTPDoer
-	// ACMEIssuer, ACMEHTTPClient, DNSProviderFactory, and TXTLookup are optional
-	// hooks used to customize or test ACME DNS-01 issuance and renewal.
-	ACMEIssuer             ACMEIssuer
-	ACMEHTTPClient         *http.Client
-	DNSProviderFactory     DNSProviderFactory
-	TXTLookup              TXTLookupFunc
-	DNSPropagationTimeout  time.Duration
-	DNSPropagationInterval time.Duration
-	// CertRenewalLeaseTTL is the distributed lock duration for one issuance/renewal attempt.
-	CertRenewalLeaseTTL time.Duration
-	// CertManualRenewCooldown prevents accidental rapid repeated renewals of already-valid certificates.
-	CertManualRenewCooldown time.Duration
-	// AllowInsecureACMEForTest permits local/http ACME directory URLs in automated tests only.
+	StepLeaseTTL             time.Duration
+	ObservationTTL           time.Duration
+	CertExpiryWarning        time.Duration
+	VerifyTimeout            time.Duration
+	GatewayTimeout           time.Duration
+	Resolver                 HostResolver
+	HTTPClient               HTTPDoer
+	ACMEIssuer               ACMEIssuer
+	ACMEHTTPClient           *http.Client
+	DNSProviderFactory       DNSProviderFactory
+	TXTLookup                TXTLookupFunc
+	DNSPropagationTimeout    time.Duration
+	DNSPropagationInterval   time.Duration
+	CertRenewalLeaseTTL      time.Duration
+	CertManualRenewCooldown  time.Duration
 	AllowInsecureACMEForTest bool
 }
 
-// AppValidator is injected by the app module: it confirms app_id belongs to this
-// workspace and has not been deleted.
-//
-// app_environment_scopes / ingress_routes / deployment_targets already reference
-// app_id as a uuid. The app table is created later, so no hard foreign key is added
-// here (historical data may reference apps that do not exist yet, and a hard foreign
-// key would make upgrades fail); new references are validated at the service boundary.
-// When not injected, no extra validation is done (keeping the module independently
-// testable); production wiring injects it from the control plane.
+// AppValidator confirms that an app_id belongs to the workspace and is not deleted.
 type AppValidator interface {
 	AppExists(ctx context.Context, workspaceID, appID string) (bool, error)
 }
 
-// HostResolver resolves ingress domains. Tests may inject a stub; production uses
-// the system resolver.
+// HostResolver resolves ingress domains.
 type HostResolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 }
 
-// HTTPDoer performs ingress connectivity probes.
+// HTTPDoer performs HTTP requests for cluster probing and ingress connectivity checks.
 type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
@@ -122,15 +77,11 @@ type Service struct {
 	apps             AppValidator
 	alertProvisioner func(ctx context.Context, workspaceID, scopeKind, scopeID, targetName, creatorID string) error
 
-	// probeHTTPClient is an SSRF-hardened client used for ingress connectivity probes when no custom HTTPClient is injected.
 	probeHTTPClient HTTPDoer
 
-	// probeMu guards probeStreaks, the consecutive background probe outcomes used to debounce
-	// visible cluster state.
 	probeMu      sync.Mutex
 	probeStreaks map[string]probeStreak
 
-	// certJobs tracks in-flight asynchronous ACME issuance/renewal jobs.
 	certJobs sync.WaitGroup
 }
 
@@ -139,7 +90,7 @@ func (s *Service) WaitCertificateJobs() {
 	s.certJobs.Wait()
 }
 
-// SetAppValidator is called by the control plane after the app module is created.
+// SetAppValidator registers the app existence validator.
 func (s *Service) SetAppValidator(validator AppValidator) { s.apps = validator }
 
 // SetAlertProvisioner registers a callback invoked after cluster or environment creation to provision built-in alert rules.
@@ -147,8 +98,6 @@ func (s *Service) SetAlertProvisioner(fn func(ctx context.Context, workspaceID, 
 	s.alertProvisioner = fn
 }
 
-// requireApp validates app references; without an injected validator it keeps the
-// original behavior.
 func (s *Service) requireApp(ctx context.Context, workspaceID, appID string) error {
 	if s.apps == nil {
 		return nil
@@ -163,8 +112,7 @@ func (s *Service) requireApp(ctx context.Context, workspaceID, appID string) err
 	return nil
 }
 
-// New constructs the infrastructure service. When vault is nil, any secret write
-// (credentials, private keys, join tokens) is rejected.
+// New constructs the infrastructure service. When vault is nil, secret writes are rejected.
 func New(pool *pgxpool.Pool, store *vault.Vault, opts Options) *Service {
 	if opts.KubernetesMinMinor <= 0 {
 		opts.KubernetesMinMinor = 27
@@ -231,20 +179,11 @@ func (s *Service) SetACMEHooks(issuer ACMEIssuer, dnsFactory DNSProviderFactory)
 	s.opts.DNSProviderFactory = dnsFactory
 }
 
-// SetDeployTargets injects the release module's dependency-check capability; when not
-// injected, related checks are reported as unavailable.
+// SetDeployTargets injects the release module's dependency-check capability.
 func (s *Service) SetDeployTargets(targets DeployTargets) { s.release = targets }
 
 // Options returns the effective instance configuration.
 func (s *Service) Options() Options { return s.opts }
-
-// querier is satisfied by both *pgxpool.Pool and pgx.Tx, allowing state and action
-// records to be written in the same transaction.
-type querier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 // DistributionSupport describes one supported self-hosted Kubernetes distribution.
 type DistributionSupport struct {
@@ -347,197 +286,4 @@ func (s *Service) SupportMatrix() SupportMatrix {
 		},
 		Distributions: s.selfHostedDistributions(),
 	}
-}
-
-// Failure locates a failed external action: stage + stable error code + readable message.
-type Failure struct {
-	Stage    string    `json:"stage,omitempty"`
-	Code     string    `json:"code"`
-	Message  string    `json:"message,omitempty"`
-	Category string    `json:"category,omitempty"`
-	At       time.Time `json:"at"`
-}
-
-func (s *Service) failure(stage, code, message, category string) *Failure {
-	return &Failure{Stage: stage, Code: code, Message: message, Category: category, At: s.now()}
-}
-
-func errInvalid(field string, reason string) error {
-	details := map[string]any{"field": field}
-	if reason != "" {
-		details["reason"] = reason
-	}
-	return v1.NewAPIError(v1.ErrInvalidArgument, details)
-}
-
-func errNotFound() error { return v1.NewAPIError(v1.ErrNotFound, nil) }
-
-func errConflict(reason string, extra map[string]any) error {
-	details := map[string]any{"reason": reason}
-	for key, value := range extra {
-		details[key] = value
-	}
-	return v1.NewAPIError(v1.ErrConflict, details)
-}
-
-func errUnavailable(reason string) error {
-	details := map[string]any{}
-	if reason != "" {
-		details["reason"] = reason
-	}
-	return v1.NewAPIError(v1.ErrUnavailable, details)
-}
-
-func errSecretUnavailable() error {
-	return v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "secret_key_not_configured"})
-}
-
-func isUUID(value string) bool { _, err := uuid.Parse(value); return err == nil }
-
-func marshaled(value any) []byte {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return []byte("{}")
-	}
-	return payload
-}
-
-func unmarshalMap(payload []byte) map[string]any {
-	out := map[string]any{}
-	if len(payload) == 0 {
-		return out
-	}
-	if err := json.Unmarshal(payload, &out); err != nil {
-		return map[string]any{}
-	}
-	return out
-}
-
-// setClusterState validates the state-machine transition and writes the cluster
-// state; repeating the same state is treated as idempotent success.
-func setClusterState(ctx context.Context, db querier, workspaceID, clusterID string, to v1.ClusterState, at time.Time) error {
-	var current string
-	if err := db.QueryRow(ctx, `
-		SELECT state FROM clusters WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-		workspaceID, clusterID).Scan(&current); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound()
-		}
-		return errUnavailable("")
-	}
-	from := v1.ClusterState(current)
-	if !v1.CanTransitionCluster(from, to) {
-		return errConflict("invalid_state_transition", map[string]any{"from": current, "to": string(to)})
-	}
-	if _, err := db.Exec(ctx, `
-		UPDATE clusters SET state = $3, updated_at = $4, version = version + 1
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, clusterID, string(to), at); err != nil {
-		return errUnavailable("")
-	}
-	return nil
-}
-
-// setNodeState validates the state-machine transition and writes the node state.
-func setNodeState(ctx context.Context, db querier, workspaceID, nodeID string, to v1.NodeState, at time.Time) error {
-	var current string
-	if err := db.QueryRow(ctx, `
-		SELECT state FROM cluster_nodes WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-		workspaceID, nodeID).Scan(&current); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errNotFound()
-		}
-		return errUnavailable("")
-	}
-	if !v1.CanTransitionNode(v1.NodeState(current), to) {
-		return errConflict("invalid_state_transition", map[string]any{"from": current, "to": string(to)})
-	}
-	if _, err := db.Exec(ctx, `
-		UPDATE cluster_nodes SET state = $3, updated_at = $4, version = version + 1
-		WHERE workspace_id = $1 AND id = $2`, workspaceID, nodeID, string(to), at); err != nil {
-		return errUnavailable("")
-	}
-	return nil
-}
-
-var slugPattern = regexp.MustCompile(`[^a-z0-9-]+`)
-
-// namespaceFor generates a stable, valid namespace from the environment name and ID;
-// different environments in the same cluster never share one.
-func namespaceFor(environmentID, name string) string {
-	slug := slugPattern.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
-	slug = strings.Trim(slug, "-")
-	if slug == "" {
-		slug = "env"
-	}
-	if len(slug) > 40 {
-		slug = slug[:40]
-		slug = strings.Trim(slug, "-")
-	}
-	suffix := strings.ReplaceAll(environmentID, "-", "")
-	if len(suffix) > 8 {
-		suffix = suffix[:8]
-	}
-	return fmt.Sprintf("podgents-%s-%s", slug, suffix)
-}
-
-// storeSecretTx encrypts a write-only value into secrets; returns the secret ID for
-// later injection.
-func (s *Service) storeSecretTx(ctx context.Context, tx pgx.Tx, workspaceID, purpose, hint, value string) (string, error) {
-	if s.vault == nil {
-		return "", errSecretUnavailable()
-	}
-	sealed, err := s.vault.Seal([]byte(value))
-	if err != nil {
-		return "", errUnavailable("secret_encrypt_failed")
-	}
-	if len(hint) > 120 {
-		hint = hint[:120]
-	}
-	var secretID string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO secrets (workspace_id, purpose, key_hint, ciphertext, key_version)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		workspaceID, purpose, hint, sealed, s.vault.Version()).Scan(&secretID); err != nil {
-		return "", errUnavailable("")
-	}
-	return secretID, nil
-}
-
-// openSecret reads secret plaintext only inside the server (cluster probing,
-// injection at execution); it must never reach responses or logs.
-func (s *Service) openSecret(ctx context.Context, workspaceID, secretID string) (string, error) {
-	if s.vault == nil {
-		return "", errSecretUnavailable()
-	}
-	if secretID == "" {
-		return "", errConflict("secret_not_configured", nil)
-	}
-	var ciphertext []byte
-	if err := s.pool.QueryRow(ctx, `
-		SELECT ciphertext FROM secrets
-		WHERE workspace_id = $1 AND id = $2 AND cleared_at IS NULL`,
-		workspaceID, secretID).Scan(&ciphertext); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", errConflict("secret_unavailable", nil)
-		}
-		return "", errUnavailable("")
-	}
-	plaintext, err := s.vault.Open(ciphertext)
-	if err != nil {
-		return "", errConflict("secret_unreadable", nil)
-	}
-	return string(plaintext), nil
-}
-
-// unmarshalAny decodes a jsonb value from the database; on corruption it returns nil
-// and the caller treats it as unknown.
-func unmarshalAny(payload []byte) any {
-	if len(payload) == 0 {
-		return nil
-	}
-	var out any
-	if err := json.Unmarshal(payload, &out); err != nil {
-		return nil
-	}
-	return out
 }

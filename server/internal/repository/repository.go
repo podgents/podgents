@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Report is a repository cache summary reported by a Daemon.
@@ -57,67 +58,60 @@ type Service struct {
 // New constructs a repository catalog service.
 func New(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
+const upsertRepoCacheSQL = `
+	WITH repo AS (
+		INSERT INTO workspace_repos (workspace_id, url, name, default_branch, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (workspace_id, url) DO UPDATE
+		SET name = EXCLUDED.name, default_branch = EXCLUDED.default_branch, updated_at = EXCLUDED.updated_at
+		RETURNING id
+	)
+	INSERT INTO workspace_repo_caches
+		(workspace_id, repo_id, machine_id, worktree_count, last_used_at, reported_at)
+	SELECT $1, repo.id, $6, $7, $8, $5 FROM repo
+	ON CONFLICT (repo_id, machine_id) DO UPDATE
+	SET worktree_count = EXCLUDED.worktree_count,
+	    last_used_at = EXCLUDED.last_used_at,
+	    reported_at = EXCLUDED.reported_at`
+
+const deleteOrphanReposSQL = `
+	DELETE FROM workspace_repos r
+	WHERE r.workspace_id = $1
+	  AND NOT EXISTS (SELECT 1 FROM workspace_repo_caches c WHERE c.repo_id = r.id)`
+
 // ReportCaches replaces a machine's cache records with its full summary and
 // removes caches that no longer exist along with empty repositories.
 //
-// A nil reports means no summary is available (e.g. the summary file cannot be
-// read); callers should not call it then. An empty slice explicitly reports that
-// this machine currently has no caches.
+// A nil reports means no summary is available; an empty slice explicitly reports no caches.
 func (s *Service) ReportCaches(ctx context.Context, tx pgx.Tx, workspaceID, machineID string,
 	reports []Report, now time.Time) error {
 	if reports == nil {
 		return nil
 	}
 	urls := make([]string, 0, len(reports))
+	batch := &pgx.Batch{}
 	for _, report := range reports {
 		url := strings.TrimSpace(report.URL)
 		if url == "" {
 			continue
 		}
 		urls = append(urls, url)
-		var repoID string
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO workspace_repos (workspace_id, url, name, default_branch, updated_at)
-			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (workspace_id, url) DO UPDATE
-			SET name = EXCLUDED.name, default_branch = EXCLUDED.default_branch, updated_at = EXCLUDED.updated_at
-			RETURNING id`,
+		batch.Queue(upsertRepoCacheSQL,
 			workspaceID, url, report.Name, report.DefaultBranch, now,
-		).Scan(&repoID); err != nil {
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO workspace_repo_caches
-				(workspace_id, repo_id, machine_id, worktree_count, last_used_at, reported_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (repo_id, machine_id) DO UPDATE
-			SET worktree_count = EXCLUDED.worktree_count,
-			    last_used_at = EXCLUDED.last_used_at,
-			    reported_at = EXCLUDED.reported_at`,
-			workspaceID, repoID, machineID, report.WorktreeCount, report.LastUsedAt, now,
-		); err != nil {
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
+			machineID, report.WorktreeCount, report.LastUsedAt)
 	}
-	// Delete only caches this machine did not report this time; other machines' caches are untouched.
-	if _, err := tx.Exec(ctx, `
+	// Delete only caches this machine did not report; other machines' caches remain untouched.
+	batch.Queue(`
 		DELETE FROM workspace_repo_caches c
 		USING workspace_repos r
 		WHERE c.repo_id = r.id
 		  AND c.workspace_id = $1
 		  AND c.machine_id = $2
 		  AND NOT (r.url = ANY(CAST($3 AS text[])))`,
-		workspaceID, machineID, urls,
-	); err != nil {
-		return v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	// Repositories with no machine caches no longer appear in the catalog; they are registered again on re-clone.
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM workspace_repos r
-		WHERE r.workspace_id = $1
-		  AND NOT EXISTS (SELECT 1 FROM workspace_repo_caches c WHERE c.repo_id = r.id)`,
-		workspaceID,
-	); err != nil {
+		workspaceID, machineID, urls)
+	batch.Queue(deleteOrphanReposSQL, workspaceID)
+
+	if err := sqlkit.ExecBatch(ctx, tx, batch); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return nil
@@ -125,16 +119,10 @@ func (s *Service) ReportCaches(ctx context.Context, tx pgx.Tx, workspaceID, mach
 
 // RemoveMachine deletes cache records for an unbound machine and removes repositories left without caches.
 func (s *Service) RemoveMachine(ctx context.Context, tx pgx.Tx, workspaceID, machineID string) error {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM workspace_repo_caches WHERE workspace_id = $1 AND machine_id = $2`,
-		workspaceID, machineID); err != nil {
-		return v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM workspace_repos r
-		WHERE r.workspace_id = $1
-		  AND NOT EXISTS (SELECT 1 FROM workspace_repo_caches c WHERE c.repo_id = r.id)`,
-		workspaceID); err != nil {
+	batch := &pgx.Batch{}
+	batch.Queue(`DELETE FROM workspace_repo_caches WHERE workspace_id = $1 AND machine_id = $2`, workspaceID, machineID)
+	batch.Queue(deleteOrphanReposSQL, workspaceID)
+	if err := sqlkit.ExecBatch(ctx, tx, batch); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return nil
@@ -142,7 +130,7 @@ func (s *Service) RemoveMachine(ctx context.Context, tx pgx.Tx, workspaceID, mac
 
 // List returns repositories in the workspace that are still cached by at least one online machine.
 func (s *Service) List(ctx context.Context, workspaceID string) ([]Repository, error) {
-	rows, err := s.pool.Query(ctx, `
+	items, err := sqlkit.QueryAllCap(ctx, s.pool, 16, `
 		SELECT r.id, r.url, r.name, r.default_branch, r.created_at, r.updated_at,
 		       COALESCE(SUM(c.worktree_count), 0)::int AS worktree_count,
 		       MAX(c.last_used_at) AS last_used_at,
@@ -160,31 +148,27 @@ func (s *Service) List(ctx context.Context, workspaceID string) ([]Repository, e
 		JOIN machines m ON m.id = c.machine_id AND m.workspace_id = r.workspace_id AND m.revoked_at IS NULL
 		WHERE r.workspace_id = $1
 		GROUP BY r.id
-		ORDER BY MAX(c.last_used_at) DESC NULLS LAST, r.created_at DESC`, workspaceID)
+		ORDER BY MAX(c.last_used_at) DESC NULLS LAST, r.created_at DESC`,
+		scanRepository, workspaceID)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	defer rows.Close()
+	return items, nil
+}
 
-	out := make([]Repository, 0, 16)
-	for rows.Next() {
-		var item Repository
-		var cachesJSON []byte
-		if err := rows.Scan(&item.ID, &item.URL, &item.Name, &item.DefaultBranch,
-			&item.CreatedAt, &item.UpdatedAt, &item.WorktreeCount, &item.LastUsedAt, &cachesJSON); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-		}
-		if err := json.Unmarshal(cachesJSON, &item.Caches); err != nil {
-			return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-		}
-		if item.Caches == nil {
-			item.Caches = []Cache{}
-		}
-		item.MachineCount = len(item.Caches)
-		out = append(out, item)
+func scanRepository(sc sqlkit.Scanner) (Repository, error) {
+	var item Repository
+	var cachesJSON []byte
+	if err := sc.Scan(&item.ID, &item.URL, &item.Name, &item.DefaultBranch,
+		&item.CreatedAt, &item.UpdatedAt, &item.WorktreeCount, &item.LastUsedAt, &cachesJSON); err != nil {
+		return Repository{}, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
+	if err := json.Unmarshal(cachesJSON, &item.Caches); err != nil {
+		return Repository{}, err
 	}
-	return out, nil
+	if item.Caches == nil {
+		item.Caches = []Cache{}
+	}
+	item.MachineCount = len(item.Caches)
+	return item, nil
 }

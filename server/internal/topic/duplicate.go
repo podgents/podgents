@@ -9,11 +9,12 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/naming"
 	"github.com/podgents/podgents/server/internal/routing"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
-// Duplicate copies a work group's roster, prompt, first handler, routing rules and avatar into a
-// new group owned by the actor. Rules whose automation cannot run under the new group are left
-// out of the copy and counted in SkippedRules; Agent usability is re-checked by Create.
+// Duplicate copies a work group's roster, prompt, first handler, routing rules, and avatar into a
+// new group owned by the actor. Rules whose automation cannot run under the new group are omitted
+// and counted in SkippedRules.
 func (s *GroupService) Duplicate(ctx context.Context, workspaceID, groupID, actorUserID string, meta RequestMeta) (Group, error) {
 	if _, err := uuid.Parse(groupID); err != nil {
 		return Group{}, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -49,34 +50,34 @@ func (s *GroupService) Duplicate(ctx context.Context, workspaceID, groupID, acto
 	return created, nil
 }
 
-// duplicableRules keeps every rule that the new group can evaluate as-is. Automation rules are
-// kept only when the automation is a workspace-level, enabled recipe the actor may manage;
-// group-bound automations belong to the source group and would run against its roster.
+// duplicableRules batch-checks which automation rules reference enabled workspace-level workflows
+// manageable by the actor and filters out rules that cannot be copied.
 func (s *GroupService) duplicableRules(ctx context.Context, workspaceID, actorUserID string,
 	rules []routing.Rule) ([]routing.Rule, int, error) {
-	usable := map[string]bool{}
+	rawIDs := make([]string, 0)
 	for _, rule := range rules {
-		if rule.Then.Action != routing.ActionAutomation {
-			continue
+		if rule.Then.Action == routing.ActionAutomation {
+			rawIDs = append(rawIDs, rule.Then.AutomationID)
 		}
-		automationID := rule.Then.AutomationID
-		if _, checked := usable[automationID]; checked {
-			continue
-		}
-		var ok bool
-		if err := s.pool.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM workflows w
-				WHERE w.workspace_id = $1 AND w.id = $2 AND w.deleted_at IS NULL AND w.enabled
-				  AND w.work_group_id IS NULL
-				  AND (w.created_by = $3 OR EXISTS (
-				      SELECT 1 FROM workspace_members m
-				      WHERE m.workspace_id = w.workspace_id AND m.user_id = $3
-				        AND m.role IN ('admin', 'superadmin') AND m.removed_at IS NULL))
-			)`, workspaceID, automationID, actorUserID).Scan(&ok); err != nil {
+	}
+	ids := sqlkit.UniqueNonEmpty(rawIDs)
+	usable := make(map[string]bool, len(ids))
+	if len(ids) > 0 {
+		validIDs, err := sqlkit.QueryScalars[string](ctx, s.pool, `
+			SELECT w.id::text FROM workflows w
+			WHERE w.workspace_id = $1 AND w.id = ANY($2::uuid[]) AND w.deleted_at IS NULL AND w.enabled
+			  AND w.work_group_id IS NULL
+			  AND (w.created_by = $3 OR EXISTS (
+			      SELECT 1 FROM workspace_members m
+			      WHERE m.workspace_id = w.workspace_id AND m.user_id = $3
+			        AND m.role IN ('admin', 'superadmin') AND m.removed_at IS NULL))`,
+			workspaceID, ids, actorUserID)
+		if err != nil {
 			return nil, 0, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
-		usable[automationID] = ok
+		for _, id := range validIDs {
+			usable[id] = true
+		}
 	}
 	out, skipped := filterDuplicableRules(rules, func(id string) bool { return usable[id] })
 	return out, skipped, nil
@@ -98,22 +99,14 @@ func filterDuplicableRules(rules []routing.Rule, usable func(string) bool) ([]ro
 
 // copyName picks the first unused "<name> (n)" within the group name limit.
 func (s *GroupService) copyName(ctx context.Context, workspaceID, base string) (string, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT name FROM work_groups WHERE workspace_id = $1 AND deleted_at IS NULL`, workspaceID)
+	names, err := sqlkit.QueryScalars[string](ctx, s.pool,
+		`SELECT name FROM work_groups WHERE workspace_id = $1 AND deleted_at IS NULL`, workspaceID)
 	if err != nil {
 		return "", v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	defer rows.Close()
-	used := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return "", v1.NewAPIError(v1.ErrInternal, nil)
-		}
+	used := make(map[string]bool, len(names))
+	for _, name := range names {
 		used[strings.ToLower(name)] = true
-	}
-	if rows.Err() != nil {
-		return "", v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	name, ok := naming.Copy(base, maxGroupName, func(candidate string) bool {
 		return used[strings.ToLower(candidate)]
