@@ -568,15 +568,33 @@ function useWorkspaceSearchResults(open: boolean, query: string): {
   return { results: items, resolvedQuery, loading, failed, retry };
 }
 
-export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CommandPalette({
+  open,
+  onClose,
+  value,
+  onValueChange,
+  onReady,
+}: {
+  open: boolean;
+  onClose: () => void;
+  value?: string;
+  onValueChange?: (value: string) => void;
+  onReady?: () => void;
+}) {
   const { t } = useI18n();
   const registry = useCommandRegistry();
   const builtin = useBuiltinCommands();
-  const [query, setQuery] = useState("");
+  const [internalQuery, setInternalQuery] = useState("");
+  const query = value ?? internalQuery;
+  const setQuery = onValueChange ?? setInternalQuery;
 
   useEffect(() => {
-    if (!open) setQuery("");
-  }, [open]);
+    onReady?.();
+  }, [onReady]);
+
+  useEffect(() => {
+    if (!open && value === undefined) setInternalQuery("");
+  }, [open, value]);
 
   const { results, resolvedQuery, loading, failed, retry } = useWorkspaceSearchResults(open, query);
   const groupLabel = useCallback((group: CommandGroup) => t(`cmdk.group.${group}`), [t]);
