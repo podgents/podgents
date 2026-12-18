@@ -74,6 +74,10 @@ type Service struct {
 	locales            []string
 	defaultLocale      string
 	oauth              map[string]*OAuthClient
+	authCache          *authCache
+	// Optional loaders for unit tests and benchmarks without a database pool.
+	sessionLoader    func(ctx context.Context, digest []byte, now time.Time) (auth.Principal, time.Time, error)
+	automationLoader func(ctx context.Context, digest []byte, now time.Time) (auth.Principal, time.Time, error)
 }
 
 // New constructs the identity service. OAuth clients are enabled per instance config; providers without client_id/client_secret are not advertised.
@@ -93,6 +97,7 @@ func New(pool *pgxpool.Pool, cfg config.Auth, locales []string, defaultLocale st
 		locales:            locales,
 		defaultLocale:      defaultLocale,
 		oauth:              map[string]*OAuthClient{},
+		authCache:          newAuthCache(defaultAuthCacheTTL, defaultAuthCacheMaxEntries),
 	}
 	if client := NewOAuthClient("github", cfg.GitHub, defaultOAuthHTTPClient()); client != nil {
 		service.oauth["github"] = client
@@ -110,6 +115,53 @@ func New(pool *pgxpool.Pool, cfg config.Auth, locales []string, defaultLocale st
 func (s *Service) SetOAuthHTTPClient(provider string, client *http.Client) {
 	if existing, ok := s.oauth[provider]; ok {
 		existing.HTTP = client
+	}
+}
+
+// SetAuthCacheTTL configures the in-process token resolution cache TTL; values <= 0 disable caching.
+func (s *Service) SetAuthCacheTTL(ttl time.Duration) {
+	if s.authCache == nil {
+		s.authCache = newAuthCache(ttl, defaultAuthCacheMaxEntries)
+		return
+	}
+	s.authCache.setTTL(ttl)
+}
+
+// InvalidateToken evicts a cached session or automation token by its SHA-256 digest.
+func (s *Service) InvalidateToken(digest []byte) {
+	if s.authCache == nil || len(digest) != 32 {
+		return
+	}
+	var key [32]byte
+	copy(key[:], digest)
+	s.authCache.invalidateDigest(key)
+}
+
+// InvalidateUser evicts all cached sessions and automation tokens belonging to userID.
+func (s *Service) InvalidateUser(userID string) {
+	if s.authCache != nil {
+		s.authCache.invalidateUser(userID)
+	}
+}
+
+// InvalidateWorkspace evicts all cached principals that hold a membership in workspaceID.
+func (s *Service) InvalidateWorkspace(workspaceID string) {
+	if s.authCache != nil {
+		s.authCache.invalidateWorkspace(workspaceID)
+	}
+}
+
+// InvalidateCredential evicts a cached automation token by its credential row ID.
+func (s *Service) InvalidateCredential(credentialID string) {
+	if s.authCache != nil {
+		s.authCache.invalidateCredential(credentialID)
+	}
+}
+
+// InvalidateAll clears the entire in-process auth cache.
+func (s *Service) InvalidateAll() {
+	if s.authCache != nil {
+		s.authCache.invalidateAll()
 	}
 }
 
@@ -337,7 +389,7 @@ func (s *Service) upsertOAuthUser(ctx context.Context, provider string, identity
 	return user, nil
 }
 
-// Resolve resolves a Bearer token to a principal and re-reads memberships on every call so revocation takes effect immediately.
+// Resolve resolves a Bearer token to a principal using a short-TTL cache backed by synchronous write-path invalidation.
 // Credential type is dispatched by prefix: ts_pat_ uses delegation tokens, everything else is treated as a web session.
 func (s *Service) Resolve(ctx context.Context, token string) (auth.Principal, error) {
 	token = strings.TrimSpace(token)
@@ -347,6 +399,28 @@ func (s *Service) Resolve(ctx context.Context, token string) (auth.Principal, er
 	if IsAutomationToken(token) {
 		return s.ResolveAutomationToken(ctx, token)
 	}
+	digest := tokenDigestArray(token)
+	now := s.now()
+	if s.authCache != nil {
+		if principal, ok := s.authCache.get(digest, now); ok {
+			return principal, nil
+		}
+	}
+	loader := s.loadSession
+	if s.sessionLoader != nil {
+		loader = s.sessionLoader
+	}
+	principal, expiresAt, err := loader(ctx, digest[:], now)
+	if err != nil {
+		return auth.Principal{}, err
+	}
+	if s.authCache != nil {
+		s.authCache.set(digest, principal, expiresAt.UTC(), now)
+	}
+	return principal, nil
+}
+
+func (s *Service) loadSession(ctx context.Context, digest []byte, now time.Time) (auth.Principal, time.Time, error) {
 	var principal auth.Principal
 	var sessionID string
 	var expiresAt time.Time
@@ -357,29 +431,29 @@ func (s *Service) Resolve(ctx context.Context, token string) (auth.Principal, er
 		SELECT s.id, s.expires_at, s.revoked_at,
 		       u.id, u.email, u.display_name, u.locale, u.timezone, u.disabled_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1`, TokenDigest(token),
+		WHERE s.token_hash = $1`, digest,
 	).Scan(&sessionID, &expiresAt, &revokedAt,
 		&principal.UserID, &email, &principal.DisplayName, &locale, &timezone, &disabledAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return auth.Principal{}, auth.ErrUnauthenticated
+			return auth.Principal{}, time.Time{}, auth.ErrUnauthenticated
 		}
-		return auth.Principal{}, err
+		return auth.Principal{}, time.Time{}, err
 	}
 	if revokedAt != nil || disabledAt != nil {
-		return auth.Principal{}, auth.ErrSessionExpired
+		return auth.Principal{}, time.Time{}, auth.ErrSessionExpired
 	}
-	if !s.now().Before(expiresAt.UTC()) {
-		return auth.Principal{}, auth.ErrSessionExpired
+	if !now.Before(expiresAt.UTC()) {
+		return auth.Principal{}, time.Time{}, auth.ErrSessionExpired
 	}
 	memberships, err := s.Memberships(ctx, principal.UserID)
 	if err != nil {
-		return auth.Principal{}, err
+		return auth.Principal{}, time.Time{}, err
 	}
 	principal.Memberships = memberships
 	_, _ = s.pool.Exec(ctx,
 		`UPDATE sessions SET last_seen_at = now() WHERE id = $1 AND last_seen_at < now() - interval '5 minutes'`, sessionID)
-	return principal, nil
+	return principal, expiresAt.UTC(), nil
 }
 
 // Memberships returns the user's role, effective permissions and app grants in all active workspaces.
@@ -424,13 +498,17 @@ func effectivePermissions(role v1.UserRole, roleID string, custom []string) []v1
 	return out
 }
 
-// Logout revokes the current token. Repeated logout is idempotent and does not reveal whether the token existed.
+// Logout revokes the current token and synchronously invalidates its cached principal.
 func (s *Service) Logout(ctx context.Context, token string) error {
+	digest := tokenDigestArray(token)
 	_, err := s.pool.Exec(ctx,
 		`UPDATE sessions SET revoked_at = now(), revoked_reason = 'logout'
-		 WHERE token_hash = $1 AND revoked_at IS NULL`, TokenDigest(token))
+		 WHERE token_hash = $1 AND revoked_at IS NULL`, digest[:])
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	if s.authCache != nil {
+		s.authCache.invalidateDigest(digest)
 	}
 	return nil
 }
@@ -509,6 +587,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, patch Profil
 	if err := tx.Commit(ctx); err != nil {
 		return User{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	s.InvalidateUser(userID)
 	return user, nil
 }
 
@@ -602,6 +681,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, password string, met
 	if err := tx.Commit(ctx); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	s.InvalidateUser(userID)
 	return nil
 }
 
@@ -622,6 +702,7 @@ func (s *Service) createSession(ctx context.Context, db sessionCreator, userID s
 		userID, digest, expires).Scan(&stored); err != nil {
 		return Session{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	s.InvalidateToken(digest)
 	return Session{Token: token, ExpiresAt: stored.UTC()}, nil
 }
 

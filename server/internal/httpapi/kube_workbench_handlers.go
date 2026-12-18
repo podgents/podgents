@@ -14,51 +14,26 @@ import (
 )
 
 func (s *Server) handleGetKubeSummary(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, _, ok := s.guard(w, r, s.Infra != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	summary, err := s.Infra.GetKubeSummary(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "cluster_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, summary)
+	summary, err := s.Infra.GetKubeSummary(r.Context(), wsID, pathParam(r, "cluster_id"))
+	s.respondOK(w, r, summary, err)
 }
 
 func (s *Server) handleListKubeResources(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guard(w, r, s.Infra != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	list, err := s.Infra.ListKubeResources(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		pathParam(r, "kind"),
-		q.Get("namespace"),
-		q.Get("label_selector"),
-		q.Get("field_selector"),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, list)
+	list, err := s.Infra.ListKubeResources(r.Context(), wsID, pathParam(r, "cluster_id"),
+		pathParam(r, "kind"), q.Get("namespace"), q.Get("label_selector"), q.Get("field_selector"))
+	s.respondOK(w, r, list, err)
 }
 
 // canRevealKubeSecrets checks whether the caller may read unredacted Kubernetes Secret data.
-// Uses s.can so Agent run credentials are checked against their actual grants (not bypassed by authorize),
-// and additionally requires the secrets scope for delegated automation credentials.
 func (s *Server) canRevealKubeSecrets(r *http.Request) bool {
 	if !s.can(r, v1.PermNodeManage, "") {
 		return false
@@ -72,20 +47,13 @@ func (s *Server) canRevealKubeSecrets(r *http.Request) bool {
 // requireDelegatedScope enforces an additional payload-dependent scope for delegated credentials.
 func (s *Server) requireDelegatedScope(w http.ResponseWriter, r *http.Request, scope string) bool {
 	principal, ok := principalFrom(r.Context())
-	if !ok || !principal.IsAutomation() {
+	if !ok || !principal.IsAutomation() || principal.Credential.HasScope(scope) {
 		return true
 	}
-	if principal.Credential.HasScope(scope) {
-		return true
-	}
-	s.fail(w, r, codeForbidden, map[string]any{
-		"reason": "scope_required", "required_scope": scope,
-	})
+	s.fail(w, r, codeForbidden, map[string]any{"reason": "scope_required", "required_scope": scope})
 	return false
 }
 
-// shouldRevealKubeSecrets normalizes the requested resource kind and enforces
-// Secret read authorization for any casing of "secrets".
 func (s *Server) shouldRevealKubeSecrets(r *http.Request, rawKind string) bool {
 	if strings.ToLower(strings.TrimSpace(rawKind)) != "secrets" {
 		return true
@@ -94,115 +62,54 @@ func (s *Server) shouldRevealKubeSecrets(r *http.Request, rawKind string) bool {
 }
 
 func (s *Server) handleGetKubeResource(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
-		return
-	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
 	kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
-	revealSecrets := s.shouldRevealKubeSecrets(r, kind)
-	principal, _ := principalFrom(r.Context())
-	detail, err := s.Infra.GetKubeResource(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		kind,
-		q.Get("namespace"),
-		q.Get("name"),
-		revealSecrets,
-		requestMeta(r),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, detail)
+	detail, err := s.Infra.GetKubeResource(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID,
+		kind, q.Get("namespace"), q.Get("name"), s.shouldRevealKubeSecrets(r, kind), requestMeta(r))
+	s.respondOK(w, r, detail, err)
 }
 
 func (s *Server) handleUpdateKubeResource(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeResourceUpdateInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeResourceUpdateInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	if strings.ToLower(strings.TrimSpace(body.Kind)) == "secrets" && !s.requireDelegatedScope(w, r, ScopeSecrets) {
 		return
 	}
-	if strings.ToLower(strings.TrimSpace(body.Kind)) == "secrets" {
-		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
-			return
-		}
-	}
-	principal, _ := principalFrom(r.Context())
-	detail, err := s.Infra.UpdateKubeResource(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, detail)
+	detail, err := s.Infra.UpdateKubeResource(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r))
+	s.respondOK(w, r, detail, err)
 }
 
 func (s *Server) handleDeleteKubeResource(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
-		return
-	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
 	kind := q.Get("kind")
-	if strings.ToLower(strings.TrimSpace(kind)) == "secrets" {
-		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
-			return
-		}
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Infra.DeleteKubeResource(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		kind,
-		q.Get("namespace"),
-		q.Get("name"),
-		requestMeta(r),
-	); err != nil {
-		s.failErr(w, r, err)
+	if strings.ToLower(strings.TrimSpace(kind)) == "secrets" && !s.requireDelegatedScope(w, r, ScopeSecrets) {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Infra.DeleteKubeResource(r.Context(), wsID, pathParam(r, "cluster_id"),
+		principal.UserID, kind, q.Get("namespace"), q.Get("name"), requestMeta(r)))
 }
 
 func (s *Server) handleApplyKubeYAML(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body infra.KubeApplyInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeApplyInput](s, w, r)
+	if !ok {
 		return
 	}
 	containsSecret, err := infra.YAMLContainsSecret(body.YAML)
@@ -210,181 +117,81 @@ func (s *Server) handleApplyKubeYAML(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	if containsSecret {
-		if !s.requireDelegatedScope(w, r, ScopeSecrets) {
-			return
-		}
-	}
-	principal, _ := principalFrom(r.Context())
-	results, err := s.Infra.ApplyKubeYAML(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
+	if containsSecret && !s.requireDelegatedScope(w, r, ScopeSecrets) {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+	results, err := s.Infra.ApplyKubeYAML(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r))
+	s.respondOK(w, r, map[string]any{"results": results}, err)
 }
 
 func (s *Server) handleScaleKubeWorkload(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeWorkloadScaleInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeWorkloadScaleInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Infra.ScaleKubeWorkload(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.respondOK(w, r, map[string]any{"ok": true},
+		s.Infra.ScaleKubeWorkload(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r)))
 }
 
 func (s *Server) handleRestartKubeWorkload(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeWorkloadRestartInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeWorkloadRestartInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Infra.RestartKubeWorkload(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.respondOK(w, r, map[string]any{"ok": true},
+		s.Infra.RestartKubeWorkload(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r)))
 }
 
 func (s *Server) handleCordonKubeNode(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeNodeCordonInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeNodeCordonInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Infra.SetKubeNodeSchedulable(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.respondOK(w, r, map[string]any{"ok": true},
+		s.Infra.SetKubeNodeSchedulable(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r)))
 }
 
 func (s *Server) handleCreateKubeNamespace(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeNamespaceCreateInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeNamespaceCreateInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	created, err := s.Infra.CreateKubeNamespace(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, created)
+	created, err := s.Infra.CreateKubeNamespace(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r))
+	s.respondCreated(w, r, created, err)
 }
 
 func (s *Server) handleTriggerKubeCronJob(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
+	wsID, principal, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[infra.KubeCronJobTriggerInput](s, w, r)
+	if !ok {
 		return
 	}
-	var body infra.KubeCronJobTriggerInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	job, err := s.Infra.TriggerKubeCronJob(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		principal.UserID,
-		body,
-		requestMeta(r),
-	)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, job)
+	job, err := s.Infra.TriggerKubeCronJob(r.Context(), wsID, pathParam(r, "cluster_id"), principal.UserID, body, requestMeta(r))
+	s.respondCreated(w, r, job, err)
 }
 
 func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
-	if !s.infraReady(w, r) {
-		return
-	}
-	if err := s.authorize(r, v1.PermNodeManage, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guard(w, r, s.Infra != nil, v1.PermNodeManage)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -398,18 +205,8 @@ func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
 	timestamps := q.Get("timestamps") != "false" && q.Get("timestamps") != "0"
 	follow := q.Get("follow") == "true" || q.Get("follow") == "1"
 
-	stream, err := s.Infra.OpenKubePodLogs(
-		r.Context(),
-		pathParam(r, "workspace_id"),
-		pathParam(r, "cluster_id"),
-		pathParam(r, "namespace"),
-		pathParam(r, "pod"),
-		q.Get("container"),
-		tail,
-		previous,
-		timestamps,
-		follow,
-	)
+	stream, err := s.Infra.OpenKubePodLogs(r.Context(), wsID, pathParam(r, "cluster_id"),
+		pathParam(r, "namespace"), pathParam(r, "pod"), q.Get("container"), tail, previous, timestamps, follow)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -423,19 +220,13 @@ func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lines := []string{}
-		trimmed := strings.TrimSuffix(string(payload), "\n")
-		if trimmed != "" {
+		if trimmed := strings.TrimSuffix(string(payload), "\n"); trimmed != "" {
 			lines = strings.Split(trimmed, "\n")
 		}
-		setCorrelationHeaders(w, r)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"lines":     lines,
-			"truncated": len(payload) >= 4<<20,
-		})
+		s.respondJSON(w, r, http.StatusOK, map[string]any{"lines": lines, "truncated": len(payload) >= 4<<20})
 		return
 	}
 
-	// Stream live pod log lines as Server-Sent Events.
 	setCorrelationHeaders(w, r)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")

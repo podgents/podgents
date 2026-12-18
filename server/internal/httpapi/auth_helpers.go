@@ -1,0 +1,186 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/contracts/go/v1/authz"
+	"github.com/podgents/podgents/server/internal/auth"
+	"github.com/podgents/podgents/server/internal/identity"
+)
+
+// maxJSONBody limits the JSON request body; secrets and file content do not use this path.
+const maxJSONBody = 1 << 20
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func requestMeta(r *http.Request) identity.RequestMeta {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	return identity.RequestMeta{
+		RequestID: requestID(r.Context()),
+		TraceID:   traceID(r.Context()),
+		ClientIP:  host,
+	}
+}
+
+// decodeBody decodes the JSON request body; failures return invalid_argument without leaking parse details.
+func decodeBody(r *http.Request, dst any) error {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, maxJSONBody))
+	if err := decoder.Decode(dst); err != nil {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
+	}
+	if decoder.More() {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
+	}
+	return nil
+}
+
+// decodeOptionalBody decodes an optional JSON request body; an empty body leaves dst untouched while malformed JSON fails.
+func decodeOptionalBody(r *http.Request, dst any) error {
+	if r.Body == nil || r.ContentLength == 0 {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody))
+	if err != nil {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	if err := decoder.Decode(dst); err != nil {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
+	}
+	if decoder.More() {
+		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
+	}
+	return nil
+}
+
+// membershipFrom reads the membership placed in context by requireWorkspace.
+func membershipFrom(r *http.Request) (auth.Membership, bool) {
+	value, ok := r.Context().Value(contextKeyMembership).(auth.Membership)
+	return value, ok
+}
+
+// authorize is the unified authorization entry for all business endpoints.
+func (s *Server) authorize(r *http.Request, point v1.PermissionPoint, appID string) error {
+	principal, ok := principalFrom(r.Context())
+	if !ok {
+		return v1.NewAPIError(v1.ErrUnauthorized, nil)
+	}
+	if principal.Run != nil {
+		return nil
+	}
+	membership, ok := membershipFrom(r)
+	if !ok {
+		return v1.NewAPIError(v1.ErrWorkspaceScope, nil)
+	}
+	decision := authz.Decide(authz.Actor{
+		Kind:        authz.ActorUser,
+		ID:          principal.UserID,
+		WorkspaceID: membership.WorkspaceID,
+		Role:        membership.Role,
+		Permissions: membership.Permissions,
+		AppIDs:      membership.AppIDs,
+	}, authz.Request{
+		WorkspaceID: membership.WorkspaceID,
+		Point:       point,
+		AppID:       appID,
+	}, s.now())
+	if decision.Allowed {
+		return nil
+	}
+	details := map[string]any{"permission_point": string(point)}
+	if apiErr := v1.NewAPIError(decision.Code, details); decision.Code != "" {
+		return apiErr
+	}
+	return v1.NewAPIError(v1.ErrForbidden, details)
+}
+
+// can reports whether the caller holds the permission point now without writing a response.
+func (s *Server) can(r *http.Request, point v1.PermissionPoint, appID string) bool {
+	principal, ok := principalFrom(r.Context())
+	if !ok {
+		return false
+	}
+	if principal.Run != nil {
+		return s.agentHasPoint(r.Context(), principal.Run, point, appID)
+	}
+	membership, ok := membershipFrom(r)
+	if !ok {
+		return false
+	}
+	decision := authz.Decide(authz.Actor{
+		Kind:        authz.ActorUser,
+		ID:          principal.UserID,
+		WorkspaceID: membership.WorkspaceID,
+		Role:        membership.Role,
+		Permissions: membership.Permissions,
+		AppIDs:      membership.AppIDs,
+	}, authz.Request{
+		WorkspaceID: membership.WorkspaceID,
+		Point:       point,
+		AppID:       appID,
+	}, s.now())
+	return decision.Allowed
+}
+
+// canAny reports whether the caller holds at least one of the listed points.
+func (s *Server) canAny(r *http.Request, points ...v1.PermissionPoint) bool {
+	for _, point := range points {
+		if s.can(r, point, "") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) serviceUnavailable() error {
+	return v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "service_not_configured"})
+}
+
+func (s *Server) requireIdentity() error {
+	if s.Identity == nil {
+		return s.serviceUnavailable()
+	}
+	return nil
+}
+
+func (s *Server) requireTeam() error {
+	if s.Team == nil {
+		return s.serviceUnavailable()
+	}
+	return nil
+}
+
+func (s *Server) invalidateAuthUser(userID string) {
+	if s.Identity != nil && userID != "" {
+		s.Identity.InvalidateUser(userID)
+	}
+}
+
+func (s *Server) invalidateAuthWorkspace(workspaceID string) {
+	if s.Identity != nil && workspaceID != "" {
+		s.Identity.InvalidateWorkspace(workspaceID)
+	}
+}
+
+// pathParam reads a path parameter so handlers do not each import chi.
+func pathParam(r *http.Request, name string) string { return chi.URLParam(r, name) }

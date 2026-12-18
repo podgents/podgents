@@ -163,7 +163,7 @@ func newBotTestEnv(t *testing.T, schema string) *botTestEnv {
 	logger := slog.New(slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	hub := events.NewHub()
 	notifService := notification.New(pool, logger)
-	publisher := &events.Publisher{Journal: db, Hub: hub, Observers: []events.Observer{notifService}}
+	publisher := &events.Publisher{Journal: db, Hub: hub, Observers: []events.Observer{notifService}, SyncObservers: true}
 
 	identityService := identity.New(pool, cfg.Auth, cfg.I18N.Locales, cfg.I18N.DefaultLocale)
 	skillService := skill.New(pool)

@@ -14,9 +14,7 @@ import (
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/alerting"
 	"github.com/podgents/podgents/server/internal/bot"
-	"github.com/podgents/podgents/server/internal/run"
 	"github.com/podgents/podgents/server/internal/topic"
-	"github.com/podgents/podgents/server/internal/workflow"
 )
 
 const (
@@ -82,7 +80,6 @@ type triageItem struct {
 	Alert       *alerting.Event           `json:"alert,omitempty"`
 	Failure     *triageFailureDetail      `json:"failure,omitempty"`
 
-	// Sort metadata omitted from JSON.
 	sortTier     int
 	sortKindRank int
 	sortTime     time.Time
@@ -97,9 +94,7 @@ type triageResponse struct {
 	UnavailableKinds []string     `json:"unavailable_kinds,omitempty"`
 }
 
-// handleListTriage aggregates actionable workspace blockers that require human attention
-// across elevations, Bot takeovers, unanswered interactive cards, firing alerts, and pending failures.
-// Every category strictly reuses the caller's existing dual-axis RBAC and topic visibility rules.
+// handleListTriage aggregates actionable workspace blockers across elevations, takeovers, interactions, alerts, and failures.
 func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 	principal, ok := principalFrom(r.Context())
 	if !ok {
@@ -130,7 +125,6 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(parsed, maxTriagePageLimit)
 	}
-
 	offset := 0
 	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -142,7 +136,7 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	need := min(offset+limit, maxTriageFetch)
-	fetchLimitFor := func(kind string) int {
+	fetchLimit := func(kind string) int {
 		if kindFilter == "" || kindFilter == "all" || kindFilter == kind {
 			return need
 		}
@@ -157,283 +151,68 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 	botActor := s.botActor(r)
 
 	var (
-		mu               sync.Mutex
-		wg               sync.WaitGroup
-		elevations       []triageItem
-		takeovers        []triageItem
-		interactions     []triageItem
-		alerts           []triageItem
-		runFailures      []triageItem
-		autoFailures     []triageItem
-		elevTotal        int
-		takeoverTotal    int
-		interactionTotal int
-		alertTotal       int
-		runFailTotal     int
-		autoFailTotal    int
-		attemptedSources int
-		failedSources    int
-		failedKinds      = make(map[string]bool)
+		mu                                                                  sync.Mutex
+		wg                                                                  sync.WaitGroup
+		elevations, takeovers, interactions, alerts, runFailures, autoFails []triageItem
+		elevTotal, takeoverTotal, interactionTotal, alertTotal              int
+		runFailTotal, autoFailTotal, attemptedSources, failedSources        int
+		failedKinds                                                         = make(map[string]bool)
 	)
 
-	recordFailure := func(kind, source string, err error) {
-		s.Logger.Warn("triage_collect_failed", "kind", source, "error", err)
-		mu.Lock()
-		failedSources++
-		failedKinds[kind] = true
-		mu.Unlock()
-	}
-
-	collect := func(fn func(context.Context)) {
+	collect := func(kind, source string, fetch func(context.Context) ([]triageItem, int, error), dst *[]triageItem, dstTotal *int) {
 		attemptedSources++
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fn(r.Context())
+			items, count, err := fetch(r.Context())
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				s.Logger.Warn("triage_collect_failed", "kind", source, "error", err)
+				failedSources++
+				failedKinds[kind] = true
+				return
+			}
+			*dst = items
+			*dstTotal = count
 		}()
 	}
 
 	if s.Agents != nil {
-		elevLimit := fetchLimitFor(triageKindElevation)
-		collect(func(ctx context.Context) {
-			ops, count, err := s.Agents.ListPendingOperations(
-				ctx, workspaceID, principal.UserID,
-				membership.Role, membership.Permissions, membership.AppIDs, elevLimit,
-			)
-			if err != nil {
-				recordFailure(triageKindElevation, triageKindElevation, err)
-				return
-			}
-			out := make([]triageItem, 0, len(ops))
-			for _, op := range ops {
-				opCopy := op
-				canDecide := opCopy.CanDecide != nil && *opCopy.CanDecide
-				link := "topics"
-				if opCopy.TopicID != "" && opCopy.RunID != "" {
-					link = "topics/" + opCopy.TopicID + "/runs/" + opCopy.RunID
-				} else if opCopy.TopicID != "" {
-					link = "topics/" + opCopy.TopicID
-				}
-				tier := 1
-				severity := "high"
-				if !canDecide {
-					tier = 4
-					severity = "low"
-				}
-				out = append(out, triageItem{
-					ID:           triageKindElevation + ":" + opCopy.ID,
-					Kind:         triageKindElevation,
-					Severity:     severity,
-					Title:        opCopy.PermissionPoint,
-					Subtitle:     opCopy.TargetResource,
-					TopicID:      opCopy.TopicID,
-					TopicTitle:   opCopy.TopicTitle,
-					AgentID:      opCopy.AgentID,
-					AgentName:    opCopy.AgentName,
-					AgentAvatar:  opCopy.AgentAvatar,
-					Link:         link,
-					CanAct:       canDecide,
-					CreatedAt:    formatTimeUTC(opCopy.RequestedAt),
-					ExpiresAt:    formatTimeUTC(opCopy.ExpiresAt),
-					Elevation:    &opCopy,
-					sortTier:     tier,
-					sortKindRank: 1,
-					sortTime:     opCopy.ExpiresAt,
-					sortAscBy:    true,
-				})
-			}
-			mu.Lock()
-			elevations = out
-			elevTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindElevation)
+		collect(triageKindElevation, triageKindElevation, func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageElevations(ctx, workspaceID, principal.UserID, membership, n)
+		}, &elevations, &elevTotal)
 	}
-
 	if s.Bots != nil {
-		tkLimit := fetchLimitFor(triageKindTakeover)
-		collect(func(ctx context.Context) {
-			items, count, err := s.Bots.ListActiveTakeovers(ctx, workspaceID, botActor, tkLimit)
-			if err != nil {
-				recordFailure(triageKindTakeover, triageKindTakeover, err)
-				return
-			}
-			out := make([]triageItem, 0, len(items))
-			for _, tk := range items {
-				tkCopy := tk
-				link := "agents/" + tkCopy.AgentID + "/bot"
-				if tkCopy.TopicID != "" {
-					link = "topics/" + tkCopy.TopicID
-				}
-				out = append(out, triageItem{
-					ID:           triageKindTakeover + ":" + tkCopy.ID,
-					Kind:         triageKindTakeover,
-					Severity:     "high",
-					Title:        tkCopy.Reason,
-					Subtitle:     tkCopy.TargetURL,
-					TopicID:      tkCopy.TopicID,
-					TopicTitle:   tkCopy.TopicTitle,
-					AgentID:      tkCopy.AgentID,
-					AgentName:    tkCopy.AgentName,
-					AgentAvatar:  tkCopy.AgentAvatar,
-					Link:         link,
-					CanAct:       tkCopy.CanAct,
-					CreatedAt:    formatTimeUTC(tkCopy.CreatedAt),
-					ExpiresAt:    formatTimeUTC(tkCopy.ExpiresAt),
-					Takeover:     &tkCopy,
-					sortTier:     1,
-					sortKindRank: 2,
-					sortTime:     tkCopy.CreatedAt,
-				})
-			}
-			mu.Lock()
-			takeovers = out
-			takeoverTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindTakeover)
+		collect(triageKindTakeover, triageKindTakeover, func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageTakeovers(ctx, workspaceID, botActor, n)
+		}, &takeovers, &takeoverTotal)
 	}
-
 	if s.Topics != nil && canTopics {
-		interLimit := fetchLimitFor(triageKindInteraction)
-		collect(func(ctx context.Context) {
-			items, count, err := s.Topics.ListPendingInteractions(ctx, workspaceID, principal.UserID, interLimit)
-			if err != nil {
-				recordFailure(triageKindInteraction, triageKindInteraction, err)
-				return
-			}
-			out := make([]triageItem, 0, len(items))
-			for _, item := range items {
-				itemCopy := item
-				title := interactionBlockTitle(itemCopy.Block, itemCopy.BlockType)
-				desc := interactionBlockSubtitle(itemCopy.Block)
-				agentID := ""
-				agentName := itemCopy.AuthorName
-				agentAvatar := itemCopy.AuthorAvatar
-				if itemCopy.AuthorKind == "agent" {
-					agentID = itemCopy.AuthorID
-				}
-				tier := 2
-				severity := "medium"
-				if itemCopy.BlockType == "confirm" && interactionBlockSeverity(itemCopy.Block) == "danger" {
-					tier = 1
-					severity = "high"
-				}
-				out = append(out, triageItem{
-					ID:           triageKindInteraction + ":" + itemCopy.MessageID + ":" + itemCopy.BlockID,
-					Kind:         triageKindInteraction,
-					Severity:     severity,
-					Title:        title,
-					Subtitle:     desc,
-					TopicID:      itemCopy.TopicID,
-					TopicTitle:   itemCopy.TopicTitle,
-					AgentID:      agentID,
-					AgentName:    agentName,
-					AgentAvatar:  agentAvatar,
-					Link:         "topics/" + itemCopy.TopicID,
-					CanAct:       itemCopy.CanRespond,
-					CreatedAt:    formatTimeUTC(itemCopy.CreatedAt),
-					Interaction:  &itemCopy,
-					sortTier:     tier,
-					sortKindRank: 4,
-					sortTime:     itemCopy.CreatedAt,
-				})
-			}
-			mu.Lock()
-			interactions = out
-			interactionTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindInteraction)
+		collect(triageKindInteraction, triageKindInteraction, func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageInteractions(ctx, workspaceID, principal.UserID, n)
+		}, &interactions, &interactionTotal)
 	}
-
 	if canReadAlerts {
-		alertLimit := fetchLimitFor(triageKindAlert)
-		collect(func(ctx context.Context) {
-			filter := alerting.EventFilter{
-				Status:          alerting.StateFiring,
-				Limit:           alertLimit,
-				ExcludeSilenced: true,
-			}
-			if !alertHasInfra {
-				filter.ScopeKind = alerting.ScopeApp
-				if !alertAllApps {
-					filter.AllowedAppIDs = alertAllowedAppIDs
-				}
-			}
-			events, count, err := s.Alerting.ListTriageEvents(ctx, workspaceID, filter)
-			if err != nil {
-				recordFailure(triageKindAlert, triageKindAlert, err)
-				return
-			}
-			out := make([]triageItem, 0, len(events))
-			for _, ev := range events {
-				evCopy := ev
-				tier := 2
-				severity := "medium"
-				switch evCopy.Severity {
-				case alerting.SeverityCritical:
-					tier = 1
-					severity = "critical"
-				case alerting.SeverityInfo:
-					tier = 3
-					severity = "low"
-				}
-				out = append(out, triageItem{
-					ID:           triageKindAlert + ":" + evCopy.ID,
-					Kind:         triageKindAlert,
-					Severity:     severity,
-					Title:        evCopy.RuleName,
-					Subtitle:     evCopy.TargetName,
-					Link:         "monitoring/alerts?event=" + evCopy.ID,
-					CanAct:       canRespondAlert,
-					CreatedAt:    formatTimeUTC(evCopy.StartedAt),
-					Alert:        &evCopy,
-					sortTier:     tier,
-					sortKindRank: 3,
-					sortTime:     evCopy.StartedAt,
-				})
-			}
-			mu.Lock()
-			alerts = out
-			alertTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindAlert)
+		collect(triageKindAlert, triageKindAlert, func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageAlerts(ctx, workspaceID, alertHasInfra, alertAllApps, alertAllowedAppIDs, canRespondAlert, n)
+		}, &alerts, &alertTotal)
 	}
-
 	if s.Runs != nil && canTopics {
-		failLimit := fetchLimitFor(triageKindFailure)
-		collect(func(ctx context.Context) {
-			runs, count, err := s.Runs.ListPendingFailedRuns(ctx, workspaceID, principal.UserID, failLimit)
-			if err != nil {
-				recordFailure(triageKindFailure, "run_failure", err)
-				return
-			}
-			out := make([]triageItem, 0, len(runs))
-			for _, item := range runs {
-				out = append(out, triageRunFailureItem(item))
-			}
-			mu.Lock()
-			runFailures = out
-			runFailTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindFailure)
+		collect(triageKindFailure, "run_failure", func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageRunFailures(ctx, workspaceID, principal.UserID, n)
+		}, &runFailures, &runFailTotal)
 	}
-
 	if s.Workflows != nil && canAutomations {
-		failLimit := fetchLimitFor(triageKindFailure)
-		collect(func(ctx context.Context) {
-			runs, count, err := s.Workflows.ListPendingFailedRuns(ctx, workspaceID, principal.UserID, failLimit)
-			if err != nil {
-				recordFailure(triageKindFailure, "automation_failure", err)
-				return
-			}
-			out := make([]triageItem, 0, len(runs))
-			for _, item := range runs {
-				out = append(out, triageWorkflowFailureItem(item))
-			}
-			mu.Lock()
-			autoFailures = out
-			autoFailTotal = count
-			mu.Unlock()
-		})
+		n := fetchLimit(triageKindFailure)
+		collect(triageKindFailure, "automation_failure", func(ctx context.Context) ([]triageItem, int, error) {
+			return s.collectTriageWorkflowFailures(ctx, workspaceID, principal.UserID, n)
+		}, &autoFails, &autoFailTotal)
 	}
 
 	wg.Wait()
@@ -453,9 +232,9 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	failures := make([]triageItem, 0, len(runFailures)+len(autoFailures))
+	failures := make([]triageItem, 0, len(runFailures)+len(autoFails))
 	failures = append(failures, runFailures...)
-	failures = append(failures, autoFailures...)
+	failures = append(failures, autoFails...)
 
 	counts := triageCounts{
 		Elevation:   elevTotal,
@@ -470,20 +249,15 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 	var matchingTotal int
 	switch kindFilter {
 	case triageKindElevation:
-		combined = elevations
-		matchingTotal = counts.Elevation
+		combined, matchingTotal = elevations, counts.Elevation
 	case triageKindTakeover:
-		combined = takeovers
-		matchingTotal = counts.Takeover
+		combined, matchingTotal = takeovers, counts.Takeover
 	case triageKindInteraction:
-		combined = interactions
-		matchingTotal = counts.Interaction
+		combined, matchingTotal = interactions, counts.Interaction
 	case triageKindAlert:
-		combined = alerts
-		matchingTotal = counts.Alert
+		combined, matchingTotal = alerts, counts.Alert
 	case triageKindFailure:
-		combined = failures
-		matchingTotal = counts.Failure
+		combined, matchingTotal = failures, counts.Failure
 	default:
 		combined = make([]triageItem, 0, len(elevations)+len(takeovers)+len(interactions)+len(alerts)+len(failures))
 		combined = append(combined, elevations...)
@@ -494,7 +268,25 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 		matchingTotal = total
 	}
 
-	slices.SortFunc(combined, func(a, b triageItem) int {
+	sortTriageItems(combined)
+
+	page := []triageItem{}
+	if offset < len(combined) {
+		page = combined[offset:min(len(combined), offset+limit)]
+	}
+	hasMore := offset+len(page) < matchingTotal && offset+len(page) < maxTriageFetch
+
+	s.respondJSON(w, r, http.StatusOK, triageResponse{
+		Total:            total,
+		Counts:           counts,
+		Items:            page,
+		HasMore:          hasMore,
+		UnavailableKinds: unavailableKinds,
+	})
+}
+
+func sortTriageItems(items []triageItem) {
+	slices.SortFunc(items, func(a, b triageItem) int {
 		if c := cmp.Compare(a.sortTier, b.sortTier); c != 0 {
 			return c
 		}
@@ -518,83 +310,6 @@ func (s *Server) handleListTriage(w http.ResponseWriter, r *http.Request) {
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-
-	var page []triageItem
-	if offset < len(combined) {
-		end := min(len(combined), offset+limit)
-		page = combined[offset:end]
-	} else {
-		page = []triageItem{}
-	}
-	hasMore := offset+len(page) < matchingTotal && offset+len(page) < maxTriageFetch
-
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, triageResponse{
-		Total:            total,
-		Counts:           counts,
-		Items:            page,
-		HasMore:          hasMore,
-		UnavailableKinds: unavailableKinds,
-	})
-}
-
-func triageRunFailureItem(item run.PendingFailedRun) triageItem {
-	title := firstNonEmpty(item.AgentName, item.TopicTitle, item.ID)
-	subtitle := firstNonEmpty(item.FailureReason, item.FailureDetail, item.State)
-	return triageItem{
-		ID:          triageKindFailure + ":run:" + item.ID,
-		Kind:        triageKindFailure,
-		Severity:    "medium",
-		Title:       title,
-		Subtitle:    subtitle,
-		TopicID:     item.TopicID,
-		TopicTitle:  item.TopicTitle,
-		AgentID:     item.AgentID,
-		AgentName:   item.AgentName,
-		AgentAvatar: item.AgentAvatar,
-		Link:        "topics/" + item.TopicID + "/runs/" + item.ID,
-		CanAct:      true,
-		CreatedAt:   formatTimeUTC(item.UpdatedAt),
-		Failure: &triageFailureDetail{
-			Source:         "run",
-			RunID:          item.ID,
-			State:          item.State,
-			FailureStage:   item.FailureStage,
-			FailureReason:  item.FailureReason,
-			FailureDetail:  item.FailureDetail,
-			FailureVersion: item.FailureVersion,
-			Retryable:      item.Retryable,
-			AttemptCount:   item.AttemptCount,
-		},
-		sortTier:     3,
-		sortKindRank: 5,
-		sortTime:     item.UpdatedAt,
-	}
-}
-
-func triageWorkflowFailureItem(item workflow.PendingFailedRun) triageItem {
-	return triageItem{
-		ID:        triageKindFailure + ":automation:" + item.RunID,
-		Kind:      triageKindFailure,
-		Severity:  "medium",
-		Title:     firstNonEmpty(item.WorkflowName, item.WorkflowID),
-		Subtitle:  item.Error,
-		Link:      "automations/" + item.WorkflowID,
-		CanAct:    item.CanManage,
-		CreatedAt: formatTimeUTC(item.FinishedAt),
-		Failure: &triageFailureDetail{
-			Source:        "automation",
-			RunID:         item.RunID,
-			WorkflowID:    item.WorkflowID,
-			WorkflowName:  item.WorkflowName,
-			State:         workflow.StatusFailed,
-			FailureDetail: item.Error,
-			Trigger:       item.Trigger,
-		},
-		sortTier:     3,
-		sortKindRank: 5,
-		sortTime:     item.FinishedAt,
-	}
 }
 
 type dismissTriageFailureRequest struct {
@@ -604,8 +319,7 @@ type dismissTriageFailureRequest struct {
 	FailureVersion string `json:"failure_version,omitempty"`
 }
 
-// handleDismissTriageFailure clears a pending failed agent run or automation run from the triage inbox
-// without triggering a retry or mutating the underlying execution history.
+// handleDismissTriageFailure clears a pending failed agent or automation run from the triage inbox.
 func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Request) {
 	principal, ok := principalFrom(r.Context())
 	if !ok {
@@ -613,17 +327,14 @@ func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	workspaceID := pathParam(r, "workspace_id")
-
-	var body dismissTriageFailureRequest
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[dismissTriageFailureRequest](s, w, r)
+	if !ok {
 		return
 	}
 	source := strings.ToLower(strings.TrimSpace(body.Source))
 	runID := strings.TrimSpace(body.RunID)
 	workflowID := strings.TrimSpace(body.WorkflowID)
 	failureVersion := strings.TrimSpace(body.FailureVersion)
-
 	if runID == "" {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "run_id"}))
 		return
@@ -631,12 +342,7 @@ func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Reque
 
 	switch source {
 	case "automation":
-		if s.Workflows == nil {
-			s.failErr(w, r, s.serviceUnavailable())
-			return
-		}
-		if err := s.authorize(r, v1.PermAutomationManage, ""); err != nil {
-			s.failErr(w, r, err)
+		if _, _, ok := s.guard(w, r, s.Workflows != nil, v1.PermAutomationManage); !ok {
 			return
 		}
 		if workflowID == "" {
@@ -648,12 +354,7 @@ func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	case "run":
-		if s.Runs == nil {
-			s.failErr(w, r, s.serviceUnavailable())
-			return
-		}
-		if err := s.authorize(r, v1.PermTopicMessage, ""); err != nil {
-			s.failErr(w, r, err)
+		if _, _, ok := s.guard(w, r, s.Runs != nil, v1.PermTopicMessage); !ok {
 			return
 		}
 		if failureVersion == "" {
@@ -669,27 +370,5 @@ func (s *Server) handleDismissTriageFailure(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"dismissed": true})
-}
-
-func interactionBlockTitle(block topic.MessageBlock, fallback string) string {
-	if raw, ok := block["title"].(string); ok && strings.TrimSpace(raw) != "" {
-		return strings.TrimSpace(raw)
-	}
-	return fallback
-}
-
-func interactionBlockSubtitle(block topic.MessageBlock) string {
-	if raw, ok := block["description"].(string); ok && strings.TrimSpace(raw) != "" {
-		return strings.TrimSpace(raw)
-	}
-	return ""
-}
-
-func interactionBlockSeverity(block topic.MessageBlock) string {
-	if raw, ok := block["severity"].(string); ok {
-		return strings.TrimSpace(raw)
-	}
-	return ""
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"dismissed": true})
 }

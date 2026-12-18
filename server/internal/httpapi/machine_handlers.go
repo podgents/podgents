@@ -9,55 +9,51 @@ import (
 	"github.com/podgents/podgents/server/internal/machine"
 )
 
-// handleMachineEnroll exchanges a one-time connect token for machine credentials. This is the Daemon bootstrap endpoint:
-// it only accepts workspace-bound connect tokens, not user sessions; machine credentials appear only once in the response.
-func (s *Server) handleMachineEnroll(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	// The bootstrap endpoint also requires an idempotency key so transport retries are recognizable;
-	// responses containing machine credentials are not cached, so a replay returns conflict instead of reissuing them.
-	if _, ok := s.idempotencyKey(r); !ok {
-		s.fail(w, r, codeInvalidArgument, map[string]any{
-			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
-		})
-		return
-	}
-	var body machine.EnrollInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	result, err := s.Machines.Enroll(r.Context(), body, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, result)
-}
-
-// handleMachineHeartbeat receives periodic Daemon reports. The credential is a machine token, which is not interchangeable with a user session.
-func (s *Server) handleMachineHeartbeat(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
+func (s *Server) requireMachineIdemToken(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if !s.ready(w, r, s.Machines != nil) {
+		return "", false
 	}
 	if _, ok := s.idempotencyKey(r); !ok {
 		s.fail(w, r, codeInvalidArgument, map[string]any{
 			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
 		})
-		return
+		return "", false
 	}
 	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
 	if !ok {
 		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "machine_token_missing"})
+		return "", false
+	}
+	return token, true
+}
+
+// handleMachineEnroll exchanges a one-time connect token for machine credentials.
+func (s *Server) handleMachineEnroll(w http.ResponseWriter, r *http.Request) {
+	if !s.ready(w, r, s.Machines != nil) {
 		return
 	}
-	var body machine.HeartbeatInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	if _, ok := s.idempotencyKey(r); !ok {
+		s.fail(w, r, codeInvalidArgument, map[string]any{
+			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
+		})
+		return
+	}
+	body, ok := decodeJSON[machine.EnrollInput](s, w, r)
+	if !ok {
+		return
+	}
+	result, err := s.Machines.Enroll(r.Context(), body, requestMeta(r))
+	s.respondCreated(w, r, result, err)
+}
+
+// handleMachineHeartbeat receives periodic Daemon reports authenticated by machine token.
+func (s *Server) handleMachineHeartbeat(w http.ResponseWriter, r *http.Request) {
+	token, ok := s.requireMachineIdemToken(w, r)
+	if !ok {
+		return
+	}
+	body, ok := decodeJSON[machine.HeartbeatInput](s, w, r)
+	if !ok {
 		return
 	}
 	result, err := s.Machines.Heartbeat(r.Context(), token, body, requestMeta(r))
@@ -70,362 +66,186 @@ func (s *Server) handleMachineHeartbeat(w http.ResponseWriter, r *http.Request) 
 			result.VirtualDesktopPool = desired
 		}
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	s.respondJSON(w, r, http.StatusOK, result)
 }
 
-// handleClaimSkillProbe lets a Daemon claim a runtime skill probe request; requested=false when there is none.
+// handleClaimSkillProbe lets a Daemon claim a runtime skill probe request.
 func (s *Server) handleClaimSkillProbe(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if _, ok := s.idempotencyKey(r); !ok {
-		s.fail(w, r, codeInvalidArgument, map[string]any{
-			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
-		})
-		return
-	}
-	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+	token, ok := s.requireMachineIdemToken(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "machine_token_missing"})
 		return
 	}
 	result, err := s.Machines.ClaimSkillProbe(r.Context(), token)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	s.respondOK(w, r, result, err)
 }
 
-// handleReportSkillProbe stores the skill snapshot a Daemon reports from an on-demand probe.
+// handleReportSkillProbe stores the skill snapshot reported from an on-demand probe.
 func (s *Server) handleReportSkillProbe(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if _, ok := s.idempotencyKey(r); !ok {
-		s.fail(w, r, codeInvalidArgument, map[string]any{
-			"field": "Idempotency-Key", "reason": "missing_or_invalid_idempotency_key",
-		})
-		return
-	}
-	token, ok := auth.BearerToken(r.Header.Get("Authorization"))
+	token, ok := s.requireMachineIdemToken(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, map[string]any{"reason": "machine_token_missing"})
 		return
 	}
-	var body machine.SkillProbeReport
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[machine.SkillProbeReport](s, w, r)
+	if !ok {
 		return
 	}
-	if err := s.Machines.ReportSkillProbe(r.Context(), token, body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Machines.ReportSkillProbe(r.Context(), token, body))
 }
 
-// handleListMachines returns the workspace's machine registrations; readable by any member, credentials are never echoed.
+// handleListMachines returns the workspace's machine registrations.
 func (s *Server) handleListMachines(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	items, err := s.Machines.List(r.Context(), pathParam(r, "workspace_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	start, end, ok := s.pageSlice(w, r, len(items))
+	wsID, _, ok := s.guard(w, r, s.Machines != nil, "")
 	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items[start:end])
+	items, err := s.Machines.List(r.Context(), wsID)
+	respondPaged(s, w, r, items, err)
 }
 
-// handleCreateConnectToken creates a time-limited, workspace-bound connect token (admin permission).
+// handleCreateConnectToken creates a time-limited, workspace-bound connect token.
 func (s *Server) handleCreateConnectToken(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineConnect)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineConnect, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Machines.CreateConnectToken(r.Context(), pathParam(r, "workspace_id"),
-		principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, result)
+	result, err := s.Machines.CreateConnectToken(r.Context(), wsID, principal.UserID, requestMeta(r))
+	s.respondCreated(w, r, result, err)
 }
 
 // handleGetLocalRuntimeStatus reports the control-plane enrollment/revocation state of the caller's desktop device.
 func (s *Server) handleGetLocalRuntimeStatus(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermLocalRuntime)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermLocalRuntime, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
 	target := machine.LocalRuntimeTarget{
 		MachineID: r.URL.Query().Get("machine_id"),
 		DeviceID:  r.URL.Query().Get("device_id"),
 	}
-	result, err := s.Machines.LocalRuntimeStatusFor(r.Context(), pathParam(r, "workspace_id"), principal.UserID, target)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.LocalRuntimeStatusFor(r.Context(), wsID, principal.UserID, target)
+	s.respondOK(w, r, result, err)
 }
 
-// handleCreateLocalRuntimeToken issues a one-time token for the Daemon bundled with the desktop app.
-// Any member with the local-runtime permission can turn on their own computer; it never reveals
-// another user's device and only binds the caller.
+// handleCreateLocalRuntimeToken issues a one-time token for the caller's desktop Daemon.
 func (s *Server) handleCreateLocalRuntimeToken(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermLocalRuntime)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermLocalRuntime, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body struct {
+	type localTargetBody struct {
 		MachineID string `json:"machine_id"`
 		DeviceID  string `json:"device_id"`
 	}
-	if err := decodeOptionalBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeOptionalJSON[localTargetBody](s, w, r)
+	if !ok {
 		return
 	}
 	target := machine.LocalRuntimeTarget{
-		MachineID: strings.TrimSpace(body.MachineID),
-		DeviceID:  strings.TrimSpace(body.DeviceID),
+		MachineID: firstNonEmpty(strings.TrimSpace(body.MachineID), strings.TrimSpace(r.URL.Query().Get("machine_id"))),
+		DeviceID:  firstNonEmpty(strings.TrimSpace(body.DeviceID), strings.TrimSpace(r.URL.Query().Get("device_id"))),
 	}
-	if target.MachineID == "" {
-		target.MachineID = strings.TrimSpace(r.URL.Query().Get("machine_id"))
-	}
-	if target.DeviceID == "" {
-		target.DeviceID = strings.TrimSpace(r.URL.Query().Get("device_id"))
-	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Machines.CreateLocalRuntimeTokenFor(r.Context(), pathParam(r, "workspace_id"),
-		principal.UserID, target, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, result)
+	result, err := s.Machines.CreateLocalRuntimeTokenFor(r.Context(), wsID, principal.UserID, target, requestMeta(r))
+	s.respondCreated(w, r, result, err)
 }
 
 // handleDisconnectLocalRuntime disconnects the caller's targeted desktop device from this workspace.
 func (s *Server) handleDisconnectLocalRuntime(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermLocalRuntime)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermLocalRuntime, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
 	target := machine.LocalRuntimeTarget{
 		MachineID: r.URL.Query().Get("machine_id"),
 		DeviceID:  r.URL.Query().Get("device_id"),
 	}
-	result, err := s.Machines.DisconnectLocalRuntimeTarget(r.Context(), pathParam(r, "workspace_id"),
-		principal.UserID, target, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.DisconnectLocalRuntimeTarget(r.Context(), wsID, principal.UserID, target, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleRequestToolProbe asks the machine to re-detect its tool catalog (the model picker refresh button).
-// It only marks the request; the result still arrives with the Daemon's next heartbeat.
+// handleRequestToolProbe asks the machine to re-detect its tool catalog on its next heartbeat.
 func (s *Server) handleRequestToolProbe(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Machines != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if err := s.Machines.RequestToolProbe(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "machine_id")); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, map[string]any{"requested": true})
+	err := s.Machines.RequestToolProbe(r.Context(), wsID, pathParam(r, "machine_id"))
+	s.respondAccepted(w, r, map[string]any{"requested": true}, err)
 }
 
-// handleRevokeMachine removes the platform binding; it does not destroy the real machine or affect other workspaces' registrations on it.
+// handleRevokeMachine removes the platform binding for a machine in this workspace.
 func (s *Server) handleRevokeMachine(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineRevoke)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineRevoke, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Machines.Revoke(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "machine_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.Revoke(r.Context(), wsID, pathParam(r, "machine_id"), principal.UserID, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleRestoreMachine lifts an administrative revocation block on a desktop machine so its owner can reconnect.
+// handleRestoreMachine lifts an administrative revocation block on a desktop machine.
 func (s *Server) handleRestoreMachine(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineRevoke)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineRevoke, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Machines.Restore(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "machine_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.Restore(r.Context(), wsID, pathParam(r, "machine_id"), principal.UserID, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleRenameMachine changes the machine's display name only; the hostname and real machine are unchanged.
+// handleRenameMachine updates the machine's display name only.
 func (s *Server) handleRenameMachine(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineRename)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineRename, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	var body struct {
+	type renameBody struct {
 		Name string `json:"name"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[renameBody](s, w, r)
+	if !ok {
 		return
 	}
-	result, err := s.Machines.Rename(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "machine_id"), body.Name, principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.Rename(r.Context(), wsID, pathParam(r, "machine_id"), body.Name, principal.UserID, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleRequestMachineUpdate writes the desired Daemon version (bulk or single machine).
-//
-// Requires infra.machine.update (admin) because it restarts the daemon on target machines.
-// Results are returned per machine with accept/skip reasons, not a vague overall success.
+// handleRequestMachineUpdate writes the desired Daemon version for one or more machines.
 func (s *Server) handleRequestMachineUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineUpdate)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineUpdate, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[machine.UpdateRequest](s, w, r)
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	var body machine.UpdateRequest
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	result, err := s.Machines.RequestUpdate(r.Context(), pathParam(r, "workspace_id"),
-		principal.UserID, body, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.RequestUpdate(r.Context(), wsID, principal.UserID, body, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleGetMachineUpdate returns the bulk operation and per-machine progress; member-readable, same level as the machine list.
+// handleGetMachineUpdate returns the bulk update operation and per-machine progress.
 func (s *Server) handleGetMachineUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, _, ok := s.guard(w, r, s.Machines != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	result, err := s.Machines.GetUpdateOperation(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "operation_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.GetUpdateOperation(r.Context(), wsID, pathParam(r, "operation_id"))
+	s.respondOK(w, r, result, err)
 }
 
-// handleCancelMachineUpdate withdraws targets not yet activated; activated machines can only be recovered by rollback, so cancellation is not faked.
+// handleCancelMachineUpdate withdraws targets not yet activated.
 func (s *Server) handleCancelMachineUpdate(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, v1.PermMachineUpdate)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermMachineUpdate, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Machines.CancelUpdateOperation(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "operation_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Machines.CancelUpdateOperation(r.Context(), wsID, pathParam(r, "operation_id"), principal.UserID, requestMeta(r))
+	s.respondOK(w, r, result, err)
 }
 
-// handleMachineArtifact streams the artifact for the current pinned release using machine credentials.
-//
-// Separate from /install/artifacts: that path accepts one-time connect tokens, this one registered machines;
-// both share the same pinned version and allowlist, there is no second artifact source.
+// handleMachineArtifact streams the pinned release artifact using machine credentials.
 func (s *Server) handleMachineArtifact(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil || s.Installs == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Machines != nil && s.Installs != nil) {
 		return
 	}
 	credential, err := s.requireMachineCredential(r)
@@ -433,13 +253,9 @@ func (s *Server) handleMachineArtifact(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	osName := pathParam(r, "os")
-	arch := pathParam(r, "arch")
+	osName, arch := pathParam(r, "os"), pathParam(r, "arch")
 	if osName != credential.OS || arch != credential.Arch {
-		// A machine may only fetch its own platform's artifact: cross-platform downloads would mask registration errors.
-		s.fail(w, r, codeInvalidArgument, map[string]any{
-			"field": "platform", "reason": "platform_mismatch",
-		})
+		s.fail(w, r, codeInvalidArgument, map[string]any{"field": "platform", "reason": "platform_mismatch"})
 		return
 	}
 	artifact, err := s.Installs.ArtifactForUpdate(r.Context(), osName, arch)
@@ -451,16 +267,10 @@ func (s *Server) handleMachineArtifact(w http.ResponseWriter, r *http.Request) {
 	serveArtifact(w, r, artifact, false)
 }
 
-// handleGetMachineUpdateTarget returns this workspace's Daemon convergence target and threshold (member-readable).
+// handleGetMachineUpdateTarget returns this workspace's Daemon convergence target and threshold.
 func (s *Server) handleGetMachineUpdateTarget(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if _, _, ok := s.guard(w, r, s.Machines != nil, v1.PermInfraRead); !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, s.Machines.UpdateTargetInfo())
+	s.respondJSON(w, r, http.StatusOK, s.Machines.UpdateTargetInfo())
 }

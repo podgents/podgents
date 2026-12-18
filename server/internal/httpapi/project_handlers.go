@@ -9,217 +9,112 @@ import (
 
 // handleListProjects returns workspace projects with their linked app IDs and visible topics.
 func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
-	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	// The archived list is a separate view; the default list only carries projects in use.
-	archived := r.URL.Query().Get("archived") == "true"
-	items, err := s.Topics.Projects().List(r.Context(), pathParam(r, "workspace_id"), principal.UserID, archived)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	start, end, ok := s.pageSlice(w, r, len(items))
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectRead)
 	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items[start:end])
+	items, err := s.Topics.Projects().List(r.Context(), wsID, principal.UserID, r.URL.Query().Get("archived") == "true")
+	respondPaged(s, w, r, items, err)
 }
 
 // handleListWorkspaceLinks returns the public link candidates recorded for the workspace.
 func (s *Server) handleListWorkspaceLinks(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	items, err := s.Topics.Projects().ListLinks(r.Context(), pathParam(r, "workspace_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	items, err := s.Topics.Projects().ListLinks(r.Context(), wsID, principal.UserID)
+	s.respondOK(w, r, items, err)
 }
 
 // handleCreateProject creates a project.
 func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[topic.ProjectWrite](s, w, r)
+	if !ok {
 		return
 	}
-	var body topic.ProjectWrite
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().Create(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, item)
+	item, err := s.Topics.Projects().Create(r.Context(), wsID, principal.UserID, body, requestMeta(r))
+	s.respondCreated(w, r, item, err)
 }
 
 // handleGetProject returns project details: description, linked apps, and visible topics.
 func (s *Server) handleGetProject(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().Get(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Topics.Projects().Get(r.Context(), wsID, pathParam(r, "project_id"), principal.UserID)
+	s.respondOK(w, r, item, err)
 }
 
 // handleUpdateProject updates project properties and optionally replaces linked apps atomically.
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
+	ifMatch, ok := s.parseIfMatch(w, r)
+	if !ok {
 		return
 	}
-	ifMatch, err := ifMatchVersion(r)
-	if err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[topic.ProjectWrite](s, w, r)
+	if !ok {
 		return
 	}
-	var body topic.ProjectWrite
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().Update(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), principal.UserID, body, ifMatch, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Topics.Projects().Update(r.Context(), wsID, pathParam(r, "project_id"), principal.UserID, body, ifMatch, requestMeta(r))
+	s.respondOK(w, r, item, err)
 }
 
-// handleArchiveProject archives a project or restores it; linked apps and topics are untouched.
+// handleArchiveProject archives a project or restores it.
 func (s *Server) handleArchiveProject(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body struct {
+	type archiveBody struct {
 		Archived *bool `json:"archived"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[archiveBody](s, w, r)
+	if !ok {
 		return
 	}
 	if body.Archived == nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "archived"}))
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().SetArchived(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), principal.UserID, *body.Archived, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Topics.Projects().SetArchived(r.Context(), wsID, pathParam(r, "project_id"), principal.UserID, *body.Archived, requestMeta(r))
+	s.respondOK(w, r, item, err)
 }
 
-// handleDeleteProject deletes the project link; the actual apps and topics are kept.
+// handleDeleteProject deletes the project link without removing linked apps or topics.
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Topics.Projects().Delete(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), principal.UserID, requestMeta(r)); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Topics.Projects().Delete(r.Context(), wsID, pathParam(r, "project_id"), principal.UserID, requestMeta(r)))
 }
 
-// handleLinkProjectApp links an app; the app catalog checks existence and authorization.
+// handleLinkProjectApp links an app to a project.
 func (s *Server) handleLinkProjectApp(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().LinkApp(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), pathParam(r, "app_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Topics.Projects().LinkApp(r.Context(), wsID, pathParam(r, "project_id"), pathParam(r, "app_id"), principal.UserID, requestMeta(r))
+	s.respondOK(w, r, item, err)
 }
 
-// handleUnlinkProjectApp removes the link; the app itself is not deleted or reset.
+// handleUnlinkProjectApp unlinks an app from a project.
 func (s *Server) handleUnlinkProjectApp(w http.ResponseWriter, r *http.Request) {
-	if s.Topics == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Topics != nil, v1.PermProjectManage)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermProjectManage, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Topics.Projects().UnlinkApp(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "project_id"), pathParam(r, "app_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Topics.Projects().UnlinkApp(r.Context(), wsID, pathParam(r, "project_id"), pathParam(r, "app_id"), principal.UserID, requestMeta(r))
+	s.respondOK(w, r, item, err)
 }
