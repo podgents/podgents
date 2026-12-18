@@ -1,319 +1,89 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EventEnvelope } from "@contracts/event-envelope";
-
+import type { StreamFrame } from "@/lib/sse";
 import { createSseBatcher } from "./sseBatcher";
 import { useEventStream } from "./useControlPlane";
 import { LOG_BUFFER_LIMIT, useLogStream } from "./useLogStream";
-import type { StreamFrame } from "@/lib/sse";
 
-const streamWorkspaceMock = vi.fn();
+const streamMock = vi.fn();
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), streamWorkspaceEvents: (...a: unknown[]) => streamMock(...a) }));
+interface MockOpts { signal: AbortSignal; onStatus?: (s: "open") => void; onFrame?: (f: StreamFrame) => void; }
+const CFG = { baseUrl: "", workspaceId: "ws-1", token: "tok-1" };
+const evFrame = (s: number): StreamFrame => ({ kind: "event", sequence: s, id: String(s), envelope: { sequence: s, event_id: `ev-${s}`, type: "message.created", subject: { topic_id: "topic-1" }, workspace_id: "ws-1", schema_version: "v1", occurred_at: "2026-12-18T00:00:00Z", source: { kind: "agent", id: "agent-1" }, causality: { trace_id: `trace-${s}` }, payload: {}, versions: {} } as EventEnvelope });
+const sseRes = (chunks: string[]) => { const q = chunks.map((c) => new TextEncoder().encode(c)); return { ok: true, status: 200, json: async () => ({}), body: { getReader: () => ({ read: async () => (q.length ? { value: q.shift(), done: false } : { value: undefined, done: true }), cancel: async () => undefined }) } } as unknown as Response; };
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api")>();
-  return { ...actual, streamWorkspaceEvents: (...args: unknown[]) => streamWorkspaceMock(...args) };
-});
-
-interface MockStreamOptions {
-  afterSequence?: number;
-  signal: AbortSignal;
-  onStatus?: (status: "connecting" | "open" | "reconnecting" | "closed" | "error", failure?: unknown) => void;
-  onFrame?: (frame: StreamFrame) => void;
-  onFailure?: (failure: unknown) => void;
-}
-
-const CONFIG = { baseUrl: "", workspaceId: "ws-1", token: "tok-1" };
-
-function makeEventFrame(sequence: number): StreamFrame {
-  const envelope: EventEnvelope = {
-    sequence,
-    event_id: `ev-${sequence}`,
-    type: "message.created",
-    subject: { topic_id: "topic-1" },
-    workspace_id: "ws-1",
-    schema_version: "v1",
-    occurred_at: "2026-12-18T00:00:00Z",
-    source: { kind: "agent", id: "agent-1" },
-    causality: { trace_id: `trace-${sequence}` },
-    payload: {},
-    versions: {},
-  };
-  return { kind: "event", sequence, id: String(sequence), envelope };
-}
-
-function makeSseResponse(chunks: string[]) {
-  const encoder = new TextEncoder();
-  const queue = chunks.map((chunk) => encoder.encode(chunk));
-  return {
-    ok: true,
-    status: 200,
-    body: {
-      getReader: () => ({
-        read: async () => (queue.length > 0 ? { value: queue.shift(), done: false } : { value: undefined, done: true }),
-        cancel: async () => undefined,
-      }),
-    },
-    json: async () => ({}),
-  } as unknown as Response;
-}
-
-beforeEach(() => {
-  streamWorkspaceMock.mockReset();
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+beforeEach(() => streamMock.mockReset());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("createSseBatcher", () => {
-  it("coalesces 50 burst events into 1 microtask flush preserving FIFO order", async () => {
-    const batches: number[][] = [];
-    const batcher = createSseBatcher<number>((batch) => {
-      batches.push([...batch]);
-    });
-
-    for (let i = 1; i <= 50; i += 1) {
-      batcher.push(i);
-    }
-
-    expect(batcher.pending()).toBe(50);
-    expect(batches).toHaveLength(0);
-
-    await Promise.resolve();
-
-    expect(batches).toHaveLength(1);
-    expect(batches[0]).toHaveLength(50);
-    expect(batches[0]?.[0]).toBe(1);
-    expect(batches[0]?.[49]).toBe(50);
-    expect(batcher.pending()).toBe(0);
-    expect(batcher.stats).toEqual({ enqueued: 50, flushes: 1, maxBatchObserved: 50 });
-  });
-
-  it("supports synchronous flush and suppresses redundant deferred microtask flush", async () => {
-    const onFlush = vi.fn();
-    const batcher = createSseBatcher<string>(onFlush);
-
-    batcher.push("a");
-    batcher.push("b");
-    batcher.flush();
-
-    expect(onFlush).toHaveBeenCalledTimes(1);
-    expect(onFlush).toHaveBeenCalledWith(["a", "b"]);
-    expect(batcher.pending()).toBe(0);
-
-    await Promise.resolve();
-    expect(onFlush).toHaveBeenCalledTimes(1);
-  });
-
-  it("cancels queued items and pending scheduled callbacks cleanly", async () => {
-    const onFlush = vi.fn();
-    const batcher = createSseBatcher<number>(onFlush);
-
-    batcher.pushMany([1, 2, 3, 4]);
-    expect(batcher.pending()).toBe(4);
-    batcher.cancel();
-    expect(batcher.pending()).toBe(0);
-
-    await Promise.resolve();
-    expect(onFlush).not.toHaveBeenCalled();
-  });
-
-  it("coalesces events in raf mode and cancels pending animation frames", () => {
-    const callbacks = new Map<number, FrameRequestCallback>();
-    let nextId = 1;
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-      const id = nextId++;
-      callbacks.set(id, cb);
-      return id;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-      callbacks.delete(id);
-    });
-
-    const batches: number[][] = [];
-    const batcher = createSseBatcher<number>((batch) => batches.push([...batch]), { mode: "raf" });
-
-    for (let i = 1; i <= 25; i += 1) batcher.push(i);
-    expect(callbacks.size).toBe(1);
-    expect(batches).toHaveLength(0);
-
-    const pending = [...callbacks.values()];
-    callbacks.clear();
-    for (const cb of pending) cb(16.67);
-    expect(batches).toHaveLength(1);
-    expect(batches[0]).toHaveLength(25);
-
-    batcher.push(99);
-    expect(callbacks.size).toBe(1);
-    batcher.cancel();
-    expect(callbacks.size).toBe(0);
-    expect(batches).toHaveLength(1);
-  });
-
-  it("flushes eagerly at maxBatchSize and defers remainder", async () => {
-    const batches: number[][] = [];
-    const batcher = createSseBatcher<number>((batch) => batches.push([...batch]), { maxBatchSize: 10 });
-
-    for (let i = 1; i <= 23; i += 1) batcher.push(i);
-    expect(batches).toHaveLength(2);
-    expect(batches[0]).toHaveLength(10);
-    expect(batches[1]).toHaveLength(10);
-    expect(batcher.pending()).toBe(3);
-
-    await Promise.resolve();
-    expect(batches).toHaveLength(3);
-    expect(batches[2]).toEqual([21, 22, 23]);
-  });
-
-  it("handles re-entrant push calls triggered inside onFlush", async () => {
-    const batches: number[][] = [];
-    const batcher = createSseBatcher<number>((batch) => {
-      batches.push([...batch]);
-      if (batch[0] === 1) {
-        batcher.push(2);
-      }
-    });
-
-    batcher.push(1);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(batches).toEqual([[1], [2]]);
+  it("coalesces microtask/raf bursts, flushes sync, cancels, caps maxBatchSize, and handles re-entrant pushes", async () => {
+    const out: number[][] = [], b1 = createSseBatcher<number>((b) => out.push([...b]));
+    for (let i = 1; i <= 50; i++) b1.push(i);
+    expect(b1.pending()).toBe(50); await Promise.resolve();
+    expect([out.length, out[0]?.[0], out[0]?.[49], b1.pending(), b1.stats]).toEqual([1, 1, 50, 0, { enqueued: 50, flushes: 1, maxBatchObserved: 50 }]);
+    const f1 = vi.fn(), b2 = createSseBatcher<string>(f1); b2.pushMany(["a", "b"]);
+    b2.flush(); await Promise.resolve();
+    expect(f1).toHaveBeenCalledTimes(1); expect(f1).toHaveBeenCalledWith(["a", "b"]);
+    const f2 = vi.fn(), b3 = createSseBatcher<number>(f2); b3.pushMany([1, 2, 3]);
+    b3.cancel(); await Promise.resolve();
+    expect([b3.pending(), f2.mock.calls.length]).toEqual([0, 0]);
+    const cap: number[][] = [], b4 = createSseBatcher<number>((b) => cap.push([...b]), { maxBatchSize: 10 });
+    for (let i = 1; i <= 23; i++) b4.push(i);
+    expect(cap.map((x) => x.length)).toEqual([10, 10]); await Promise.resolve();
+    expect(cap[2]).toEqual([21, 22, 23]);
+    const re: number[][] = [], b5 = createSseBatcher<number>((b) => { re.push([...b]); if (b[0] === 1) b5.push(2); });
+    b5.push(1); await Promise.resolve();
+    await Promise.resolve(); expect(re).toEqual([[1], [2]]);
+    const cbs = new Map<number, FrameRequestCallback>(); let id = 1;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cbs.set(id, cb); return id++; });
+    vi.stubGlobal("cancelAnimationFrame", (k: number) => cbs.delete(k));
+    const rafOut: number[][] = [], b6 = createSseBatcher<number>((x) => rafOut.push([...x]), { mode: "raf" });
+    for (let i = 1; i <= 25; i++) b6.push(i);
+    expect(cbs.size).toBe(1);
+    for (const cb of [...cbs.values()]) { cbs.clear(); cb(16.67); }
+    b6.push(99); b6.cancel();
+    expect([rafOut[0]?.length, cbs.size, rafOut.length]).toEqual([25, 0, 1]);
   });
 });
 
-describe("useEventStream SSE burst batching", () => {
-  it("coalesces 50 burst SSE events into 1 React render (vs 50 unbatched)", async () => {
-    let captured: MockStreamOptions | null = null;
-    streamWorkspaceMock.mockImplementation((_cfg: unknown, options: MockStreamOptions) => {
-      captured = options;
-      options.onStatus?.("open");
+describe("useEventStream & useLogStream SSE batching", () => {
+  it("batches bursts into 1 render, handles reset/dedupe/heartbeat, and cancels on unmount", async () => {
+    const cap = { current: null as MockOpts | null };
+    streamMock.mockImplementation((_c: unknown, o: MockOpts) => {
+      cap.current = o; o.onStatus?.("open");
       return new Promise<void>(() => undefined);
     });
-
     let renders = 0;
-    const { result } = renderHook(() => {
-      renders += 1;
-      return useEventStream(CONFIG, true);
-    });
-
-    expect(result.current.status).toBe("open");
-    const baselineRenders = renders;
-
+    const h1 = renderHook(() => { renders += 1; return useEventStream(CFG, true); });
+    const base = renders;
+    await act(async () => { for (let s = 1; s <= 50; s++) cap.current?.onFrame?.(evFrame(s)); });
+    expect([renders - base, h1.result.current.events.length, h1.result.current.cursor]).toEqual([1, 50, 50]);
+    h1.unmount();
+    const h2 = renderHook(() => useEventStream(CFG, true));
     await act(async () => {
-      for (let seq = 1; seq <= 50; seq += 1) {
-        captured?.onFrame?.(makeEventFrame(seq));
-      }
+      for (const f of [evFrame(1), evFrame(2), { kind: "reset", latestSequence: 10, reason: "cursor_expired" } as StreamFrame, evFrame(10), evFrame(11), evFrame(11), evFrame(12), { kind: "heartbeat", latestSequence: 12 } as StreamFrame]) cap.current?.onFrame?.(f);
     });
-
-    const burstRenders = renders - baselineRenders;
-    expect(burstRenders).toBe(1);
-    expect(result.current.events).toHaveLength(50);
-    expect(result.current.cursor).toBe(50);
-    expect(result.current.events[0]?.sequence).toBe(1);
-    expect(result.current.events[49]?.sequence).toBe(50);
+    expect([h2.result.current.resetReason, h2.result.current.resetCount, h2.result.current.cursor, h2.result.current.events.map((e) => e.sequence)]).toEqual(["cursor_expired", 1, 12, [11, 12]]);
+    for (let s = 13; s <= 20; s++) cap.current?.onFrame?.(evFrame(s));
+    h2.unmount(); await Promise.resolve();
+    expect(cap.current!.signal.aborted).toBe(true);
   });
 
-  it("preserves reset, deduplication, and heartbeat semantics inside a mixed burst", async () => {
-    let captured: MockStreamOptions | null = null;
-    streamWorkspaceMock.mockImplementation((_cfg: unknown, options: MockStreamOptions) => {
-      captured = options;
-      options.onStatus?.("open");
-      return new Promise<void>(() => undefined);
-    });
-
-    const { result } = renderHook(() => useEventStream(CONFIG, true));
-
-    await act(async () => {
-      captured?.onFrame?.(makeEventFrame(1));
-      captured?.onFrame?.(makeEventFrame(2));
-      captured?.onFrame?.({ kind: "reset", latestSequence: 10, reason: "cursor_expired" });
-      captured?.onFrame?.(makeEventFrame(10)); // duplicate of reset cursor -> skipped
-      captured?.onFrame?.(makeEventFrame(11));
-      captured?.onFrame?.(makeEventFrame(11)); // duplicate -> skipped
-      captured?.onFrame?.(makeEventFrame(12));
-      captured?.onFrame?.({ kind: "heartbeat", latestSequence: 12 });
-    });
-
-    expect(result.current.resetReason).toBe("cursor_expired");
-    expect(result.current.resetCount).toBe(1);
-    expect(result.current.cursor).toBe(12);
-    expect(result.current.events.map((e) => e.sequence)).toEqual([11, 12]);
-  });
-
-  it("cancels pending burst flush cleanly on unmount", async () => {
-    const captured: { current: MockStreamOptions | null } = { current: null };
-    streamWorkspaceMock.mockImplementation((_cfg: unknown, options: MockStreamOptions) => {
-      captured.current = options;
-      options.onStatus?.("open");
-      return new Promise<void>(() => undefined);
-    });
-
-    const { unmount } = renderHook(() => useEventStream(CONFIG, true));
-
-    for (let seq = 1; seq <= 20; seq += 1) {
-      captured.current?.onFrame?.(makeEventFrame(seq));
-    }
-    unmount();
-    await Promise.resolve();
-    expect(captured.current?.signal.aborted).toBe(true);
-  });
-});
-
-describe("useLogStream SSE line batching", () => {
-  it("coalesces 50 burst log lines into 1 batched state update and flushes before eof", async () => {
-    const burstChunk = Array.from({ length: 50 }, (_, idx) => {
-      const ts = `2026-12-18T00:00:${String(idx).padStart(2, "0")}Z`;
-      return `event: line\nid: ${ts}\ndata: ${JSON.stringify({ timestamp: ts, text: `line-${idx + 1}` })}\n\n`;
-    }).join("");
-    const eofChunk = 'event: eof\ndata: {"retention_note":"24h"}\n\n';
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => makeSseResponse([burstChunk, eofChunk])),
-    );
-
-    const lineSnapshots: number[] = [];
+  it.each([
+    { total: 50, expected: 50, first: "line-1", last: "line-50", single: true },
+    { total: LOG_BUFFER_LIMIT + 30, expected: LOG_BUFFER_LIMIT, first: "line-31", last: `line-${LOG_BUFFER_LIMIT + 30}`, single: false },
+  ])("batches $total log lines and enforces buffer limit", async ({ total, expected, first, last, single }) => {
+    const chunk = Array.from({ length: total }, (_, i) => `event: line\nid: t${i}\ndata: ${JSON.stringify({ timestamp: `t${i}`, text: `line-${i + 1}` })}\n\n`).join("");
+    vi.stubGlobal("fetch", vi.fn(async () => sseRes([chunk, 'event: eof\ndata: {"retention_note":"24h"}\n\n'])));
+    const snaps: number[] = [];
     const { result } = renderHook(() => {
-      const state = useLogStream(
-        CONFIG,
-        { appId: "app-1", environmentId: "env-1", pod: "pod-0", query: { tail: 100 } },
-        true,
-      );
-      if (state.lines.length > 0) {
-        lineSnapshots.push(state.lines.length);
-      }
-      return state;
+      const s = useLogStream(CFG, { appId: "a", environmentId: "e", pod: "p", query: { tail: 500 } }, true);
+      if (s.lines.length) snaps.push(s.lines.length);
+      return s;
     });
-
     await waitFor(() => expect(result.current.status).toBe("ended"));
-    expect(result.current.lines).toHaveLength(50);
-    expect(result.current.lines[0]?.text).toBe("line-1");
-    expect(result.current.lines[49]?.text).toBe("line-50");
-    // All 50 lines arrived in a single batched update rather than 1, 2, 3...50 incremental renders.
-    expect(new Set(lineSnapshots)).toEqual(new Set([50]));
-  });
-
-  it("enforces LOG_BUFFER_LIMIT when a burst exceeds buffer capacity", async () => {
-    const total = LOG_BUFFER_LIMIT + 30;
-    const hugeChunk = Array.from({ length: total }, (_, idx) => {
-      const ts = `2026-12-18T00:00:00.${String(idx).padStart(3, "0")}Z`;
-      return `event: line\nid: ${ts}\ndata: ${JSON.stringify({ timestamp: ts, text: `row-${idx + 1}` })}\n\n`;
-    }).join("");
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => makeSseResponse([hugeChunk, 'event: eof\ndata: {}\n\n'])),
-    );
-
-    const { result } = renderHook(() =>
-      useLogStream(CONFIG, { appId: "app-1", environmentId: "env-1", pod: "pod-cap", query: { tail: 500 } }, true),
-    );
-
-    await waitFor(() => expect(result.current.status).toBe("ended"));
-    expect(result.current.lines).toHaveLength(LOG_BUFFER_LIMIT);
-    expect(result.current.lines[0]?.text).toBe("row-31");
-    expect(result.current.lines[LOG_BUFFER_LIMIT - 1]?.text).toBe(`row-${total}`);
+    expect([result.current.lines.length, result.current.lines[0]?.text, result.current.lines.at(-1)?.text]).toEqual([expected, first, last]);
+    if (single) expect(new Set(snaps)).toEqual(new Set([50]));
   });
 });

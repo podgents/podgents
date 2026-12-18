@@ -2,6 +2,7 @@ import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:z
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
+import ts from "typescript";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
@@ -14,6 +15,64 @@ const apiTarget = process.env.PODGENTS_API_TARGET ?? "http://127.0.0.1:8080";
 
 const COMPRESSIBLE_EXTS = new Set([".js", ".mjs", ".css", ".svg", ".html", ".json"]);
 const MIN_COMPRESS_BYTES = 512;
+
+const LOCALE_VIRTUAL_PREFIX = "virtual:podgents-locale/";
+const LOCALE_RESOLVED_PREFIX = "\0virtual:podgents-locale/";
+const PAIRS_DIR = fileURLToPath(new URL("./src/lib/messages/catalog/pairs", import.meta.url));
+
+/** Compiles paired [en, zh-CN] message tables into isolated per-locale virtual chunks. */
+function localeSplitPlugin(): Plugin {
+  let cachedMtime = -1;
+  let cachedTables: { en: Record<string, string>; "zh-CN": Record<string, string> } | null = null;
+
+  const loadTables = (watch?: (file: string) => void) => {
+    const files = readdirSync(PAIRS_DIR).filter((name) => name.endsWith(".ts")).sort();
+    let maxMtime = 0;
+    for (const file of files) {
+      const full = join(PAIRS_DIR, file);
+      watch?.(full);
+      const mtime = statSync(full).mtimeMs;
+      if (mtime > maxMtime) maxMtime = mtime;
+    }
+    if (cachedTables && cachedMtime === maxMtime) return cachedTables;
+
+    const en: Record<string, string> = {};
+    const zhCN: Record<string, string> = {};
+    for (const file of files) {
+      const source = readFileSync(join(PAIRS_DIR, file), "utf8");
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+      });
+      const mod: { exports: Record<string, Record<string, readonly [string, string]>> } = { exports: {} };
+      new Function("exports", "module", outputText)(mod.exports, mod);
+      for (const table of Object.values(mod.exports)) {
+        for (const [key, pair] of Object.entries(table)) {
+          en[key] = pair[0];
+          zhCN[key] = pair[1];
+        }
+      }
+    }
+    cachedMtime = maxMtime;
+    cachedTables = { en, "zh-CN": zhCN };
+    return cachedTables;
+  };
+
+  return {
+    name: "podgents-locale-split",
+    resolveId(id) {
+      if (id.startsWith(LOCALE_VIRTUAL_PREFIX)) return `\0${id}`;
+      return undefined;
+    },
+    load(id) {
+      if (!id.startsWith(LOCALE_RESOLVED_PREFIX)) return undefined;
+      const locale = id.slice(LOCALE_RESOLVED_PREFIX.length);
+      const tables = loadTables((file) => this.addWatchFile(file));
+      if (locale === "zh-CN") return `export const zhCN = ${JSON.stringify(tables["zh-CN"])};`;
+      if (locale === "en") return `export const en = ${JSON.stringify(tables.en)};`;
+      return undefined;
+    },
+  };
+}
 
 /** Generates Brotli-11 (.br) and Gzip-9 (.gz) sidecars for static web assets after build. */
 function precompressAssetsPlugin(): Plugin {
@@ -53,6 +112,8 @@ function precompressAssetsPlugin(): Plugin {
 }
 
 function manualChunks(id: string): string | undefined {
+  if (id === `${LOCALE_RESOLVED_PREFIX}en`) return "locale-en";
+  if (id === `${LOCALE_RESOLVED_PREFIX}zh-CN`) return "locale-zh-CN";
   const normalized = id.replace(/\\/g, "/");
   if (normalized.includes("/src/components/topics/blocks/mermaid/")) {
     return "mermaid-native";
@@ -110,7 +171,7 @@ function manualChunks(id: string): string | undefined {
 }
 
 export default defineConfig({
-  plugins: [react(), precompressAssetsPlugin()],
+  plugins: [localeSplitPlugin(), react(), precompressAssetsPlugin()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

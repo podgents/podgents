@@ -1,59 +1,26 @@
-/** Numeric formatting reused across sessions and runs: durations, tokens, file sizes, short identifiers. */
-
 export function formatDuration(ms: number | undefined | null): string {
   if (ms === undefined || ms === null || !Number.isFinite(ms) || ms <= 0) return "—";
   if (ms < 1000) return `${Math.round(ms)}ms`;
-  const totalSeconds = ms / 1000;
-  if (totalSeconds < 60) {
-    const value = totalSeconds >= 10 ? Math.round(totalSeconds) : Math.round(totalSeconds * 10) / 10;
-    return `${value}s`;
-  }
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = Math.round(totalSeconds % 60);
-  if (minutes < 60) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+  const s = ms / 1000;
+  if (s < 60) return `${s >= 10 ? Math.round(s) : Math.round(s * 10) / 10}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m ${String(Math.round(s % 60)).padStart(2, "0")}s` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
-
-export function formatTokens(value: number | undefined | null): string {
-  if (value === undefined || value === null || !Number.isFinite(value)) return "—";
-  if (value < 1000) return String(Math.round(value));
-  if (value < 1_000_000) return `${(value / 1000).toFixed(1)}k`;
-  return `${(value / 1_000_000).toFixed(2)}M`;
-}
-
-export function formatBytes(value: number | undefined | null): string {
-  if (value === undefined || value === null || !Number.isFinite(value)) return "—";
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(0)} KB`;
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** Digest: drop the algorithm prefix and keep the first 10 chars; callers show the full value in the title. */
-export function shortDigest(digest: string | undefined | null): string {
-  if (!digest) return "—";
-  const raw = digest.startsWith("sha256:") ? digest.slice("sha256:".length) : digest;
+export const formatTokens = (v: number | undefined | null) =>
+  v === undefined || v === null || !Number.isFinite(v) ? "—" : v < 1000 ? String(Math.round(v)) : v < 1_000_000 ? `${(v / 1000).toFixed(1)}k` : `${(v / 1_000_000).toFixed(2)}M`;
+export const formatBytes = (v: number | undefined | null) =>
+  v === undefined || v === null || !Number.isFinite(v) ? "—" : v < 1024 ? `${v} B` : v < 1_048_576 ? `${(v / 1024).toFixed(0)} KB` : `${(v / 1_048_576).toFixed(1)} MB`;
+export const shortDigest = (d: string | undefined | null) => {
+  if (!d) return "—";
+  const raw = d.startsWith("sha256:") ? d.slice(7) : d;
   return raw.length <= 10 ? raw : raw.slice(0, 10);
-}
-/** Usage totals: cache reads are part of input and are not counted twice. */
-export function usageTotal(usage: {
-  input_tokens?: number;
-  output_tokens?: number;
-  cache_read_tokens?: number;
-  cache_creation_tokens?: number;
-} | null | undefined): { input: number; cacheRead: number; cacheWrite: number; output: number; total: number } {
-  const inputRaw = usage?.input_tokens ?? 0;
-  const cacheRead = usage?.cache_read_tokens ?? 0;
-  const cacheWrite = usage?.cache_creation_tokens ?? 0;
-  const output = usage?.output_tokens ?? 0;
-  // Per the contract, `input_tokens` is the normalized input total (including cache reads), so they are not added again here.
-  const input = Math.max(inputRaw, cacheRead + cacheWrite);
+};
+export function usageTotal(u: { input_tokens?: number; output_tokens?: number; cache_read_tokens?: number; cache_creation_tokens?: number } | null | undefined) {
+  const cacheRead = u?.cache_read_tokens ?? 0, cacheWrite = u?.cache_creation_tokens ?? 0, output = u?.output_tokens ?? 0;
+  const input = Math.max(u?.input_tokens ?? 0, cacheRead + cacheWrite);
   return { input, cacheRead, cacheWrite, output, total: input + output };
 }
-
-/** Allocate widths proportionally for the token bar; returns all zeros when the total is 0. */
 export function usageShares(values: number[]): number[] {
-  const total = values.reduce((sum, value) => sum + value, 0);
-  if (total <= 0) return values.map(() => 0);
-  return values.map((value) => (value / total) * 100);
+  const total = values.reduce((s, v) => s + v, 0);
+  return total <= 0 ? values.map(() => 0) : values.map((v) => (v / total) * 100);
 }

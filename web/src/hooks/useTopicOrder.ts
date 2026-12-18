@@ -1,55 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
-
 import { EMPTY_TOPIC_ORDER, type TopicGroupKey, type TopicRailOrder } from "@/lib/topicRail";
+import { lsGet, lsSet } from "./useAsyncResource";
 
-/** Manual order lives in this browser, like read watermarks: it is a per-person preference, not workspace data. */
-const STORAGE_PREFIX = "podgents.topicOrder";
-
-function read(key: string): TopicRailOrder {
+const asStrings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+function readOrder(key: string): TopicRailOrder {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = lsGet(key);
     if (!raw) return EMPTY_TOPIC_ORDER;
-    const parsed = JSON.parse(raw) as Partial<TopicRailOrder>;
-    const list = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
-    return {
-      pinned: list(parsed.pinned),
-      active: list(parsed.active),
-      earlier: list(parsed.earlier),
-      savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : 0,
-    };
-  } catch {
-    return EMPTY_TOPIC_ORDER;
-  }
+    const p = JSON.parse(raw) as Partial<TopicRailOrder>;
+    return { pinned: asStrings(p.pinned), active: asStrings(p.active), earlier: asStrings(p.earlier), savedAt: typeof p.savedAt === "number" ? p.savedAt : 0 };
+  } catch { return EMPTY_TOPIC_ORDER; }
 }
 
-/**
- * Reads and writes the manual topic order for one person in one workspace.
- *
- * `savedAt` stamps every write, so rows that are quiet since then follow the order while
- * later replies still lift their topic to the top.
- */
+/** Persists per-user manual topic rail order in localStorage. */
 export function useTopicOrder(scope: string) {
-  const key = `${STORAGE_PREFIX}:${scope}`;
-  const [order, setOrder] = useState<TopicRailOrder>(() => read(key));
+  const key = `podgents.topicOrder:${scope}`;
+  const [order, setOrder] = useState<TopicRailOrder>(() => readOrder(key));
   const [scopedKey, setScopedKey] = useState(key);
-  if (scopedKey !== key) {
-    setScopedKey(key);
-    setOrder(read(key));
-  }
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(key, JSON.stringify(order));
-    } catch {
-      // Storage can be unavailable in private windows; the order then lasts for this session only.
-    }
-  }, [key, order]);
-
-  const saveGroup = useCallback((group: TopicGroupKey, ids: string[]) => {
-    setOrder((current) => ({ ...current, [group]: ids, savedAt: Date.now() }));
-  }, []);
-
+  if (scopedKey !== key) { setScopedKey(key); setOrder(readOrder(key)); }
+  useEffect(() => { lsSet(key, JSON.stringify(order)); }, [key, order]);
+  const saveGroup = useCallback((group: TopicGroupKey, ids: string[]) => setOrder((c) => ({ ...c, [group]: ids, savedAt: Date.now() })), []);
   const reset = useCallback(() => setOrder(EMPTY_TOPIC_ORDER), []);
-
   return { order, saveGroup, reset, reordered: order.savedAt > 0 };
 }

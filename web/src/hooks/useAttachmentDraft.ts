@@ -1,183 +1,41 @@
 import { useCallback, useRef, useState } from "react";
-
-import type { ClientConfig } from "@/lib/api";
 import type { ComposerAttachment } from "@/components/topics/Composer";
+import type { ClientConfig } from "@/lib/api";
 import { isImageAttachment } from "@/lib/attachmentRef";
 import { fetchFileBlob, uploadFile } from "@/lib/conversation";
 
-/** An attachment draft in the composer: uploading, ready, or failed. */
-export interface DraftAttachment extends ComposerAttachment {
-  /** Stable identity while the upload assigns the server file id. */
-  draftId?: string;
-  status: "uploading" | "ready" | "failed";
-  /** Local file preview while uploading, before the server copy is available. */
-  previewUrl?: string;
-}
+export interface DraftAttachment extends ComposerAttachment { draftId?: string; status: "uploading" | "ready" | "failed"; previewUrl?: string; }
+const localId = () => `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const makePreview = (b: Blob) => { if (typeof URL.createObjectURL !== "function") return undefined; try { return URL.createObjectURL(b); } catch { return undefined; } };
 
-interface AttachmentDraft {
-  items: DraftAttachment[];
-  /** Placeholder appears immediately on select/paste, then becomes a ready attachment after upload. */
-  upload: (files: FileList | File[]) => Promise<void>;
-  remove: (id: string) => void;
-  reset: () => void;
-  /** Attachments restored from a local draft: replace all items and re-add image thumbnails. */
-  restore: (items: DraftAttachment[]) => void;
-  /** Add an already-uploaded server file (e.g. a topic resource) without replacing existing draft items. */
-  attach: (item: DraftAttachment) => void;
-}
-
-function localId(): string {
-  return `draft-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/** Local preview URL; falls back to a file row when unavailable, without affecting upload. */
-function previewOf(file: File): string | undefined {
-  if (!file.type.startsWith("image/") || typeof URL.createObjectURL !== "function") return undefined;
-  try {
-    return URL.createObjectURL(file);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Attachment draft shared by the composer and the first message of a new topic.
- *
- * Files are placed locally first (thumbnails for images, file rows otherwise), gain the
- * server file id after upload, and stay marked in the list on failure; sending carries the
- * ids through body references so attachments travel with the message.
- */
-export function useAttachmentDraft(config: ClientConfig): AttachmentDraft {
+export function useAttachmentDraft(config: ClientConfig) {
   const [items, setItems] = useState<DraftAttachment[]>([]);
-  const previews = useRef<string[]>([]);
-  // Generation counter; thumbnails from a replaced draft must not be added back.
-  const generation = useRef(0);
+  const previews = useRef<string[]>([]), genRef = useRef(0);
+  const revokeAll = () => { previews.current.forEach((u) => URL.revokeObjectURL?.(u)); previews.current = []; };
 
-  const upload = useCallback(
-    async (files: FileList | File[]) => {
-      const list = [...files];
-      if (list.length === 0) return;
-      const pending = list.map((file) => {
-        const previewUrl = previewOf(file);
-        if (previewUrl) previews.current.push(previewUrl);
-        const draftId = localId();
-        return {
-          id: draftId,
-          draftId,
-          name: file.name,
-          size: file.size,
-          contentType: file.type,
-          status: "uploading" as const,
-          previewUrl,
-        };
-      });
-      setItems((current) => [...current, ...pending]);
+  const loadThumb = useCallback((item: DraftAttachment, gen: number, match: (e: DraftAttachment) => boolean) => {
+    if (!isImageAttachment(item)) return;
+    void fetchFileBlob(config, item.id).then((blob) => {
+      const url = makePreview(blob); if (!url) return;
+      if (genRef.current !== gen) { URL.revokeObjectURL?.(url); return; }
+      previews.current.push(url); setItems((cur) => cur.map((e) => (match(e) ? { ...e, previewUrl: url } : e)));
+    }).catch(() => undefined);
+  }, [config]);
 
-      await Promise.all(
-        list.map(async (file, index) => {
-          const draft = pending[index]!;
-          try {
-            const uploaded = await uploadFile(config, file);
-            setItems((current) =>
-              current.map((item) =>
-                item.id === draft.id
-                  ? {
-                      id: uploaded.id,
-                      draftId: item.draftId,
-                      name: uploaded.name,
-                      size: uploaded.size_bytes,
-                      contentType: uploaded.content_type,
-                      status: "ready",
-                      previewUrl: draft.previewUrl,
-                    }
-                  : item,
-              ),
-            );
-          } catch {
-            setItems((current) => current.map((item) => (item.id === draft.id ? { ...item, status: "failed" } : item)));
-          }
-        }),
-      );
-    },
-    [config],
-  );
+  const upload = useCallback(async (files: FileList | File[]) => {
+    const list = [...files]; if (!list.length) return;
+    const pending: DraftAttachment[] = list.map((f) => { const url = f.type.startsWith("image/") ? makePreview(f) : undefined; if (url) previews.current.push(url); const id = localId(); return { id, draftId: id, name: f.name, size: f.size, contentType: f.type, status: "uploading", previewUrl: url }; });
+    setItems((cur) => [...cur, ...pending]);
+    await Promise.all(list.map(async (f, i) => {
+      const d = pending[i]!;
+      try { const u = await uploadFile(config, f); setItems((c) => c.map((x) => (x.id === d.id ? { id: u.id, draftId: x.draftId, name: u.name, size: u.size_bytes, contentType: u.content_type, status: "ready", previewUrl: d.previewUrl } : x))); }
+      catch { setItems((c) => c.map((x) => (x.id === d.id ? { ...x, status: "failed" } : x))); }
+    }));
+  }, [config]);
 
-  const remove = useCallback((id: string) => {
-    setItems((current) => {
-      const target = current.find((item) => item.id === id);
-      if (target?.previewUrl) {
-        URL.revokeObjectURL?.(target.previewUrl);
-        previews.current = previews.current.filter((url) => url !== target.previewUrl);
-      }
-      return current.filter((item) => item.id !== id);
-    });
-  }, []);
-
-  const reset = useCallback(() => {
-    generation.current += 1;
-    for (const url of previews.current) URL.revokeObjectURL?.(url);
-    previews.current = [];
-    setItems([]);
-  }, []);
-
-  // Restored attachments already have server ids; refetch image thumbnails from file content, falling back to a file row.
-  const restore = useCallback(
-    (list: DraftAttachment[]) => {
-      generation.current += 1;
-      const current = generation.current;
-      for (const url of previews.current) URL.revokeObjectURL?.(url);
-      previews.current = [];
-      setItems(list);
-      for (const item of list) {
-        if (item.status !== "ready" || !isImageAttachment(item)) continue;
-        void fetchFileBlob(config, item.id)
-          .then((blob) => {
-            const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-            if (!url) return;
-            if (generation.current !== current) {
-              URL.revokeObjectURL?.(url);
-              return;
-            }
-            previews.current.push(url);
-            setItems((itemsNow) =>
-              itemsNow.map((entry) => (entry.id === item.id ? { ...entry, previewUrl: url } : entry)),
-            );
-          })
-          .catch(() => undefined);
-      }
-    },
-    [config],
-  );
-
-  // Adds a single existing server file to the draft and loads its thumbnail if it is an image.
-  const attach = useCallback(
-    (item: DraftAttachment) => {
-      const current = generation.current;
-      const targetId = item.id.toLowerCase();
-      setItems((prev) => {
-        if (prev.some((entry) => entry.id.toLowerCase() === targetId)) return prev;
-        return [...prev, { ...item, status: "ready" }];
-      });
-      if (item.previewUrl || !isImageAttachment(item)) return;
-      void fetchFileBlob(config, item.id)
-        .then((blob) => {
-          const url = typeof URL.createObjectURL === "function" ? URL.createObjectURL(blob) : "";
-          if (!url) return;
-          if (generation.current !== current) {
-            URL.revokeObjectURL?.(url);
-            return;
-          }
-          previews.current.push(url);
-          setItems((itemsNow) =>
-            itemsNow.map((entry) =>
-              entry.id.toLowerCase() === targetId && !entry.previewUrl ? { ...entry, previewUrl: url } : entry,
-            ),
-          );
-        })
-        .catch(() => undefined);
-    },
-    [config],
-  );
-
+  const remove = useCallback((id: string) => setItems((c) => { const url = c.find((x) => x.id === id)?.previewUrl; if (url) { URL.revokeObjectURL?.(url); previews.current = previews.current.filter((u) => u !== url); } return c.filter((x) => x.id !== id); }), []);
+  const reset = useCallback(() => { genRef.current += 1; revokeAll(); setItems([]); }, []);
+  const restore = useCallback((list: DraftAttachment[]) => { const gen = ++genRef.current; revokeAll(); setItems(list); for (const it of list) if (it.status === "ready") loadThumb(it, gen, (e) => e.id === it.id); }, [loadThumb]);
+  const attach = useCallback((item: DraftAttachment) => { const gen = genRef.current, tid = item.id.toLowerCase(); setItems((p) => (p.some((e) => e.id.toLowerCase() === tid) ? p : [...p, { ...item, status: "ready" }])); if (!item.previewUrl) loadThumb(item, gen, (e) => e.id.toLowerCase() === tid && !e.previewUrl); }, [loadThumb]);
   return { items, upload, remove, reset, restore, attach };
 }

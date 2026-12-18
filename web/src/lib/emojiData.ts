@@ -1,32 +1,5 @@
-/**
- * Full emoji set (Unicode 15.1) used by the avatar picker, stored in compact
- * delimited strings and lazily decoded per group on first access.
- */
-
-export type EmojiGroup =
-  | "smileys"
-  | "people"
-  | "nature"
-  | "food"
-  | "travel"
-  | "activities"
-  | "objects"
-  | "symbols"
-  | "flags";
-
-export const EMOJI_GROUPS: readonly EmojiGroup[] = [
-  "smileys",
-  "people",
-  "nature",
-  "food",
-  "travel",
-  "activities",
-  "objects",
-  "symbols",
-  "flags",
-];
-
-/** Each entry is [character, Chinese name, Unicode English name], ordered by Unicode. */
+export type EmojiGroup = "smileys" | "people" | "nature" | "food" | "travel" | "activities" | "objects" | "symbols" | "flags";
+export const EMOJI_GROUPS: readonly EmojiGroup[] = ["smileys", "people", "nature", "food", "travel", "activities", "objects", "symbols", "flags"];
 type EmojiEntry = readonly [string, string, string];
 
 const PACKED_EMOJI: Record<EmojiGroup, string> = {
@@ -42,29 +15,14 @@ const PACKED_EMOJI: Record<EmojiGroup, string> = {
 };
 
 const decodedCache: Partial<Record<EmojiGroup, readonly EmojiEntry[]>> = {};
-
 function decodeGroup(group: EmojiGroup): readonly EmojiEntry[] {
-  const cached = decodedCache[group];
-  if (cached) return cached;
-  const raw = PACKED_EMOJI[group];
-  const list: EmojiEntry[] = raw
-    ? raw.split(";").map((row) => {
-        const [char = "", zh = "", en = ""] = row.split("|");
-        return [char, zh, en] as const;
-      })
-    : [];
-  decodedCache[group] = list;
-  return list;
+  return (decodedCache[group] ??= (PACKED_EMOJI[group] ? PACKED_EMOJI[group].split(";").map((r) => {
+    const [char = "", zh = "", en = ""] = r.split("|");
+    return [char, zh, en] as const;
+  }) : []));
 }
 
-export const EMOJI_BY_GROUP: Record<EmojiGroup, readonly EmojiEntry[]> = {
-  get smileys() { return decodeGroup("smileys"); },
-  get people() { return decodeGroup("people"); },
-  get nature() { return decodeGroup("nature"); },
-  get food() { return decodeGroup("food"); },
-  get travel() { return decodeGroup("travel"); },
-  get activities() { return decodeGroup("activities"); },
-  get objects() { return decodeGroup("objects"); },
-  get symbols() { return decodeGroup("symbols"); },
-  get flags() { return decodeGroup("flags"); },
-};
+export const EMOJI_BY_GROUP = Object.fromEntries(
+  EMOJI_GROUPS.map((g) => [g, undefined]),
+) as unknown as Record<EmojiGroup, readonly EmojiEntry[]>;
+for (const g of EMOJI_GROUPS) Object.defineProperty(EMOJI_BY_GROUP, g, { enumerable: true, get: () => decodeGroup(g) });

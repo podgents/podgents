@@ -1,23 +1,6 @@
-import type { ReactNode } from "react";
+import type { ReactNode } from "react"
 
-/**
- * One titled block inside an editor sheet.
- *
- * Blocks give a long form a readable rhythm (identity, trigger, roster …) without adding a
- * second card surface; the count and the block action sit on the title line.
- */
-export function FormSection({
-  title,
-  count,
-  action,
-  children,
-}: {
-  title: string;
-  /** Record count next to the title; omitted when the number adds nothing. */
-  count?: number;
-  action?: ReactNode;
-  children: ReactNode;
-}) {
+export function FormSection({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex min-w-0 flex-col gap-3">
       <div className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1.5">
@@ -27,5 +10,5 @@ export function FormSection({
       </div>
       {children}
     </section>
-  );
+  )
 }
