@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type WheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type WheelEvent } from "react";
 import { ChevronLeft, ChevronRight, Download, X, ZoomIn, ZoomOut } from "lucide-react";
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -55,6 +55,7 @@ export default function ImagePreviewLightbox({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const drag = useRef<{ id: number; sx: number; sy: number; ox: number; oy: number; pan: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
   const closedRef = useRef(false);
   const closeOnce = useCallback(() => {
     if (closedRef.current) return;
@@ -127,6 +128,7 @@ export default function ImagePreviewLightbox({
   };
 
   const onDown = (e: PointerEvent<HTMLDivElement>) => {
+    suppressClickRef.current = false;
     if ((typeof e.button === "number" && e.button !== 0) || (zoom <= 1 && single)) return;
     if (zoom > 1) {
       e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -137,7 +139,11 @@ export default function ImagePreviewLightbox({
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
-    if (d?.pan && d.id === e.pointerId) setPan({ x: d.ox + e.clientX - d.sx, y: d.oy + e.clientY - d.sy });
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) suppressClickRef.current = true;
+    if (d.pan) setPan({ x: d.ox + dx, y: d.oy + dy });
   };
 
   const onUp = (e: PointerEvent<HTMLDivElement>) => {
@@ -147,8 +153,19 @@ export default function ImagePreviewLightbox({
     setDragging(false);
     if (!d.pan) {
       const dx = e.clientX - d.sx;
-      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(e.clientY - d.sy)) step(dx < 0 ? 1 : -1);
+      if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(e.clientY - d.sy)) {
+        suppressClickRef.current = true;
+        step(dx < 0 ? 1 : -1);
+      }
     }
+  };
+
+  const onBackdropClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (e.target === e.currentTarget) closeOnce();
   };
 
   if (clickedFailed) {
@@ -218,9 +235,7 @@ export default function ImagePreviewLightbox({
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) onClose();
-          }}
+          onClick={onBackdropClick}
         >
           <div
             className="flex h-full w-full"
@@ -237,9 +252,7 @@ export default function ImagePreviewLightbox({
                   aria-hidden={!isActive}
                   aria-label={t("chat.viewer.slide")}
                   className="flex h-full w-full flex-none items-center justify-center p-4 sm:p-8"
-                  onClick={(e) => {
-                    if (e.target === e.currentTarget) onClose();
-                  }}
+                  onClick={onBackdropClick}
                 >
                   <img
                     src={urls[item.file_id]}

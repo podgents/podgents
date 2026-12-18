@@ -1,6 +1,6 @@
 import { parseFlowchart, type FlowNode } from "./flowchartParser";
 import { buildEdgePath, layoutGraph, type PositionedNode } from "./layout";
-import { box, edgeBadge, ln, measureLines, n, pth, sid, textLines, txt, wrapSvg, type Palette } from "./theme";
+import { box, edgeBadge, esc, ln, measureLines, n, pth, sid, textLines, txt, wrapSvg, type Palette } from "./theme";
 
 /** Renders parsed Mermaid flowcharts / graphs into themed SVG. */
 export function renderFlowchart(lines: string[], id: string, p: Palette): string | null {
@@ -73,9 +73,9 @@ function renderNode(node: FlowNode, pos: PositionedNode, p: Palette): string {
   const { x, y, width: w, height: h } = pos;
   const x0 = x - w / 2;
   const y0 = y - h / 2;
-  const fill = node.fill ?? p.nodeFill;
-  const stroke = node.stroke ?? p.nodeStroke;
-  const color = node.color ?? p.text;
+  const fill = esc(node.fill ?? p.nodeFill);
+  const stroke = esc(node.stroke ?? p.nodeStroke);
+  const color = esc(node.color ?? p.text);
   const poly = (pts: string) => `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
   let shape = "";
 

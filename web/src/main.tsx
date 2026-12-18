@@ -24,10 +24,12 @@ if (!container) throw new Error("#root is missing");
 
 // Preload only the active locale chunk before mounting so `t()` stays synchronous with zero flash.
 const initialLocale = resolveInitialLocale();
-void loadLocaleMessages(initialLocale).finally(() => {
-  createRoot(container).render(
-    <StrictMode>
-      <App />
-    </StrictMode>,
-  );
-});
+void loadLocaleMessages(initialLocale)
+  .catch(() => undefined)
+  .finally(() => {
+    createRoot(container).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  });

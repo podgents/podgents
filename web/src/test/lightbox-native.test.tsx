@@ -107,6 +107,29 @@ describe("native ImagePreviewLightbox", () => {
     expect(img.style.transition).toBe("none");
   });
 
+  it("does not close when swipe or pan ends with a backdrop click, but closes on plain backdrop click", async () => {
+    const a = imgAttachment("f1", "first.png");
+    const b = imgAttachment("f2", "second.png");
+    const onClose = vi.fn();
+    render(wrap(<ImagePreviewLightbox attachment={a} gallery={[a, b]} config={CONFIG} onClose={onClose} onDownload={vi.fn()} />));
+
+    const firstImg = await screen.findByAltText("first.png");
+    const slideBackdrop = firstImg.parentElement!;
+    const viewport = slideBackdrop.parentElement!.parentElement!;
+
+    // Swipe left to slide 2 followed by browser click on backdrop must not close lightbox.
+    fireEvent(viewport, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 200, clientY: 100 }));
+    fireEvent(viewport, new MouseEvent("pointermove", { bubbles: true, clientX: 120, clientY: 100 }));
+    fireEvent(viewport, new MouseEvent("pointerup", { bubbles: true, clientX: 120, clientY: 100 }));
+    fireEvent.click(slideBackdrop);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector(".yarl__counter")?.textContent).toBe("2 / 2");
+
+    // A plain click on backdrop closes lightbox.
+    fireEvent.click(slideBackdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to PreviewModal when image fetch fails", async () => {
     fetchFileBlobMock.mockRejectedValue(new Error("404"));
     const a = imgAttachment("f-err", "broken.png");

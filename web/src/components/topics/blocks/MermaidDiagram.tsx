@@ -39,6 +39,7 @@ export function MermaidDiagram({ source }: { source: string }) {
     typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light",
   );
   const [renderer, setRenderer] = useState<RenderFn | null>(() => cachedRenderer);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -55,15 +56,19 @@ export function MermaidDiagram({ source }: { source: string }) {
   }, []);
 
   useEffect(() => {
-    if (renderer) return;
+    if (renderer || loadFailed) return;
     let alive = true;
-    void loadRenderer().then((fn) => {
-      if (alive) setRenderer(() => fn);
-    });
+    void loadRenderer()
+      .then((fn) => {
+        if (alive) setRenderer(() => fn);
+      })
+      .catch(() => {
+        if (alive) setLoadFailed(true);
+      });
     return () => {
       alive = false;
     };
-  }, [renderer]);
+  }, [renderer, loadFailed]);
 
   // Close expanded preview on Escape.
   useEffect(() => {
@@ -75,10 +80,20 @@ export function MermaidDiagram({ source }: { source: string }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
-  const svg = renderer ? renderer(source, { theme, id: `${renderId}_${theme}` }) : undefined;
-  if (renderer && svg === null) {
+  const safeRender = (idSuffix: string): string | null | undefined => {
+    if (!renderer) return undefined;
+    try {
+      return renderer(source, { theme, id: `${renderId}_${theme}${idSuffix}` });
+    } catch {
+      return null;
+    }
+  };
+
+  const svg = safeRender("");
+  if (loadFailed || (renderer && svg === null)) {
     return <CodeBlock language="mermaid" lines={source.split("\n")} />;
   }
+  const modalSvg = expanded && svg ? safeRender("_modal") ?? svg : null;
 
   const copySource = async () => {
     try {
@@ -144,7 +159,7 @@ export function MermaidDiagram({ source }: { source: string }) {
         )}
       </div>
 
-      {expanded && svg ? (
+      {expanded && modalSvg ? (
         <div
           role="dialog"
           aria-modal="true"
@@ -164,7 +179,7 @@ export function MermaidDiagram({ source }: { source: string }) {
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
-            <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: svg }} />
+            <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: modalSvg }} />
           </div>
         </div>
       ) : null}

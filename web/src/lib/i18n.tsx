@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import {
   DEFAULT_LOCALE,
@@ -121,14 +121,17 @@ export function I18nProvider({
     return resolveLocale(stored ?? preferred, available);
   });
   const [catalogTick, setCatalogTick] = useState(0);
+  const localeRequestSeq = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute("lang", locale);
     if (!isLocaleLoaded(locale)) {
       let alive = true;
-      void loadLocaleMessages(locale).then(() => {
-        if (alive) setCatalogTick((tick) => tick + 1);
-      });
+      void loadLocaleMessages(locale)
+        .then(() => {
+          if (alive) setCatalogTick((tick) => tick + 1);
+        })
+        .catch(() => undefined);
       return () => {
         alive = false;
       };
@@ -141,16 +144,19 @@ export function I18nProvider({
     const usable = available.filter(isLocale);
     if (usable.length > 0 && !usable.includes(locale)) {
       const next = resolveLocale(preferred, available);
+      const seq = ++localeRequestSeq.current;
       if (isLocaleLoaded(next)) {
         setLocaleState(next);
       } else {
         let alive = true;
-        void loadLocaleMessages(next).then(() => {
-          if (alive) {
-            setLocaleState(next);
-            setCatalogTick((tick) => tick + 1);
-          }
-        });
+        void loadLocaleMessages(next)
+          .then(() => {
+            if (alive && localeRequestSeq.current === seq) {
+              setLocaleState(next);
+              setCatalogTick((tick) => tick + 1);
+            }
+          })
+          .catch(() => undefined);
         return () => {
           alive = false;
         };
@@ -165,15 +171,19 @@ export function I18nProvider({
     } catch {
       /* ignore: this session only */
     }
+    const seq = ++localeRequestSeq.current;
     if (isLocaleLoaded(next)) {
       setLocaleState(next);
       return;
     }
-    // Keep rendering the current locale until the target locale chunk is ready to avoid flashing empty text.
-    void loadLocaleMessages(next).then(() => {
-      setLocaleState(next);
-      setCatalogTick((tick) => tick + 1);
-    });
+    // Keep rendering the current locale until the target locale chunk is ready; ignore stale requests.
+    void loadLocaleMessages(next)
+      .then(() => {
+        if (localeRequestSeq.current !== seq) return;
+        setLocaleState(next);
+        setCatalogTick((tick) => tick + 1);
+      })
+      .catch(() => undefined);
   }, []);
 
   const value = useMemo<I18nValue>(

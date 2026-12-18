@@ -117,6 +117,35 @@ describe("native SVG Mermaid engine", () => {
     expect(renderMermaidSvg("notADiagram\nfoo bar", { theme: "light", id: "e2" })).toBeNull();
   });
 
+  it("blocks SVG/HTML attribute injection via flowchart style and classDef while allowing valid colors", () => {
+    const injected = renderMermaidSvg(
+      `flowchart TD
+      A[Node] --> B[Safe]
+      style A fill:red"/><foreignObject><script>alert(1)</script></foreignObject>,stroke:#123456
+      classDef bad fill:"x" onload=alert(1),color:rgb(10, 20, 30)
+      class B bad`,
+      { theme: "light", id: "inj" },
+    );
+    expect(injected).not.toBeNull();
+    expect(injected).not.toContain("<foreignObject");
+    expect(injected).not.toContain("<script");
+    expect(injected).not.toContain("onload=");
+    expect(injected).toContain('stroke="#123456"');
+    expect(injected).toContain('fill="rgb(10, 20, 30)"');
+  });
+
+  it("handles extreme gantt durations without throwing RangeError", () => {
+    const svg = renderMermaidSvg(
+      `gantt
+      title Extreme
+      dateFormat YYYY-MM-DD
+      Huge :2026-01-01, 99999999999999d`,
+      { theme: "light", id: "gantt-huge" },
+    );
+    expect(svg).not.toBeNull();
+    expect(svg).toContain("<svg");
+  });
+
   it("renders all 11 diagrams well within sub-50ms budget", () => {
     const start = performance.now();
     for (const [name, src] of Object.entries(SAMPLES)) {
@@ -158,9 +187,14 @@ describe("MermaidDiagram component", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith(SAMPLES.flowchart);
 
-    // Expand dialog opens and closes on Escape.
+    // Expand dialog opens with a distinct SVG id and closes on Escape.
+    const inlineSvgId = document.querySelector('[data-rich-block="mermaid"] svg[role="img"]')?.id;
     fireEvent.click(screen.getByRole("button", { name: "Expand" }));
-    expect(screen.getByRole("dialog", { name: "mermaid" })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "mermaid" });
+    expect(dialog).toBeInTheDocument();
+    const modalSvgId = dialog.querySelector('svg[role="img"]')?.id;
+    expect(modalSvgId).toBeTruthy();
+    expect(modalSvgId).not.toBe(inlineSvgId);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "mermaid" })).toBeNull();
 

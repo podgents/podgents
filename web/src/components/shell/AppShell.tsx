@@ -239,7 +239,7 @@ export function AppFrame({
   return (
     <CrumbContext.Provider value={crumbStore}>
       {isDesktop ? (
-        <Suspense fallback={shellContent}>
+        <Suspense fallback={null}>
           <LazyDesktopLiveStageProvider>{shellContent}</LazyDesktopLiveStageProvider>
         </Suspense>
       ) : (

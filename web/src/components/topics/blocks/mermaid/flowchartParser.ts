@@ -131,13 +131,44 @@ function parseConnector(raw: string): Omit<FlowEdge, "from" | "to"> {
   return { label: label || undefined, style, arrowEnd, arrowStart };
 }
 
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const SAFE_FUNC_COLOR_RE = /^(?:rgba?|hsla?)\(\s*[\d.%+\-,\s/]+\)$/;
+const SAFE_NAMED_COLOR_RE = /^[a-zA-Z]{1,24}$/;
+
+/** Validates CSS color tokens against a strict allowlist to prevent SVG attribute injection. */
+function sanitizeColor(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const val = raw.trim();
+  if (SAFE_HEX_COLOR_RE.test(val) || SAFE_FUNC_COLOR_RE.test(val) || SAFE_NAMED_COLOR_RE.test(val)) {
+    return val;
+  }
+  return undefined;
+}
+
 function parseStyleProps(raw: string): { fill?: string; stroke?: string; color?: string } {
   const out: { fill?: string; stroke?: string; color?: string } = {};
-  for (const part of raw.split(",")) {
-    const [k, v] = part.split(":").map((s) => s.trim());
-    if (k === "fill" && v) out.fill = v;
-    else if (k === "stroke" && v) out.stroke = v;
-    else if (k === "color" && v) out.color = v;
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      parts.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(raw.slice(start));
+  for (const part of parts) {
+    const colon = part.indexOf(":");
+    if (colon === -1) continue;
+    const k = part.slice(0, colon).trim();
+    const v = sanitizeColor(part.slice(colon + 1));
+    if (!v) continue;
+    if (k === "fill") out.fill = v;
+    else if (k === "stroke") out.stroke = v;
+    else if (k === "color") out.color = v;
   }
   return out;
 }

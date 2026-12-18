@@ -120,7 +120,8 @@ export function renderGantt(lines: string[], id: string, p: Palette): string | n
   for (let i = 0; i <= 5; i++) {
     const d = minD + ((maxD - minD) * i) / 5;
     const x = sx(d);
-    const lbl = origin !== null ? new Date(origin + d * dayMs).toISOString().slice(5, 10) : `D${Math.round(d)}`;
+    const ts = origin !== null ? origin + d * dayMs : Number.NaN;
+    const lbl = Number.isFinite(ts) && Math.abs(ts) <= 8.64e15 ? new Date(ts).toISOString().slice(5, 10) : `D${Math.round(d)}`;
     svg.push(ln(x, topY, x, totalH - 16, p.clusterStroke, 1, ' stroke-opacity=".4" stroke-dasharray="3 3"'), txt(x, topY - 8, lbl, p.textMuted, 10.5, ' text-anchor="middle"'));
   }
 
