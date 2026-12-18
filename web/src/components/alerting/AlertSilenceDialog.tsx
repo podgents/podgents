@@ -1,284 +1,70 @@
 import { useEffect, useState, type FormEvent } from "react";
 
-import { ErrorNotice } from "@/components/ErrorNotice";
-import { Button } from "@/components/ui/button";
+import { AlertModal, SCOPE_KINDS, SEVERITIES, SelectField, TextField, i18nOptions, useAlertSubmit } from "@/components/alerting/alertPrimitives";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
 import { Segmented } from "@/components/ui/segmented";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useToast } from "@/components/ui/toast";
-import {
-  createAlertSilence,
-  type AlertEvent,
-  type AlertScopeKind,
-  type AlertSeverity,
-  type AlertSilence,
-} from "@/lib/alerting";
-import { ApiFailure } from "@/lib/errors";
-import { useI18n } from "@/lib/i18n";
-import { useSession } from "@/lib/session";
+import { createAlertSilence, type AlertEvent, type AlertScopeKind, type AlertSeverity, type AlertSilence } from "@/lib/alerting";
 
-const DURATION_PRESETS = [
-  { value: "15", key: "alerting.silence.dur.15m" },
-  { value: "60", key: "alerting.silence.dur.1h" },
-  { value: "240", key: "alerting.silence.dur.4h" },
-  { value: "1440", key: "alerting.silence.dur.24h" },
-  { value: "10080", key: "alerting.silence.dur.7d" },
-] as const;
+const DURATION_PRESETS = [["15", "alerting.silence.dur.15m"], ["60", "alerting.silence.dur.1h"], ["240", "alerting.silence.dur.4h"], ["1440", "alerting.silence.dur.24h"], ["10080", "alerting.silence.dur.7d"]] as const;
+const toLocalDT = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+const initSilenceForm = (event?: AlertEvent | null, locked?: { kind: AlertScopeKind; name?: string }) => {
+  const now = new Date();
+  return {
+    name: event ? (event.target_name ? `${event.rule_name} · ${event.target_name}` : event.rule_name) : (locked?.name ?? ""),
+    scopeKind: event?.scope_kind ?? locked?.kind ?? "all", severity: event?.severity ?? "all",
+    mode: "duration" as "duration" | "window", duration: "60", startsAt: toLocalDT(now), endsAt: toLocalDT(new Date(now.getTime() + 3600_000)), comment: "",
+  };
+};
 
-function toLocalDateTimeInput(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-export function AlertSilenceDialog({
-  open,
-  event,
-  lockedScope,
-  onClose,
-  onSaved,
-}: {
-  open: boolean;
-  event?: AlertEvent | null;
-  lockedScope?: { kind: AlertScopeKind; id?: string; name?: string };
-  onClose: () => void;
-  onSaved: (silence: AlertSilence) => void;
+/** Modal dialog for creating duration-based or custom-window alert silences. */
+export function AlertSilenceDialog({ open, event, lockedScope, onClose, onSaved }: {
+  open: boolean; event?: AlertEvent | null; lockedScope?: { kind: AlertScopeKind; id?: string; name?: string }; onClose: () => void; onSaved: (silence: AlertSilence) => void;
 }) {
-  const { t } = useI18n();
-  const { config } = useSession();
-  const { toast } = useToast();
-  const ws = config.workspaceId ?? "";
+  const { t, config, busy: saving, failure, setFailure, submit } = useAlertSubmit();
+  const [form, setForm] = useState(() => initSilenceForm(event, lockedScope));
+  const patch = (next: Partial<typeof form>) => setForm((f) => ({ ...f, ...next }));
 
-  const [name, setName] = useState("");
-  const [scopeKind, setScopeKind] = useState<string>("all");
-  const [severity, setSeverity] = useState<string>("all");
-  const [scheduleMode, setScheduleMode] = useState<"duration" | "window">("duration");
-  const [duration, setDuration] = useState("60");
-  const [startsAt, setStartsAt] = useState("");
-  const [endsAt, setEndsAt] = useState("");
-  const [comment, setComment] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
+  useEffect(() => { if (open) { setFailure(null); setForm(initSilenceForm(event, lockedScope)); } }, [open, event, lockedScope, setFailure]);
 
-  useEffect(() => {
-    if (!open) return;
-    setFailure(null);
-    setComment("");
-    setScheduleMode("duration");
-    setDuration("60");
-    const now = new Date();
-    setStartsAt(toLocalDateTimeInput(now));
-    setEndsAt(toLocalDateTimeInput(new Date(now.getTime() + 60 * 60 * 1000)));
-    if (event) {
-      setName(event.target_name ? `${event.rule_name} · ${event.target_name}` : event.rule_name);
-      setScopeKind(event.scope_kind);
-      setSeverity(event.severity);
-    } else if (lockedScope) {
-      setName(lockedScope.name ?? "");
-      setScopeKind(lockedScope.kind);
-      setSeverity("all");
-    } else {
-      setName("");
-      setScopeKind("all");
-      setSeverity("all");
-    }
-  }, [open, event, lockedScope]);
+  const sDate = form.startsAt ? new Date(form.startsAt) : null, eDate = form.endsAt ? new Date(form.endsAt) : null;
+  const windowValid = form.mode !== "window" || Boolean(sDate && eDate && Number.isFinite(sDate.getTime()) && Number.isFinite(eDate.getTime()) && eDate.getTime() > sDate.getTime() && eDate.getTime() > Date.now());
 
-  const parsedStart = startsAt ? new Date(startsAt) : null;
-  const parsedEnd = endsAt ? new Date(endsAt) : null;
-  const windowValid =
-    scheduleMode !== "window" ||
-    Boolean(
-      parsedStart &&
-        parsedEnd &&
-        Number.isFinite(parsedStart.getTime()) &&
-        Number.isFinite(parsedEnd.getTime()) &&
-        parsedEnd.getTime() > parsedStart.getTime() &&
-        parsedEnd.getTime() > Date.now(),
-    );
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (saving || !ws || !windowValid) return;
-    setSaving(true);
-    setFailure(null);
-    try {
-      const timing =
-        scheduleMode === "window" && parsedStart && parsedEnd
-          ? { starts_at: parsedStart.toISOString(), ends_at: parsedEnd.toISOString() }
-          : { duration_minutes: Number(duration) || 60 };
-      const created = await createAlertSilence(config, ws, {
-        name: name.trim() || undefined,
-        comment: comment.trim(),
-        event_id: event?.id,
-        rule_id: event?.rule_id,
-        scope_kind: event
-          ? event.scope_kind
-          : lockedScope
-            ? lockedScope.kind
-            : scopeKind === "all"
-              ? ""
-              : (scopeKind as AlertScopeKind),
-        scope_id: event?.scope_id ?? lockedScope?.id,
-        severity: event ? event.severity : severity === "all" ? "" : (severity as AlertSeverity),
-        ...timing,
-      });
-      toast({ message: t("alerting.silences.created") });
-      onSaved(created);
-      onClose();
-    } catch (err) {
-      if (err instanceof ApiFailure) setFailure(err);
-    } finally {
-      setSaving(false);
-    }
+  const handleSubmit = (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!windowValid) return;
+    const timing = form.mode === "window" && sDate && eDate ? { starts_at: sDate.toISOString(), ends_at: eDate.toISOString() } : { duration_minutes: Number(form.duration) || 60 };
+    void submit((ws) => createAlertSilence(config, ws, {
+      name: form.name.trim() || undefined, comment: form.comment.trim(), event_id: event?.id, rule_id: event?.rule_id,
+      scope_kind: event?.scope_kind ?? lockedScope?.kind ?? (form.scopeKind === "all" ? "" : (form.scopeKind as AlertScopeKind)),
+      scope_id: event?.scope_id ?? lockedScope?.id, severity: event?.severity ?? (form.severity === "all" ? "" : (form.severity as AlertSeverity)), ...timing,
+    }), "alerting.silences.created", (created) => { onSaved(created); onClose(); });
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={() => {
-        if (!saving) onClose();
-      }}
-      parent={lockedScope?.name ?? t("alerting.title")}
-      title={t("alerting.silences.add")}
-      footer={
-        <>
-          <Button type="button" disabled={saving} onClick={onClose}>
-            {t("common.cancel")}
-          </Button>
-          <Button type="submit" form="alert-silence-form" variant="primary" disabled={saving || !windowValid}>
-            {saving ? t("common.saving") : t("alerting.silences.confirm")}
-          </Button>
-        </>
-      }
-    >
-      <form id="alert-silence-form" onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
-        {failure ? <ErrorNotice failure={failure} /> : null}
-        <FieldGroup className="gap-4">
-          <Field>
-            <FieldLabel htmlFor="silence-name">{t("alerting.silences.name")}</FieldLabel>
-            <Input
-              id="silence-name"
-              value={name}
-              disabled={saving}
-              placeholder={t("alerting.silences.namePlaceholder")}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-
-          <Field>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel>
-                {t(scheduleMode === "window" ? "alerting.silences.mode.window" : "alerting.silences.duration")}
-              </FieldLabel>
-              <Segmented
-                size="sm"
-                value={scheduleMode}
-                label={t("alerting.silences.duration")}
-                options={[
-                  { value: "duration", label: t("alerting.silences.mode.duration") },
-                  { value: "window", label: t("alerting.silences.mode.window") },
-                ]}
-                onValueChange={(v) => setScheduleMode(v as "duration" | "window")}
-              />
+    <AlertModal open={open} onClose={onClose} parent={lockedScope?.name ?? t("alerting.title")} title={t("alerting.silences.add")} formId="alert-silence-form" saving={saving} disabled={!windowValid} submitLabel={saving ? t("common.saving") : t("alerting.silences.confirm")} failure={failure} onSubmit={handleSubmit}>
+      <FieldGroup className="gap-4">
+        <TextField id="silence-name" label={t("alerting.silences.name")} value={form.name} disabled={saving} placeholder={t("alerting.silences.namePlaceholder")} onChange={(name) => patch({ name })} />
+        <Field>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel>{t(form.mode === "window" ? "alerting.silences.mode.window" : "alerting.silences.duration")}</FieldLabel>
+            <Segmented size="sm" value={form.mode} label={t("alerting.silences.duration")} onValueChange={(v) => patch({ mode: v as "duration" | "window" })} options={[{ value: "duration", label: t("alerting.silences.mode.duration") }, { value: "window", label: t("alerting.silences.mode.window") }]} />
+          </div>
+          {form.mode === "duration" ? <Segmented size="sm" value={form.duration} label={t("alerting.silences.duration")} options={DURATION_PRESETS.map(([value, key]) => ({ value, label: t(key) }))} onValueChange={(duration) => patch({ duration })} /> : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <TextField id="silence-starts-at" type="datetime-local" label={t("alerting.silences.startsAt")} value={form.startsAt} disabled={saving} onChange={(startsAt) => patch({ startsAt })} />
+              <TextField id="silence-ends-at" type="datetime-local" label={t("alerting.silences.endsAt")} value={form.endsAt} disabled={saving} onChange={(endsAt) => patch({ endsAt })} />
             </div>
-            {scheduleMode === "duration" ? (
-              <Segmented
-                size="sm"
-                value={duration}
-                label={t("alerting.silences.duration")}
-                options={DURATION_PRESETS.map((p) => ({ value: p.value, label: t(p.key) }))}
-                onValueChange={setDuration}
-              />
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="silence-starts-at">{t("alerting.silences.startsAt")}</FieldLabel>
-                  <Input
-                    id="silence-starts-at"
-                    type="datetime-local"
-                    value={startsAt}
-                    disabled={saving}
-                    onChange={(e) => setStartsAt(e.target.value)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="silence-ends-at">{t("alerting.silences.endsAt")}</FieldLabel>
-                  <Input
-                    id="silence-ends-at"
-                    type="datetime-local"
-                    value={endsAt}
-                    disabled={saving}
-                    onChange={(e) => setEndsAt(e.target.value)}
-                  />
-                </Field>
-              </div>
-            )}
-          </Field>
-
-          {!event ? (
-            <div className={lockedScope ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 gap-3 sm:grid-cols-2"}>
-              {!lockedScope ? (
-                <Field>
-                  <FieldLabel>{t("alerting.rule.scope")}</FieldLabel>
-                  <Select value={scopeKind} disabled={saving} onValueChange={setScopeKind}>
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="all">{t("monitoring.target.all")}</SelectItem>
-                        <SelectItem value="machine">{t("alerting.scope.machine")}</SelectItem>
-                        <SelectItem value="cluster">{t("alerting.scope.cluster")}</SelectItem>
-                        <SelectItem value="environment">{t("alerting.scope.environment")}</SelectItem>
-                        <SelectItem value="app">{t("alerting.scope.app")}</SelectItem>
-                        <SelectItem value="system">{t("alerting.scope.system")}</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              ) : null}
-              <Field>
-                <FieldLabel>{t("alerting.rule.severity")}</FieldLabel>
-                <Select value={severity} disabled={saving} onValueChange={setSeverity}>
-                  <SelectTrigger>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="all">{t("monitoring.target.all")}</SelectItem>
-                      <SelectItem value="critical">{t("alerting.severity.critical")}</SelectItem>
-                      <SelectItem value="warning">{t("alerting.severity.warning")}</SelectItem>
-                      <SelectItem value="info">{t("alerting.severity.info")}</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-            </div>
-          ) : null}
-
-          <Field>
-            <FieldLabel htmlFor="silence-comment">{t("alerting.silences.reason")}</FieldLabel>
-            <Textarea
-              id="silence-comment"
-              rows={2}
-              value={comment}
-              disabled={saving}
-              placeholder={t("alerting.silences.reasonPlaceholder")}
-              onChange={(e) => setComment(e.target.value)}
-            />
-          </Field>
-        </FieldGroup>
-      </form>
-    </Modal>
+          )}
+        </Field>
+        {!event ? (
+          <div className={lockedScope ? "grid grid-cols-1 gap-3" : "grid grid-cols-1 gap-3 sm:grid-cols-2"}>
+            {!lockedScope ? <SelectField label={t("alerting.rule.scope")} value={form.scopeKind} disabled={saving} options={i18nOptions(t, "alerting.scope", SCOPE_KINDS, t("monitoring.target.all"))} onChange={(scopeKind) => patch({ scopeKind })} /> : null}
+            <SelectField label={t("alerting.rule.severity")} value={form.severity} disabled={saving} options={i18nOptions(t, "alerting.severity", SEVERITIES, t("monitoring.target.all"))} onChange={(severity) => patch({ severity })} />
+          </div>
+        ) : null}
+        <Field><FieldLabel htmlFor="silence-comment">{t("alerting.silences.reason")}</FieldLabel><Textarea id="silence-comment" rows={2} value={form.comment} disabled={saving} placeholder={t("alerting.silences.reasonPlaceholder")} onChange={(e) => patch({ comment: e.target.value })} /></Field>
+      </FieldGroup>
+    </AlertModal>
   );
 }
