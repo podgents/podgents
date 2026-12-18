@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Fragment, lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   BookOpen,
   Check,
@@ -18,7 +18,7 @@ import {
 
 import { LogoMark } from "@/components/brand/Logo"
 import { CrumbContext, useCrumbEntity, usePageCrumb } from "@/components/shell/crumbs"
-import { CommandPalette, useCommandShortcut } from "@/components/shell/CommandPalette"
+import { useCommandShortcut } from "@/components/shell/commandRegistry"
 import { BotDrawer, TopbarBotDock } from "@/components/shell/BotDock"
 import {
   DesktopLiveStageProvider,
@@ -62,6 +62,10 @@ import { cn } from "@/lib/cn"
 import { useDesktopDownloadTrigger } from "@/providers/desktopDownload"
 import { usePreferences } from "@/providers/preferences"
 import { useUnread } from "@/providers/unread"
+
+const CommandPalette = lazy(() =>
+  import("@/components/shell/CommandPalette").then((module) => ({ default: module.CommandPalette })),
+)
 
 export interface AppFrameProps {
   /** Active nav item key (derived centrally from the route). */
@@ -168,7 +172,9 @@ export function AppFrame({
             <ForegroundRequestToastHost />
           </SidebarInset>
 
-          <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          <Suspense fallback={null}>
+            <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+          </Suspense>
           <NotificationDrawer />
           <BotDrawer />
           <TopicDrawer />

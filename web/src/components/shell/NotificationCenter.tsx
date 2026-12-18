@@ -3,7 +3,7 @@ import { Bell, BellRing, CheckCheck, Inbox, RefreshCw, Settings2, X } from "luci
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
-import { useCommands, type CommandItem } from "@/components/shell/CommandPalette";
+import { useCommands, type CommandItem } from "@/components/shell/commandRegistry";
 import { TriageFeed, TriageFilterBar } from "@/components/triage/TriageFeed";
 import { Button } from "@/components/ui/button";
 import { EmptyHint } from "@/components/ui/empty";

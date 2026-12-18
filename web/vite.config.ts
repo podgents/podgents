@@ -10,6 +10,20 @@ const apiTarget = process.env.PODGENTS_API_TARGET ?? "http://127.0.0.1:8080";
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          // Keep heavyweight, interaction-only features out of the shared application chunk.
+          codemirror: ["@codemirror/commands", "@codemirror/lang-markdown", "@codemirror/language", "@codemirror/state", "@codemirror/view", "@lezer/common", "@lezer/markdown"],
+          documents: ["pdfjs-dist", "react-pdf"],
+          diagrams: ["mermaid"],
+          terminal: ["@xterm/addon-fit", "@xterm/xterm"],
+          lightbox: ["yet-another-react-lightbox"],
+        },
+      },
+    },
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
