@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "file_line_budget": {
+    "target_max_lines": 400,
+    "warn_lines": 500
+  },
+  "modules": {
+    "contracts": {
+      "root": "contracts",
+      "verify": "cd contracts/go && go test ./...",
+      "entrypoints": [
+        "contracts/go/v1",
+        "contracts/api/v1/openapi.yaml",
+        "contracts/schema/v1",
+        "contracts/ts/v1"
+      ],
+      "forbidden_imports": [
+        "github.com/podgents/podgents/server",
+        "github.com/podgents/podgents/daemon",
+        "github.com/podgents/podgents/cli"
+      ]
+    },
+    "server": {
+      "root": "server",
+      "verify": "cd server && go vet ./... && go test ./...",
+      "entrypoints": [
+        "server/cmd/podgents-controlplane",
+        "server/internal/httpapi/server.go",
+        "server/internal/events/hub.go",
+        "server/internal/identity/identity.go",
+        "server/internal/migrations/sql"
+      ],
+      "forbidden_imports": [
+        "github.com/podgents/podgents/daemon",
+        "github.com/podgents/podgents/cli"
+      ]
+    },
+    "daemon": {
+      "root": "daemon",
+      "verify": "cd daemon && go vet ./... && go test ./...",
+      "entrypoints": [
+        "daemon/cmd/podgents-daemon",
+        "daemon/daemoncli/daemoncli.go",
+        "daemon/internal/executor/executor.go",
+        "daemon/internal/metrics/source.go",
+        "daemon/internal/tools",
+        "daemon/internal/toolchain",
+        "daemon/internal/vdesktop"
+      ],
+      "forbidden_imports": [
+        "github.com/podgents/podgents/server",
+        "github.com/podgents/podgents/cli"
+      ]
+    },
+    "cli": {
+      "root": "cli",
+      "verify": "cd cli && go vet ./... && go test ./...",
+      "entrypoints": [
+        "cli/cmd/podgents/main.go",
+        "cli/cmd/podgents/commands.go",
+        "cli/internal/cli/client.go"
+      ],
+      "forbidden_imports": [
+        "github.com/podgents/podgents/server"
+      ]
+    },
+    "web": {
+      "root": "web",
+      "verify": "cd web && npm run typecheck && npm run build && npm run test:run",
+      "entrypoints": [
+        "web/src/main.tsx",
+        "web/src/App.tsx",
+        "web/src/lib/router.ts",
+        "web/src/lib/i18n.tsx",
+        "web/src/styles/tokens.css"
+      ]
+    },
+    "desktop": {
+      "root": "desktop",
+      "verify": "cd desktop && npm run typecheck && npm test",
+      "entrypoints": [
+        "desktop/src/main.ts",
+        "desktop/src/preload.ts",
+        "desktop/scripts/prepare-runtime.mjs",
+        "desktop/scripts/package.mjs"
+      ]
+    }
+  },
+  "domains": {
+    "topics": {
+      "server": ["server/internal/topic", "server/internal/httpapi"],
+      "web": ["web/src/components/topics", "web/src/pages/ConversationPage.tsx", "web/src/pages/TopicPlazaPage.tsx"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "agents_and_bots": {
+      "server": ["server/internal/agent", "server/internal/bot", "server/internal/botstage", "server/internal/skill"],
+      "web": ["web/src/components/agents", "web/src/components/bot", "web/src/pages/AgentsPage.tsx", "web/src/pages/BotWorkbenchPage.tsx"],
+      "daemon": ["daemon/internal/executor", "daemon/internal/botstage", "daemon/internal/botwatcher", "daemon/internal/toolchain"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "delivery_and_apps": {
+      "server": ["server/internal/app", "server/internal/release", "server/internal/repository"],
+      "web": ["web/src/components/apps", "web/src/pages/AppsPage.tsx", "web/src/pages/AppDetailPage.tsx"],
+      "daemon": ["daemon/internal/buildexec", "daemon/repocache"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "infrastructure": {
+      "server": ["server/internal/infra", "server/internal/machine", "server/internal/vdesktoppool", "server/internal/shell", "server/internal/sshgw"],
+      "web": ["web/src/components/infra", "web/src/components/terminal", "web/src/pages/InfrastructurePage.tsx"],
+      "daemon": ["daemon/internal/infraexec", "daemon/internal/vdesktop", "daemon/internal/terminal"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "observability_and_ops": {
+      "server": ["server/internal/monitoring", "server/internal/alerting", "server/internal/ops", "server/internal/logstore", "server/internal/stats"],
+      "web": ["web/src/components/monitoring", "web/src/components/alerting", "web/src/components/ops", "web/src/components/stats"],
+      "daemon": ["daemon/internal/metrics"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "automations_and_integrations": {
+      "server": ["server/internal/workflow", "server/internal/integration", "server/internal/feishu", "server/internal/notification"],
+      "web": ["web/src/components/automations", "web/src/components/integrations", "web/src/pages/AutomationsPage.tsx"],
+      "cli": ["cli/cmd/podgents"]
+    },
+    "identity_and_workspace": {
+      "server": ["server/internal/identity", "server/internal/auth", "server/internal/team", "server/internal/connection", "server/internal/audit"],
+      "web": ["web/src/components/auth", "web/src/components/settings", "web/src/components/shell", "web/src/pages/SettingsPage.tsx"],
+      "cli": ["cli/cmd/podgents"]
+    }
+  }
+}
