@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/feishu"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 var (
@@ -64,102 +65,82 @@ func (s *Service) HandleEvent(ctx context.Context, envelope v1.EventEnvelope) {
 	}()
 }
 
-type boundThreadTarget struct {
-	ThreadID              string
-	IntegrationID         string
-	ExternalChatID        string
-	ChatType              string
-	LastExternalMessageID string
-	HasPendingReactions   bool
+func targetIntegrationIDs(targets []boundThreadTarget) []string {
+	ids := make([]string, 0, len(targets))
+	for _, t := range targets {
+		ids = append(ids, t.IntegrationID)
+	}
+	return ids
 }
 
-type pendingReaction struct {
-	MessageID  string `json:"message_id"`
-	ReactionID string `json:"reaction_id"`
-}
-
-func encodePendingReactionArray(msgID, reactionID string) []byte {
-	msgID = strings.TrimSpace(msgID)
-	reactionID = strings.TrimSpace(reactionID)
-	if msgID == "" || reactionID == "" {
-		return []byte("[]")
-	}
-	raw, err := json.Marshal([]pendingReaction{{MessageID: msgID, ReactionID: reactionID}})
-	if err != nil {
-		return []byte("[]")
-	}
-	return raw
-}
-
-func (s *Service) activeFeishuBindingsForTopic(ctx context.Context, workspaceID, topicID, agentID string) []boundThreadTarget {
-	rows, err := s.pool.Query(ctx, `
-		SELECT th.id::text, th.integration_id::text, th.external_chat_id, th.chat_type, th.last_external_message_id,
-		       jsonb_array_length(th.pending_reactions) > 0
-		FROM agent_integration_threads th
-		JOIN agent_integrations i ON i.id = th.integration_id AND i.workspace_id = th.workspace_id
-		WHERE th.workspace_id = $1 AND th.topic_id = $2 AND th.agent_id = $3
-		  AND th.active = true AND i.enabled = true AND i.provider = 'feishu'`,
-		workspaceID, topicID, agentID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []boundThreadTarget
-	for rows.Next() {
-		var t boundThreadTarget
-		if rows.Scan(&t.ThreadID, &t.IntegrationID, &t.ExternalChatID, &t.ChatType, &t.LastExternalMessageID, &t.HasPendingReactions) == nil {
-			out = append(out, t)
+func deliverToFeishuTarget(ctx context.Context, client *feishu.Client, target boundThreadTarget, replyInThread bool, msgType, content string) error {
+	if target.LastExternalMessageID != "" {
+		if _, err := client.ReplyMessage(ctx, target.LastExternalMessageID, msgType, content, replyInThread); err == nil {
+			return nil
 		}
 	}
-	return out
+	_, err := client.SendMessage(ctx, "chat_id", target.ExternalChatID, msgType, content)
+	return err
 }
 
-func (s *Service) clearThreadPendingReactions(ctx context.Context, threadID string, client *feishu.Client) {
-	if s == nil || s.pool == nil || threadID == "" || client == nil {
+func (s *Service) incrementOutboundCount(ctx context.Context, integrationID string, delta int) {
+	if delta <= 0 {
 		return
 	}
-	var raw []byte
-	err := s.pool.QueryRow(ctx, `
-		WITH prev AS (
-			SELECT id, pending_reactions
-			FROM agent_integration_threads
-			WHERE id = $1 AND jsonb_array_length(pending_reactions) > 0
-			FOR UPDATE
-		)
-		UPDATE agent_integration_threads t
-		SET pending_reactions = '[]'::jsonb, updated_at = now()
-		FROM prev
-		WHERE t.id = prev.id
-		RETURNING prev.pending_reactions`, threadID).Scan(&raw)
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	var items []pendingReaction
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return
-	}
-	for _, item := range items {
-		if item.MessageID == "" || item.ReactionID == "" {
-			continue
-		}
-		if err := client.DeleteReaction(ctx, item.MessageID, item.ReactionID); err != nil {
-			s.logger.Warn("feishu_delete_reaction_failed", "thread_id", threadID, "message_id", item.MessageID, "error", err)
-		}
-	}
+	_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + $2, updated_at = now() WHERE id = $1`, integrationID, delta)
 }
 
 func (s *Service) hasActiveAgentRun(ctx context.Context, workspaceID, topicID, agentID string) bool {
 	if s == nil || s.pool == nil || workspaceID == "" || topicID == "" || agentID == "" {
 		return false
 	}
-	var exists bool
-	err := s.pool.QueryRow(ctx, `
+	exists, err := sqlkit.QueryScalar[bool](ctx, s.pool, `
 		SELECT EXISTS(
 			SELECT 1 FROM runs
 			WHERE workspace_id = $1 AND topic_id = $2 AND agent_id = $3
 			  AND state IN ('queued','leased','running','waiting')
-		)`, workspaceID, topicID, agentID).Scan(&exists)
+		)`, workspaceID, topicID, agentID)
 	return err == nil && exists
+}
+
+type outboundAttachment struct {
+	ID          string
+	Name        string
+	ContentType string
+	Data        []byte
+}
+
+func (s *Service) loadOutboundAttachments(ctx context.Context, workspaceID, messageID string) []outboundAttachment {
+	files, err := sqlkit.QueryAll(ctx, s.pool, `
+		SELECT f.id::text, f.name, f.content_type
+		FROM topic_message_attachments a
+		JOIN files f ON f.id = a.file_id AND f.workspace_id = a.workspace_id
+		WHERE a.workspace_id = $1 AND a.message_id = $2 AND a.status = 'attached' AND f.deleted_at IS NULL
+		ORDER BY a.created_at ASC`,
+		func(sc sqlkit.Scanner) (outboundAttachment, error) {
+			var af outboundAttachment
+			err := sc.Scan(&af.ID, &af.Name, &af.ContentType)
+			return af, err
+		}, workspaceID, messageID)
+	if err != nil || len(files) == 0 || s.files == nil {
+		return nil
+	}
+	loaded := make([]outboundAttachment, 0, len(files))
+	for _, af := range files {
+		_, fh, openErr := s.files.Open(ctx, workspaceID, af.ID)
+		if openErr != nil {
+			s.logger.Warn("feishu_outbound_attachment_open_failed", "file_id", af.ID, "error", openErr)
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(fh, 20<<20))
+		_ = fh.Close()
+		if readErr != nil || len(data) == 0 {
+			continue
+		}
+		af.Data = data
+		loaded = append(loaded, af)
+	}
+	return loaded
 }
 
 func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEnvelope) {
@@ -182,123 +163,79 @@ func (s *Service) onAgentMessageCreated(ctx context.Context, envelope v1.EventEn
 		return
 	}
 
-	var body string
-	err := s.pool.QueryRow(ctx, `
+	body, err := sqlkit.QueryScalar[string](ctx, s.pool, `
 		SELECT body FROM topic_messages
 		WHERE workspace_id = $1 AND topic_id = $2 AND id = $3 AND withdrawn_at IS NULL`,
-		envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.MessageID).Scan(&body)
+		envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.MessageID)
 	if err != nil {
 		return
 	}
 
-	type msgFile struct {
-		ID          string
-		Name        string
-		ContentType string
-	}
-	var attachments []msgFile
-	if rows, err := s.pool.Query(ctx, `
-		SELECT f.id::text, f.name, f.content_type
-		FROM topic_message_attachments a
-		JOIN files f ON f.id = a.file_id AND f.workspace_id = a.workspace_id
-		WHERE a.workspace_id = $1 AND a.message_id = $2 AND a.status = 'attached' AND f.deleted_at IS NULL
-		ORDER BY a.created_at ASC`,
-		envelope.WorkspaceID, envelope.Subject.MessageID); err == nil {
-		for rows.Next() {
-			var af msgFile
-			if rows.Scan(&af.ID, &af.Name, &af.ContentType) == nil {
-				attachments = append(attachments, af)
-			}
-		}
-		rows.Close()
-	}
-
+	attachments := s.loadOutboundAttachments(ctx, envelope.WorkspaceID, envelope.Subject.MessageID)
 	cleanBody := sanitizeFeishuOutboundMarkdown(body)
 	if cleanBody == "" && len(attachments) == 0 {
 		return
 	}
 
+	loaded := s.loadIntegrationsWithSecretsByIDs(ctx, targetIntegrationIDs(targets))
+	chunks := feishu.SplitMarkdownChunks(cleanBody, 26000)
+
 	for _, target := range targets {
 		if !s.claimDelivery(ctx, target.IntegrationID, "outbound", "msg:"+envelope.Subject.MessageID, "", envelope.Subject.MessageID) {
 			continue
 		}
-		row, secrets, err := s.loadIntegrationByID(ctx, target.IntegrationID)
-		if err != nil || !row.Enabled {
+		entry, ok := loaded[target.IntegrationID]
+		if !ok || !entry.row.Enabled {
 			continue
 		}
-		client := s.clientForRow(row, secrets)
+		row := entry.row
+		client := s.clientForRow(row, entry.secrets)
 		replyInThread := target.ChatType == "group" && boolVal(row.Config, "reply_in_thread", true)
 		replyFormat := stringVal(row.Config, "reply_format")
+		sentCount := 0
 
-		sendOne := func(msgType, content string) error {
-			var err error
-			if target.LastExternalMessageID != "" {
-				_, err = client.ReplyMessage(ctx, target.LastExternalMessageID, msgType, content, replyInThread)
-				if err == nil {
-					return nil
-				}
+		for _, chunk := range chunks {
+			var sendErr error
+			if replyFormat == ReplyFormatText {
+				sendErr = deliverToFeishuTarget(ctx, client, target, replyInThread, "text", feishu.TextContentJSON(chunk))
+			} else {
+				card := feishu.BuildAgentReplyCard(row.AgentName, chunk, "")
+				sendErr = deliverToFeishuTarget(ctx, client, target, replyInThread, "interactive", feishu.CardJSON(card))
 			}
-			_, err = client.SendMessage(ctx, "chat_id", target.ExternalChatID, msgType, content)
-			return err
+			if sendErr != nil {
+				s.logger.Warn("feishu_outbound_reply_failed", "integration_id", row.ID, "error", sendErr)
+				break
+			}
+			sentCount++
 		}
 
-		if cleanBody != "" {
-			chunks := feishu.SplitMarkdownChunks(cleanBody, 26000)
-			for _, chunk := range chunks {
-				var err error
-				if replyFormat == ReplyFormatText {
-					err = sendOne("text", feishu.TextContentJSON(chunk))
-				} else {
-					card := feishu.BuildAgentReplyCard(row.AgentName, chunk, "")
-					err = sendOne("interactive", feishu.CardJSON(card))
-				}
-				if err != nil {
-					s.logger.Warn("feishu_outbound_reply_failed", "integration_id", row.ID, "error", err)
-					break
-				}
-				_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + 1, updated_at = now() WHERE id = $1`, row.ID)
-			}
-		}
-
-		// Upload and deliver image/file attachments back to Feishu.
-		if s.files != nil {
-			for _, af := range attachments {
-				_, fh, err := s.files.Open(ctx, envelope.WorkspaceID, af.ID)
-				if err != nil {
-					s.logger.Warn("feishu_outbound_attachment_open_failed", "integration_id", row.ID, "file_id", af.ID, "error", err)
+		for _, af := range attachments {
+			if strings.HasPrefix(strings.ToLower(af.ContentType), "image/") {
+				imgKey, upErr := client.UploadImage(ctx, af.Name, af.Data)
+				if upErr != nil || imgKey == "" {
+					s.logger.Warn("feishu_outbound_image_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
 					continue
 				}
-				data, readErr := io.ReadAll(io.LimitReader(fh, 20<<20))
-				_ = fh.Close()
-				if readErr != nil || len(data) == 0 {
+				if sendErr := deliverToFeishuTarget(ctx, client, target, replyInThread, "image", feishu.ImageContentJSON(imgKey)); sendErr != nil {
+					s.logger.Warn("feishu_outbound_image_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
+				} else {
+					sentCount++
+				}
+			} else {
+				fileKey, upErr := client.UploadFile(ctx, af.Name, af.Data)
+				if upErr != nil || fileKey == "" {
+					s.logger.Warn("feishu_outbound_file_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
 					continue
 				}
-				if strings.HasPrefix(strings.ToLower(af.ContentType), "image/") {
-					imgKey, upErr := client.UploadImage(ctx, af.Name, data)
-					if upErr != nil || imgKey == "" {
-						s.logger.Warn("feishu_outbound_image_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
-						continue
-					}
-					if sendErr := sendOne("image", feishu.ImageContentJSON(imgKey)); sendErr != nil {
-						s.logger.Warn("feishu_outbound_image_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
-					} else {
-						_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + 1, updated_at = now() WHERE id = $1`, row.ID)
-					}
+				if sendErr := deliverToFeishuTarget(ctx, client, target, replyInThread, "file", feishu.FileContentJSON(fileKey)); sendErr != nil {
+					s.logger.Warn("feishu_outbound_file_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
 				} else {
-					fileKey, upErr := client.UploadFile(ctx, af.Name, data)
-					if upErr != nil || fileKey == "" {
-						s.logger.Warn("feishu_outbound_file_upload_failed", "integration_id", row.ID, "file_id", af.ID, "error", upErr)
-						continue
-					}
-					if sendErr := sendOne("file", feishu.FileContentJSON(fileKey)); sendErr != nil {
-						s.logger.Warn("feishu_outbound_file_send_failed", "integration_id", row.ID, "file_id", af.ID, "error", sendErr)
-					} else {
-						_, _ = s.pool.Exec(ctx, `UPDATE agent_integrations SET outbound_count = outbound_count + 1, updated_at = now() WHERE id = $1`, row.ID)
-					}
+					sentCount++
 				}
 			}
 		}
 
+		s.incrementOutboundCount(ctx, row.ID, sentCount)
 		s.clearThreadPendingReactions(ctx, target.ThreadID, client)
 	}
 }
@@ -315,21 +252,19 @@ func (s *Service) onOperationRequested(ctx context.Context, envelope v1.EventEnv
 	if len(targets) == 0 {
 		return
 	}
-	var topicTitle string
-	_ = s.pool.QueryRow(ctx, `SELECT title FROM topics WHERE workspace_id = $1 AND id = $2`, envelope.WorkspaceID, envelope.Subject.TopicID).Scan(&topicTitle)
+	topicTitle, _ := sqlkit.QueryScalar[string](ctx, s.pool, `SELECT title FROM topics WHERE workspace_id = $1 AND id = $2`, envelope.WorkspaceID, envelope.Subject.TopicID)
+	loaded := s.loadIntegrationsWithSecretsByIDs(ctx, targetIntegrationIDs(targets))
 
 	for _, target := range targets {
-		row, secrets, err := s.loadIntegrationByID(ctx, target.IntegrationID)
-		if err != nil || !row.Enabled {
+		entry, ok := loaded[target.IntegrationID]
+		if !ok || !entry.row.Enabled || !boolVal(entry.row.Config, "interactive_approvals", true) {
 			continue
 		}
-		if !boolVal(row.Config, "interactive_approvals", true) {
-			continue
-		}
+		row := entry.row
 		if !s.claimDelivery(ctx, row.ID, "outbound", "op:"+envelope.Subject.OperationID, "", "") {
 			continue
 		}
-		client := s.clientForRow(row, secrets)
+		client := s.clientForRow(row, entry.secrets)
 		card := feishu.BuildApprovalCard(feishu.ApprovalCardInput{
 			AgentName:       row.AgentName,
 			TopicTitle:      topicTitle,
@@ -341,12 +276,7 @@ func (s *Service) onOperationRequested(ctx context.Context, envelope v1.EventEnv
 			Interactive:     true,
 		})
 		replyInThread := target.ChatType == "group" && boolVal(row.Config, "reply_in_thread", true)
-		if target.LastExternalMessageID != "" {
-			if _, err := client.ReplyMessage(ctx, target.LastExternalMessageID, "interactive", feishu.CardJSON(card), replyInThread); err == nil {
-				continue
-			}
-		}
-		_, _ = client.SendMessage(ctx, "chat_id", target.ExternalChatID, "interactive", feishu.CardJSON(card))
+		_ = deliverToFeishuTarget(ctx, client, target, replyInThread, "interactive", feishu.CardJSON(card))
 	}
 }
 
@@ -366,31 +296,27 @@ func (s *Service) onRunFailed(ctx context.Context, envelope v1.EventEnvelope) {
 	if len(targets) == 0 {
 		return
 	}
+	loaded := s.loadIntegrationsWithSecretsByIDs(ctx, targetIntegrationIDs(targets))
+	hasActiveRun := s.hasActiveAgentRun(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID)
+
 	for _, target := range targets {
 		if !s.claimDelivery(ctx, target.IntegrationID, "outbound", "runfail:"+envelope.Subject.RunID, "", "") {
 			continue
 		}
-		row, secrets, err := s.loadIntegrationByID(ctx, target.IntegrationID)
-		if err != nil || !row.Enabled {
+		entry, ok := loaded[target.IntegrationID]
+		if !ok || !entry.row.Enabled {
 			continue
 		}
-		client := s.clientForRow(row, secrets)
+		row := entry.row
+		client := s.clientForRow(row, entry.secrets)
 		detail := "智能体执行失败，请在 PodGents 中查看日志或重试。"
-		if strings.TrimSpace(reason) != "" {
-			detail = "智能体执行失败：" + strings.TrimSpace(reason)
+		if trimmed := strings.TrimSpace(reason); trimmed != "" {
+			detail = "智能体执行失败：" + trimmed
 		}
 		card := feishu.BuildNotificationCard("error", row.AgentName+" · 运行失败", detail, s.topicURL(envelope.Subject.TopicID), "查看运行详情")
 		replyInThread := target.ChatType == "group" && boolVal(row.Config, "reply_in_thread", true)
-		delivered := false
-		if target.LastExternalMessageID != "" {
-			if _, err := client.ReplyMessage(ctx, target.LastExternalMessageID, "interactive", feishu.CardJSON(card), replyInThread); err == nil {
-				delivered = true
-			}
-		}
-		if !delivered {
-			_, _ = client.SendMessage(ctx, "chat_id", target.ExternalChatID, "interactive", feishu.CardJSON(card))
-		}
-		if !s.hasActiveAgentRun(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID) {
+		_ = deliverToFeishuTarget(ctx, client, target, replyInThread, "interactive", feishu.CardJSON(card))
+		if !hasActiveRun {
 			s.clearThreadPendingReactions(ctx, target.ThreadID, client)
 		}
 	}
@@ -404,14 +330,22 @@ func (s *Service) onRunTerminalClearReactions(ctx context.Context, envelope v1.E
 		return
 	}
 	targets := s.activeFeishuBindingsForTopic(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.AgentID)
+	pendingIDs := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if t.HasPendingReactions {
+			pendingIDs = append(pendingIDs, t.IntegrationID)
+		}
+	}
+	if len(pendingIDs) == 0 {
+		return
+	}
+	loaded := s.loadIntegrationsWithSecretsByIDs(ctx, pendingIDs)
 	for _, target := range targets {
 		if !target.HasPendingReactions {
 			continue
 		}
-		row, secrets, err := s.loadIntegrationByID(ctx, target.IntegrationID)
-		if err != nil || !row.Enabled {
-			continue
+		if entry, ok := loaded[target.IntegrationID]; ok && entry.row.Enabled {
+			s.clearThreadPendingReactions(ctx, target.ThreadID, s.clientForRow(entry.row, entry.secrets))
 		}
-		s.clearThreadPendingReactions(ctx, target.ThreadID, s.clientForRow(row, secrets))
 	}
 }

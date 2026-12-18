@@ -519,4 +519,20 @@ func TestSplitMarkdownChunks(t *testing.T) {
 			t.Fatalf("chunk exceeded limit: %d", len([]rune(c)))
 		}
 	}
+	zh := strings.Repeat("中文内容测试段落\n", 40)
+	zhChunks := SplitMarkdownChunks(zh, 50)
+	if len(zhChunks) < 6 {
+		t.Fatalf("expected multiple utf-8 chunks, got %d", len(zhChunks))
+	}
+	for _, c := range zhChunks {
+		if len([]rune(c)) > 50 {
+			t.Fatalf("utf-8 chunk exceeded limit: %d", len([]rune(c)))
+		}
+	}
+	if got := truncateRunes("你好世界", 2); got != "你…" {
+		t.Fatalf("truncateRunes() = %q, want %q", got, "你…")
+	}
+	if got := truncateRunes("你好", 2); got != "你好" {
+		t.Fatalf("truncateRunes() = %q, want %q", got, "你好")
+	}
 }

@@ -161,7 +161,7 @@ func newSafeWatcherHTTPClient(timeout time.Duration) *http.Client {
 			Proxy:                 nil,
 			DialContext:           makeSafeWatcherDialContext(net.DefaultResolver, timeout),
 			DisableKeepAlives:     true,
-			TLSHandshakeTimeout:   minDuration(timeout, 10*time.Second),
+			TLSHandshakeTimeout:   min(timeout, 10*time.Second),
 			ResponseHeaderTimeout: timeout,
 		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -187,11 +187,4 @@ func newSafeWatcherHTTPClient(timeout time.Duration) *http.Client {
 			return nil
 		},
 	}
-}
-
-func minDuration(a, b time.Duration) time.Duration {
-	if a < b {
-		return a
-	}
-	return b
 }

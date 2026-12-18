@@ -3,8 +3,7 @@ package shell
 import "sync"
 
 // signalHub wakes callers waiting for queued sessions or frames.
-// It is process-local on purpose: the database remains the source of truth, and the periodic
-// fallback still works when a session's writer and reader hit different control-plane instances.
+// It is process-local: PostgreSQL remains the source of truth and periodic fallbacks cover cross-replica writes.
 type signalHub struct {
 	mu     sync.Mutex
 	waiter map[string]map[chan struct{}]struct{}
@@ -46,4 +45,21 @@ func (h *signalHub) publish(key string) {
 		default:
 		}
 	}
+}
+
+func (s *Service) resubscribe(key string, stop func()) (<-chan struct{}, func()) {
+	stop()
+	return s.hub.subscribe(key)
+}
+
+func claimSignalKey(workspaceID, machineID string) string {
+	return "claim:" + workspaceID + ":" + machineID
+}
+
+func inputSignalKey(sessionID string) string  { return "in:" + sessionID }
+func outputSignalKey(sessionID string) string { return "out:" + sessionID }
+
+func (s *Service) publishBoth(sessionID string) {
+	s.hub.publish(inputSignalKey(sessionID))
+	s.hub.publish(outputSignalKey(sessionID))
 }

@@ -3,15 +3,7 @@
 // The official runtime is a local Daemon process started by the control plane, using the Daemon
 // binary shipped in the same image. It reuses the normal machine protocol end to end: one
 // "official" machine row per workspace, the same heartbeat, claims, leases, log streams and
-// session continuation. Nothing about scheduling is duplicated here.
-//
-// Rules:
-//   - The registration file is the only place a machine token exists on disk (0600); the database
-//     keeps only its hash, exactly like a machine enrolled by a user.
-//   - The child process gets a minimal environment: the control-plane secrets (database URL,
-//     encryption key, platform tokens) are never inherited by the agent tool processes.
-//   - The runtime is restarted with backoff when it exits; the control plane keeps serving and
-//     agents report an explicit blocker instead of silently running elsewhere.
+// session continuation.
 package officialruntime
 
 import (
@@ -19,24 +11,18 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
-	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Options configures the official runtime host.
@@ -50,7 +36,7 @@ type Options struct {
 	// ControlPlaneURL is the address the child Daemon calls back on.
 	ControlPlaneURL string
 	// Capacity is the number of concurrent runs per workspace: the child Daemon runs one
-	// executor per registration, so total concurrency is capacity × workspaces using the runtime.
+	// executor per registration, so total concurrency is capacity * workspaces using the runtime.
 	Capacity int
 	Logger   *slog.Logger
 	// SyncInterval is how often workspaces are reconciled with registrations.
@@ -72,22 +58,10 @@ type Host struct {
 	binPath string
 }
 
-// registration mirrors the Daemon's own registration file entry.
-type registration struct {
-	WorkspaceID              string     `json:"workspace_id"`
-	MachineID                string     `json:"machine_id"`
-	ControlPlaneURL          string     `json:"control_plane_url"`
-	MachineToken             string     `json:"machine_token"`
-	EnrolledAt               time.Time  `json:"enrolled_at"`
-	HeartbeatIntervalSeconds int        `json:"heartbeat_interval_seconds,omitempty"`
-	LastHeartbeatAt          *time.Time `json:"last_heartbeat_at,omitempty"`
-	LastError                string     `json:"last_error,omitempty"`
-	State                    string     `json:"state,omitempty"`
-}
-
-type registrationFile struct {
-	Version       int            `json:"version"`
-	Registrations []registration `json:"registrations"`
+type officialMachineState struct {
+	machineID    string
+	revoked      bool
+	activeHashes map[string]struct{}
 }
 
 // New builds the host. It performs no I/O until Run or Ensure is called.
@@ -152,54 +126,51 @@ func (h *Host) Ensure(ctx context.Context, workspaceID string) (string, error) {
 	return entry.MachineID, nil
 }
 
-// reconcile provisions every workspace that uses the official runtime and drops registrations for
-// workspaces that no longer exist or no longer use it.
+// reconcile provisions every live workspace that uses the official runtime and drops
+// registrations for workspaces that were deleted or no longer use it.
 func (h *Host) reconcile(ctx context.Context) error {
-	rows, err := h.pool.Query(ctx, `
-		SELECT DISTINCT workspace_id::text FROM agents
-		WHERE runtime_kind = 'official' AND deleted_at IS NULL`)
+	targetIDs, err := sqlkit.QueryScalars[string](ctx, h.pool, `
+		SELECT DISTINCT a.workspace_id::text
+		FROM agents a
+		JOIN workspaces w ON w.id = a.workspace_id
+		WHERE a.runtime_kind = 'official' AND a.deleted_at IS NULL AND w.deleted_at IS NULL`)
 	if err != nil {
 		return err
 	}
-	targets := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		targets[id] = true
+	targets := make(map[string]struct{}, len(targetIDs))
+	for _, id := range targetIDs {
+		targets[id] = struct{}{}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	// A workspace that was deleted or whose only official Agent is gone must not keep a live
-	// registration: the child Daemon would keep claiming under a binding nobody can use.
-	deleted, err := h.deletedWorkspaces(ctx, targets)
+	preloaded, err := h.preloadOfficialMachines(ctx, targetIDs)
 	if err != nil {
 		return err
-	}
-	for id := range deleted {
-		delete(targets, id)
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// The Daemon also writes this file (heartbeat state, removal after an unauthorized response).
-	// Rewrite it whenever our entries no longer match, so a concurrent write cannot strand the
-	// host with a token that no longer exists on disk.
+	// Rewrite the file whenever disk contents diverge from our managed entries.
 	if !h.registrationsMatchDisk() {
 		h.dirty = true
 	}
-	for workspaceID := range targets {
+	for _, workspaceID := range targetIDs {
+		if st, ok := preloaded[workspaceID]; ok && !st.revoked {
+			if entry, exists := h.entries[workspaceID]; exists && entry.MachineID == st.machineID {
+				if entry.ControlPlaneURL != h.opts.ControlPlaneURL {
+					entry.ControlPlaneURL = h.opts.ControlPlaneURL
+					h.entries[workspaceID] = entry
+					h.dirty = true
+				}
+				if _, active := st.activeHashes[string(hashToken(entry.MachineToken))]; active {
+					continue
+				}
+			}
+		}
 		if _, err := h.ensureLocked(ctx, workspaceID); err != nil {
 			h.opts.Logger.Error("official_runtime_workspace_failed", "workspace_id", workspaceID, "error", err.Error())
-			continue
 		}
 	}
 	for workspaceID := range h.entries {
-		if !targets[workspaceID] {
+		if _, ok := targets[workspaceID]; !ok {
 			delete(h.entries, workspaceID)
 			h.dirty = true
 		}
@@ -210,27 +181,43 @@ func (h *Host) reconcile(ctx context.Context) error {
 	return nil
 }
 
-func (h *Host) deletedWorkspaces(ctx context.Context, ids map[string]bool) (map[string]bool, error) {
-	if len(ids) == 0 {
+// preloadOfficialMachines fetches official machine rows and active credential hashes in one query
+// so steady-state reconciliation avoids per-workspace database lookups.
+func (h *Host) preloadOfficialMachines(ctx context.Context, workspaceIDs []string) (map[string]*officialMachineState, error) {
+	if len(workspaceIDs) == 0 {
 		return nil, nil
 	}
-	list := make([]string, 0, len(ids))
-	for id := range ids {
-		list = append(list, id)
-	}
 	rows, err := h.pool.Query(ctx, `
-		SELECT id::text FROM workspaces WHERE deleted_at IS NOT NULL AND id = ANY($1::uuid[])`, list)
+		SELECT m.workspace_id::text, m.id::text, m.revoked_at, coalesce(c.token_hash, ''::bytea)
+		FROM machines m
+		LEFT JOIN machine_credentials c
+		  ON c.workspace_id = m.workspace_id AND c.machine_id = m.id AND c.revoked_at IS NULL
+		WHERE m.workspace_id = ANY($1::uuid[]) AND m.kind = 'official'`, workspaceIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]bool{}
+
+	out := make(map[string]*officialMachineState, len(workspaceIDs))
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var wsID, machineID string
+		var revokedAt *time.Time
+		var tokenHash []byte
+		if err := rows.Scan(&wsID, &machineID, &revokedAt, &tokenHash); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		st := out[wsID]
+		if st == nil {
+			st = &officialMachineState{
+				machineID:    machineID,
+				revoked:      revokedAt != nil,
+				activeHashes: make(map[string]struct{}, 1),
+			}
+			out[wsID] = st
+		}
+		if len(tokenHash) > 0 {
+			st.activeHashes[string(tokenHash)] = struct{}{}
+		}
 	}
 	return out, rows.Err()
 }
@@ -243,7 +230,7 @@ func (h *Host) ensureLocked(ctx context.Context, workspaceID string) (registrati
 	err := h.pool.QueryRow(ctx, `
 		SELECT id::text, revoked_at FROM machines
 		WHERE workspace_id = $1 AND kind = 'official'`, workspaceID).Scan(&machineID, &revokedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if sqlkit.IsNotFound(err) {
 		machineID, err = h.createMachine(ctx, workspaceID)
 		if err != nil {
 			return registration{}, err
@@ -280,299 +267,46 @@ func (h *Host) ensureLocked(ctx context.Context, workspaceID string) (registrati
 }
 
 func (h *Host) createMachine(ctx context.Context, workspaceID string) (string, error) {
-	var machineID string
-	err := h.pool.QueryRow(ctx, `
+	return sqlkit.QueryScalar[string](ctx, h.pool, `
 		INSERT INTO machines (workspace_id, name, hostname, os, arch, daemon_state, capacity, kind)
 		VALUES ($1, 'official-runtime', 'official-runtime', $2, $3, 'unknown', $4, 'official')
 		ON CONFLICT (workspace_id) WHERE kind = 'official' DO UPDATE SET capacity = EXCLUDED.capacity
-		RETURNING id::text`, workspaceID, runtime.GOOS, runtime.GOARCH, h.opts.Capacity).Scan(&machineID)
-	if err != nil {
-		return "", err
-	}
-	return machineID, nil
+		RETURNING id::text`, workspaceID, runtime.GOOS, runtime.GOARCH, h.opts.Capacity)
 }
 
-// ensureCredential makes the token on disk usable again after a database restore or a lost
-// registration file.
-//
-// A machine may hold only one active credential, so the previous one is revoked in the same
-// transaction before the new one is inserted; replacing it in place is what lets the host recover
-// instead of failing every heartbeat forever.
+// ensureCredential activates the token hash for machineID, retiring any prior active credential
+// and reviving an existing revoked hash row if present.
 func (h *Host) ensureCredential(ctx context.Context, workspaceID, machineID, token string) error {
 	hashed := hashToken(token)
-	var active bool
-	if err := h.pool.QueryRow(ctx, `
+	active, err := sqlkit.QueryScalar[bool](ctx, h.pool, `
 		SELECT EXISTS (
 			SELECT 1 FROM machine_credentials
 			WHERE workspace_id = $1 AND machine_id = $2 AND token_hash = $3 AND revoked_at IS NULL)`,
-		workspaceID, machineID, hashed).Scan(&active); err != nil {
+		workspaceID, machineID, hashed)
+	if err != nil || active {
 		return err
 	}
-	if active {
-		return nil
-	}
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// One active credential per machine: retire the others before this token becomes active.
-	if _, err := tx.Exec(ctx, `
-		UPDATE machine_credentials SET revoked_at = now()
-		WHERE workspace_id = $1 AND machine_id = $2 AND revoked_at IS NULL AND token_hash <> $3`,
-		workspaceID, machineID, hashed); err != nil {
-		return err
-	}
-	// The hash is unique across all rows, so a restored token may already exist as a revoked
-	// record: revive that row instead of inserting a duplicate.
-	tag, err := tx.Exec(ctx, `
-		UPDATE machine_credentials SET revoked_at = NULL, expires_at = NULL
-		WHERE workspace_id = $1 AND machine_id = $2 AND token_hash = $3`, workspaceID, machineID, hashed)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+	return sqlkit.WithTx(ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO machine_credentials (workspace_id, machine_id, token_hash)
-			VALUES ($1, $2, $3)`, workspaceID, machineID, hashed); err != nil {
+			UPDATE machine_credentials SET revoked_at = now()
+			WHERE workspace_id = $1 AND machine_id = $2 AND revoked_at IS NULL AND token_hash <> $3`,
+			workspaceID, machineID, hashed); err != nil {
 			return err
 		}
-	}
-	return tx.Commit(ctx)
-}
-
-// loadRegistrations reads the existing file so tokens survive a control-plane restart: the
-// database keeps only hashes and cannot reproduce them.
-func (h *Host) loadRegistrations() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	data, err := os.ReadFile(h.registrationPath())
-	if err != nil {
-		return
-	}
-	var payload registrationFile
-	if err := json.Unmarshal(data, &payload); err != nil {
-		h.opts.Logger.Warn("official_runtime_registrations_unreadable", "error", err.Error())
-		return
-	}
-	for _, item := range payload.Registrations {
-		if item.WorkspaceID == "" || item.MachineToken == "" {
-			continue
-		}
-		h.entries[item.WorkspaceID] = item
-	}
-}
-
-// registrationsMatchDisk reports whether every registration this host owns is still present on
-// disk with the same machine, token and callback URL. Heartbeat fields written by the Daemon are
-// ignored: they are not ours to manage and must not cause a rewrite every cycle.
-func (h *Host) registrationsMatchDisk() bool {
-	data, err := os.ReadFile(h.registrationPath())
-	if err != nil {
-		return false
-	}
-	var payload registrationFile
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return false
-	}
-	onDisk := make(map[string]registration, len(payload.Registrations))
-	for _, item := range payload.Registrations {
-		onDisk[item.WorkspaceID] = item
-	}
-	if len(onDisk) != len(h.entries) {
-		return false
-	}
-	for workspaceID, entry := range h.entries {
-		other, ok := onDisk[workspaceID]
-		if !ok || other.MachineID != entry.MachineID || other.MachineToken != entry.MachineToken ||
-			other.ControlPlaneURL != entry.ControlPlaneURL {
-			return false
-		}
-	}
-	return true
-}
-
-func (h *Host) registrationPath() string {
-	return filepath.Join(h.opts.DataDir, "registrations.json")
-}
-
-// saveRegistrations writes the file atomically with 0600 so the Daemon never reads a partial file.
-func (h *Host) saveRegistrations() error {
-	// Serialize with the child daemon's heartbeat and revocation writes.
-	lock := flock.New(h.registrationPath() + ".lock")
-	if err := lock.Lock(); err != nil {
-		return fmt.Errorf("lock registrations: %w", err)
-	}
-	defer func() { _ = lock.Unlock() }()
-
-	items := make([]registration, 0, len(h.entries))
-	for _, item := range h.entries {
-		items = append(items, item)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].WorkspaceID < items[j].WorkspaceID })
-	data, err := json.MarshalIndent(registrationFile{Version: 1, Registrations: items}, "", "  ")
-	if err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(h.opts.DataDir, "registrations-*.json")
-	if err != nil {
-		return err
-	}
-	tempName := temp.Name()
-	defer func() { _ = os.Remove(tempName) }()
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if _, err := temp.Write(data); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tempName, h.registrationPath()); err != nil {
-		return err
-	}
-	h.dirty = false
-	return nil
-}
-
-// supervise starts the child Daemon and restarts it with backoff after an exit.
-func (h *Host) supervise(ctx context.Context) {
-	backoff := h.opts.RestartDelay
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		startedAt, err := h.runProcess(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		h.setRunning(false)
+		tag, err := tx.Exec(ctx, `
+			UPDATE machine_credentials SET revoked_at = NULL, expires_at = NULL
+			WHERE workspace_id = $1 AND machine_id = $2 AND token_hash = $3`, workspaceID, machineID, hashed)
 		if err != nil {
-			h.setError(err.Error())
-			h.opts.Logger.Error("official_runtime_exited", "error", err.Error())
-		} else {
-			h.setError("official runtime exited")
-			h.opts.Logger.Warn("official_runtime_exited_cleanly")
+			return err
 		}
-		// A process that stayed up for a while is treated as healthy and restarts immediately.
-		if time.Since(startedAt) > 2*time.Minute {
-			backoff = h.opts.RestartDelay
+		if tag.RowsAffected() == 0 {
+			_, err = tx.Exec(ctx, `
+				INSERT INTO machine_credentials (workspace_id, machine_id, token_hash)
+				VALUES ($1, $2, $3)`, workspaceID, machineID, hashed)
+			return err
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		if backoff < time.Minute {
-			backoff *= 2
-		}
-	}
-}
-
-func (h *Host) runProcess(ctx context.Context) (time.Time, error) {
-	binary, args, err := h.command()
-	if err != nil {
-		return time.Time{}, err
-	}
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = h.opts.DataDir
-	cmd.Env = h.childEnv()
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return time.Time{}, fmt.Errorf("start %s: %w", binary, err)
-	}
-	startedAt := time.Now()
-	h.setRunning(true)
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case <-ctx.Done():
-		_ = cmd.Process.Signal(os.Interrupt)
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
-			_ = cmd.Process.Kill()
-			<-done
-		}
-		return startedAt, nil
-	case err := <-done:
-		if err != nil {
-			return startedAt, err
-		}
-		return startedAt, nil
-	}
-}
-
-// command resolves the Daemon executable and its arguments.
-func (h *Host) command() (string, []string, error) {
-	binary := strings.TrimSpace(h.opts.Binary)
-	if binary == "" {
-		binary = h.resolveBinary()
-	}
-	if binary == "" {
-		return "", nil, errors.New("daemon binary not found")
-	}
-	args := []string{"daemon", "run", "--data-dir", h.opts.DataDir}
-	if strings.Contains(filepath.Base(binary), "daemon") {
-		// The standalone wrapper already is the Daemon entry point.
-		args = []string{"run", "--data-dir", h.opts.DataDir}
-	}
-	return binary, args, nil
-}
-
-// resolveBinary looks for the Daemon next to the running control plane, matching how the image is
-// laid out, and falls back to the unified CLI on PATH.
-func (h *Host) resolveBinary() string {
-	if h.binPath != "" {
-		return h.binPath
-	}
-	candidates := []string{"podgents-daemon", "podgents"}
-	dirs := []string{}
-	if self, err := os.Executable(); err == nil {
-		dirs = append(dirs, filepath.Dir(self))
-	}
-	for _, dir := range dirs {
-		for _, name := range candidates {
-			path := filepath.Join(dir, name)
-			if info, err := os.Stat(path); err == nil && !info.IsDir() {
-				h.binPath = path
-				return path
-			}
-		}
-	}
-	for _, name := range candidates {
-		if path, err := exec.LookPath(name); err == nil {
-			h.binPath = path
-			return path
-		}
-	}
-	return ""
-}
-
-// childEnv builds a whitelist environment. Control-plane secrets must not reach agent tools, so
-// nothing is inherited except the values the Daemon itself needs to run.
-func (h *Host) childEnv() []string {
-	env := []string{
-		"HOME=" + h.opts.DataDir,
-		"TMPDIR=" + filepath.Join(h.opts.DataDir, "tmp"),
-		"PODGENTS_DAEMON_DATA_DIR=" + h.opts.DataDir,
-		"PODGENTS_DAEMON_CAPACITY=" + strconv.Itoa(h.opts.Capacity),
-		"PODGENTS_DAEMON_OFFICIAL=1",
-	}
-	if path := os.Getenv("PATH"); path != "" {
-		env = append(env, "PATH="+path)
-	}
-	for _, name := range []string{"LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
-		if value := os.Getenv(name); value != "" {
-			env = append(env, name+"="+value)
-		}
-	}
-	_ = os.MkdirAll(filepath.Join(h.opts.DataDir, "tmp"), 0o700)
-	return env
+		return nil
+	})
 }
 
 func (h *Host) setRunning(running bool) {

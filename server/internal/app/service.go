@@ -1,27 +1,28 @@
-// Package app implements apps, builds and versioned configuration (AP-01–AP-08, PJ-01,
-// IF-05/06 scope references, SEC-02).
+// Package app implements applications, builds, deploys, and versioned environment configuration.
 //
 // Rules:
-//   - An app is the sole owner of builds, image versions, environment config and release
+//   - An app is the sole owner of builds, image versions, environment config, and release
 //     history; linking to multiple projects does not duplicate the app.
 //   - Both delivery sources (git / image) produce the same immutable app_versions: source
 //     builds pin a commit, existing images pin a digest; a failed build or push writes no
 //     version, so there is no "failed but deployable" successful version.
-//   - Builds run on user-connected machines (AP-05): the control plane only queues, pins
-//     parameters, records stages and logs, and validates reports; without a configured
-//     build executor it rejects explicitly and never falls back to another machine or
-//     space credentials.
+//   - Builds run on user-connected machines: the control plane only queues, pins parameters,
+//     records stages and logs, and validates reports; without a configured build executor it
+//     rejects explicitly and never falls back to another machine or space credentials.
 //   - Config versions are immutable; saving only creates a pending version and does not
 //     modify deployment_targets (runtime state).
 //   - Sensitive values are write-only: ciphertext goes to secrets, config versions store
-//     only (secret_id, secret_version) references; responses, logs, errors and events
+//     only (secret_id, secret_version) references; responses, logs, errors, and events
 //     never echo plaintext, and masked values are never treated as new secrets.
 package app
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,8 +35,12 @@ import (
 	"github.com/podgents/podgents/server/internal/infra"
 	"github.com/podgents/podgents/server/internal/logstore"
 	"github.com/podgents/podgents/server/internal/machine"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/vault"
 )
+
+// listWindowMax is the technical upper bound for a list query, not a product row limit.
+const listWindowMax = 10000
 
 // RequestMeta carries the request ID used for auditing and event causality.
 type RequestMeta = identity.RequestMeta
@@ -49,7 +54,7 @@ type Options struct {
 	MaxLogEntries int
 }
 
-// ScopeDirectory is implemented by the infrastructure module (T11): the single source of truth for deployment scope.
+// ScopeDirectory is the single source of truth for deployment scope.
 // Scope intent when saving config goes through the same entry point, so the app module does not build a second set of scope rules.
 type ScopeDirectory interface {
 	SaveScope(ctx context.Context, workspaceID, appID, environmentID, actorID string,
@@ -62,7 +67,7 @@ type ScopeDirectory interface {
 	GetScope(ctx context.Context, workspaceID, appID, environmentID string) (infra.ScopeView, error)
 }
 
-// MachineDirectory provides online checks from the machine module (T04); the app module does not duplicate offline threshold rules.
+// MachineDirectory provides online checks from the machine module so the app module does not duplicate offline threshold rules.
 type MachineDirectory interface {
 	List(ctx context.Context, workspaceID string) ([]machine.Machine, error)
 }
@@ -92,7 +97,7 @@ type DeployReleaseOutcome struct {
 // DeployReleaseFunc bridges app deploy orchestration into the release module without circular imports.
 type DeployReleaseFunc func(ctx context.Context, req DeployReleaseRequest) (DeployReleaseOutcome, error)
 
-// Service is the single entry point for apps, builds, versions and environment config.
+// Service is the single entry point for apps, builds, versions, and environment config.
 type Service struct {
 	pool          *pgxpool.Pool
 	vault         *vault.Vault
@@ -186,7 +191,54 @@ func errPrecondition(expected, actual int) error {
 	return v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": expected, "actual": actual})
 }
 
-// emit appends to the event log and broadcasts. Event failures do not roll back the business operation but are logged, matching other modules.
+// dbOrAPI preserves structured API errors and maps unexpected database errors to ErrUnavailable.
+func dbOrAPI(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *v1.APIError
+	if errors.As(err, &apiErr) {
+		return err
+	}
+	return errUnavailable("")
+}
+
+// runTx executes fn inside a transaction, preserving errors from fn and mapping begin/commit failures to ErrUnavailable.
+func (s *Service) runTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	var fnErr error
+	err := sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		fnErr = fn(tx)
+		return fnErr
+	})
+	if fnErr != nil {
+		return fnErr
+	}
+	if err != nil {
+		return errUnavailable("")
+	}
+	return nil
+}
+
+// runTxValue executes fn inside a transaction and returns its value, mapping begin/commit failures to ErrUnavailable.
+func runTxValue[T any](ctx context.Context, s *Service, fn func(tx pgx.Tx) (T, error)) (T, error) {
+	var fnErr error
+	val, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (T, error) {
+		out, err := fn(tx)
+		fnErr = err
+		return out, err
+	})
+	if fnErr != nil {
+		var zero T
+		return zero, fnErr
+	}
+	if err != nil {
+		var zero T
+		return zero, errUnavailable("")
+	}
+	return val, nil
+}
+
+// emit appends to the event log and broadcasts. Event failures do not roll back the business operation but are logged.
 func (s *Service) emit(ctx context.Context, envelope v1.EventEnvelope) {
 	if s.pub == nil {
 		return
@@ -207,9 +259,74 @@ func (s *Service) emit(ctx context.Context, envelope v1.EventEnvelope) {
 }
 
 func mustPayload(value any) json.RawMessage {
-	payload, err := json.Marshal(value)
-	if err != nil {
-		return json.RawMessage(`{}`)
+	return json.RawMessage(sqlkit.MarshalJSONOr(value, []byte(`{}`)))
+}
+
+func utcPtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
 	}
-	return payload
+	utc := t.UTC()
+	return &utc
+}
+
+func nonNilSlice[T any](values []T) []T {
+	if values == nil {
+		return []T{}
+	}
+	return values
+}
+
+func sortedCopy(values []string) []string {
+	out := append([]string{}, values...)
+	sort.Strings(out)
+	return out
+}
+
+func sortedMapKeys[V any](values map[string]V) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func stringSet(values []string) map[string]bool {
+	out := make(map[string]bool, len(values))
+	for _, value := range values {
+		out[value] = true
+	}
+	return out
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+func firstNonEmptyStr(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func traceOr(values ...string) string {
+	if v := firstNonEmptyStr(values...); v != "" {
+		return v
+	}
+	return uuid.NewString()
+}
+
+func shortSHA(commit string) string {
+	if len(commit) > 12 {
+		return commit[:12]
+	}
+	return commit
 }

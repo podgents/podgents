@@ -1,6 +1,9 @@
 package stats
 
-import "strconv"
+import (
+	"slices"
+	"strconv"
+)
 
 // knownTools lists the execution tool codes allowed by the contract (tool enum in contracts/api/v1/openapi.yaml).
 var knownTools = []string{"claude-code", "codex", "pi", "gemini", "qoder", "qoderclicn", "cursor", "codebuddy", "qwen", "kimi", "copilot", "opencode", "deveco", "codearts", "openclaw", "hermes", "reasonix", "kiro", "traecli", "grok", "antigravity", "qwenpaw", "mcode", "dsh", "dim", "zeroclaw", "cline", "kilo", "goose", "command-code", "mistral-vibe"}
@@ -134,13 +137,5 @@ func mergeCompleteness(values ...string) string {
 
 // IsKnownTool reports whether a tool code is a valid contract value (used to validate filter params).
 func IsKnownTool(tool string) bool {
-	if tool == "" {
-		return true
-	}
-	for _, candidate := range knownTools {
-		if string(candidate) == tool {
-			return true
-		}
-	}
-	return false
+	return tool == "" || slices.Contains(knownTools, tool)
 }

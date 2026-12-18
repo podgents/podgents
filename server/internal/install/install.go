@@ -15,12 +15,9 @@
 package install
 
 import (
-	"context"
 	"crypto/sha256"
 	"embed"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -29,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -188,23 +183,17 @@ func New(pool *pgxpool.Pool, opts Options) *Service {
 		opts.Now = func() time.Time { return time.Now().UTC() }
 	}
 	if opts.Getenv == nil {
-		opts.Getenv = func(key string) string { return "" }
+		opts.Getenv = func(string) string { return "" }
 	}
 	opts.PublicURL = strings.TrimRight(strings.TrimSpace(opts.PublicURL), "/")
 
 	service := &Service{pool: pool, opts: opts, now: opts.Now}
 	service.source, service.warnings = newSource(opts)
-	logger := opts.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
 	for _, warning := range service.warnings {
-		logger.Warn("install_artifact_source_degraded", "reason", warning)
+		opts.Logger.Warn("install_artifact_source_degraded", "reason", warning)
 	}
-	// Naming the artifact keeps the warning actionable without leaking values: the operator only
-	// needs to know which configured version to fill in.
 	for _, component := range unsetComponentVersions(opts) {
-		logger.Warn("artifacts_component_version_unset", "component", component,
+		opts.Logger.Warn("artifacts_component_version_unset", "component", component,
 			"env", "PODGENTS_ARTIFACTS_"+strings.ToUpper(component)+"_VERSION")
 	}
 	return service
@@ -224,17 +213,13 @@ func newSource(opts Options) (artifactSource, []string) {
 		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return nil, []string{"artifacts.base_url_invalid"}
 		}
-		cacheDir := strings.TrimSpace(opts.CacheDir)
-		if cacheDir == "" {
-			cacheDir = filepath.Join(os.TempDir(), "podgents-artifacts-cache")
-		}
 		return &httpMirrorSource{
 			baseURL:        strings.TrimRight(rawBaseURL, "/"),
 			version:        version,
 			client:         opts.HTTPClient,
 			downloadClient: opts.DownloadClient,
 			ttl:            60 * time.Second,
-			cacheDir:       cacheDir,
+			cacheDir:       defaultCacheDir(opts.CacheDir),
 			logger:         opts.Logger,
 			now:            opts.Now,
 		}, warnings
@@ -244,15 +229,8 @@ func newSource(opts Options) (artifactSource, []string) {
 		if env := strings.TrimSpace(opts.GitHubTokenEnv); env != "" {
 			token = strings.TrimSpace(opts.Getenv(env))
 			if token == "" {
-				// Without release credentials downloads fail; warn but keep the source
-				// so requests return an actionable unavailable instead of silently
-				// falling back to a local directory.
 				warnings = append(warnings, "github_token_env_empty")
 			}
-		}
-		cacheDir := strings.TrimSpace(opts.CacheDir)
-		if cacheDir == "" {
-			cacheDir = filepath.Join(os.TempDir(), "podgents-artifacts-cache")
 		}
 		return &githubSource{
 			repo:           repo,
@@ -262,12 +240,19 @@ func newSource(opts Options) (artifactSource, []string) {
 			downloadClient: opts.DownloadClient,
 			apiBase:        "https://api.github.com",
 			ttl:            60 * time.Second,
-			cacheDir:       cacheDir,
+			cacheDir:       defaultCacheDir(opts.CacheDir),
 			logger:         opts.Logger,
 			now:            opts.Now,
 		}, warnings
 	}
 	return nil, []string{"artifacts.source_missing"}
+}
+
+func defaultCacheDir(dir string) string {
+	if trimmed := strings.TrimSpace(dir); trimmed != "" {
+		return trimmed
+	}
+	return filepath.Join(os.TempDir(), "podgents-artifacts-cache")
 }
 
 // Configured reports whether both a pinned version and an artifact source are present.
@@ -361,10 +346,6 @@ func ValidatePublicURL(raw, environment string) error {
 }
 
 // InstallCommand builds a single-line, paste-ready connect command.
-//
-// The command has no newlines; the one-time token appears in argv and shell history,
-// on par with the existing enroll flow, bounded by a short TTL, single use and
-// workspace binding. The script itself uses set +x and never echoes the token.
 func (s *Service) InstallCommand(workspaceID, token string) (string, error) {
 	if err := ValidatePublicURL(s.opts.PublicURL, s.opts.Environment); err != nil {
 		return "", err
@@ -378,495 +359,6 @@ func (s *Service) InstallCommand(workspaceID, token string) (string, error) {
 func hashToken(token string) []byte {
 	sum := sha256.Sum256([]byte(token))
 	return sum[:]
-}
-
-// Manifest exchanges a connect token for the pinned-version manifest.
-func (s *Service) Manifest(ctx context.Context, plainToken string) (Manifest, error) {
-	if !s.Configured() {
-		return Manifest{}, errSourceUnconfigured
-	}
-	if _, err := s.authorizeToken(ctx, plainToken, tokenMustBeUnused, false); err != nil {
-		return Manifest{}, err
-	}
-	manifest, err := s.source.Manifest(ctx)
-	if err != nil {
-		return Manifest{}, err
-	}
-	if manifest.Version != s.opts.Version {
-		// A pinned version mismatch is an implementation/release defect: fail closed
-		// so clients cannot install another version.
-		return Manifest{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
-			"reason": "artifact_manifest_version_mismatch",
-		})
-	}
-	// Per-artifact versions catch a release directory that was copied only partly: the Daemon
-	// archive would install while the control plane and web assets stay on another version.
-	if err := verifyComponentVersions(manifest, s.opts); err != nil {
-		return Manifest{}, err
-	}
-	if err := manifest.Validate(s.opts.Targets); err != nil {
-		s.opts.Logger.Error("install_manifest_invalid", "error", err.Error())
-		return Manifest{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "artifact_manifest_invalid"})
-	}
-	if s.opts.MinDaemonVersion != "" {
-		manifest.MinDaemonVersion = s.opts.MinDaemonVersion
-	}
-	return manifest, nil
-}
-
-// Artifact is the download response metadata for one target.
-type Artifact struct {
-	Body    io.ReadCloser
-	Size    int64
-	SHA256  string
-	Version string
-	Name    string
-	ModTime time.Time
-}
-
-// Artifact downloads an allowlisted artifact using a connect token.
-func (s *Service) Artifact(ctx context.Context, plainToken, osName, arch string) (Artifact, error) {
-	if !s.Configured() {
-		return Artifact{}, errSourceUnconfigured
-	}
-	if _, err := s.authorizeToken(ctx, plainToken, tokenMustBeUnused, false); err != nil {
-		return Artifact{}, err
-	}
-	if !allowedTarget(s.opts.Targets, osName, arch) {
-		return Artifact{}, errArtifactUnavailable()
-	}
-	manifest, err := s.source.Manifest(ctx)
-	if err != nil {
-		return Artifact{}, err
-	}
-	target, ok := manifest.Target(osName, arch)
-	if !ok {
-		return Artifact{}, errArtifactUnavailable()
-	}
-	body, err := s.source.Open(ctx, target)
-	if err != nil {
-		return Artifact{}, err
-	}
-	return Artifact{
-		Body: body, Size: target.Size, SHA256: target.SHA256,
-		Version: manifest.Version, Name: ArtifactName(manifest.Version, osName, arch),
-		ModTime: readerModTime(body),
-	}, nil
-}
-
-// componentVersions pairs each artifact other than the Daemon with the version the manifest
-// declares and the version the config names, so the mismatch check and the startup report
-// cannot disagree about which components this instance ships.
-func componentVersions(manifest Manifest, opts Options) []struct {
-	component, declared, configured string
-} {
-	return []struct {
-		component, declared, configured string
-	}{
-		{"controlplane", manifest.ControlplaneVersion, opts.ControlplaneVersion},
-		{"web", manifest.WebVersion, opts.WebVersion},
-		{"desktop", manifest.DesktopVersion, opts.DesktopVersion},
-	}
-}
-
-// verifyComponentVersions fails closed when the release manifest and the configured versions
-// disagree for an artifact other than the Daemon.
-func verifyComponentVersions(manifest Manifest, opts Options) error {
-	for _, check := range componentVersions(manifest, opts) {
-		if check.configured == "" || check.declared == check.configured {
-			continue
-		}
-		return v1.NewAPIError(v1.ErrUnavailable, map[string]any{
-			"reason":     "artifact_manifest_component_mismatch",
-			"component":  check.component,
-			"manifest":   check.declared,
-			"configured": check.configured,
-		})
-	}
-	return nil
-}
-
-// unsetComponentVersions reports artifacts the release manifest declares while the config leaves
-// the version empty.
-//
-// Leaving one empty is legal: the instance simply does not advertise that artifact. But the
-// contract omits empty strings, so nothing in the response shows the gap and a client that reads
-// the field fails without a server-side trace. Reading the manifest costs one local file, so only
-// the local source is inspected; the GitHub source would need a network call at startup.
-func unsetComponentVersions(opts Options) []string {
-	dir := strings.TrimSpace(opts.LocalDir)
-	if dir == "" {
-		return nil
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil {
-		return nil
-	}
-	manifest, err := ParseManifest(data)
-	if err != nil {
-		return nil
-	}
-	var unset []string
-	for _, check := range componentVersions(manifest, opts) {
-		if check.declared != "" && check.configured == "" {
-			unset = append(unset, check.component)
-		}
-	}
-	return unset
-}
-
-func allowedTarget(targets []string, osName, arch string) bool {
-	key := TargetKey(osName, arch)
-	for _, target := range targets {
-		if target == key {
-			return true
-		}
-	}
-	return false
-}
-
-// ArtifactTarget is the artifact verification info for a platform at the pinned
-// release, used by registered machines for updates.
-type ArtifactTarget struct {
-	Version string
-	SHA256  string
-	Size    int64
-}
-
-// Target returns the artifact verification info for a platform at the pinned release.
-//
-// Unlike Artifact, authentication differs: install uses a one-time connect token
-// (unused, unexpired) while updates use machine credentials, so token checks happen
-// at the HTTP layer and this only verifies version, allowlist and manifest consistency.
-func (s *Service) Target(ctx context.Context, osName, arch string) (ArtifactTarget, error) {
-	manifest, target, err := s.resolveTarget(ctx, osName, arch)
-	if err != nil {
-		return ArtifactTarget{}, err
-	}
-	return ArtifactTarget{Version: manifest.Version, SHA256: target.SHA256, Size: target.Size}, nil
-}
-
-// ArtifactForUpdate streams the artifact for the pinned release; the caller has
-// already verified machine credentials.
-func (s *Service) ArtifactForUpdate(ctx context.Context, osName, arch string) (Artifact, error) {
-	manifest, manifestTarget, err := s.resolveTarget(ctx, osName, arch)
-	if err != nil {
-		return Artifact{}, err
-	}
-	body, err := s.source.Open(ctx, manifestTarget)
-	if err != nil {
-		return Artifact{}, err
-	}
-	return Artifact{
-		Body: body, Size: manifestTarget.Size, SHA256: manifestTarget.SHA256,
-		Version: manifest.Version, Name: ArtifactName(manifest.Version, osName, arch),
-		ModTime: readerModTime(body),
-	}, nil
-}
-
-func (s *Service) resolveTarget(ctx context.Context, osName, arch string) (Manifest, ManifestTarget, error) {
-	if !s.Configured() {
-		return Manifest{}, ManifestTarget{}, errSourceUnconfigured
-	}
-	if !allowedTarget(s.opts.Targets, osName, arch) {
-		return Manifest{}, ManifestTarget{}, errArtifactUnavailable()
-	}
-	manifest, err := s.source.Manifest(ctx)
-	if err != nil {
-		return Manifest{}, ManifestTarget{}, err
-	}
-	if manifest.Version != s.opts.Version {
-		// A pinned version mismatch is a release defect: fail closed so machines
-		// cannot upgrade to an unreviewed version.
-		return Manifest{}, ManifestTarget{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{
-			"reason": "artifact_manifest_version_mismatch",
-		})
-	}
-	if err := verifyComponentVersions(manifest, s.opts); err != nil {
-		return Manifest{}, ManifestTarget{}, err
-	}
-	target, ok := manifest.Target(osName, arch)
-	if !ok {
-		return Manifest{}, ManifestTarget{}, errArtifactUnavailable()
-	}
-	return manifest, target, nil
-}
-
-func readerModTime(body io.ReadCloser) time.Time {
-	file, ok := body.(*os.File)
-	if !ok {
-		return time.Time{}
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return time.Time{}
-	}
-	return info.ModTime()
-}
-
-// ProgressInput is the progress and failure reason reported by the script.
-type ProgressInput struct {
-	Stage        string          `json:"stage"`
-	MachineID    string          `json:"machine_id"`
-	Failure      *ProgressFailed `json:"failure"`
-	ArtifactSize int64           `json:"-"`
-}
-
-// ProgressFailed is the failure stage and stable reason code.
-type ProgressFailed struct {
-	Stage  string `json:"stage"`
-	Reason string `json:"reason"`
-}
-
-// Progress records progress reported by the install script. The script authenticates
-// by token, so no session_id is needed.
-func (s *Service) Progress(ctx context.Context, plainToken string, in ProgressInput) error {
-	// Progress may continue after a successful enroll (the page needs stages like
-	// service_started), but a used token cannot report reused_existing.
-	record, err := s.authorizeToken(ctx, plainToken, tokenMayBeUsed, true)
-	if err != nil {
-		return err
-	}
-	stage := strings.TrimSpace(in.Stage)
-	var failureStage, failureReason string
-	if in.Failure != nil {
-		failureStage = strings.TrimSpace(in.Failure.Stage)
-		failureReason = strings.TrimSpace(in.Failure.Reason)
-		if !validFailureStages[failureStage] || !validReasons[failureReason] {
-			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "failure"})
-		}
-	}
-	if stage == "" && failureStage == "" {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "stage"})
-	}
-	if stage != "" && !validStages[stage] {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "stage"})
-	}
-	if stage == StageReusedExisting {
-		// The reused terminal state only applies to the unused-token plus already
-		// registered machine path: a used token cannot change the session, otherwise
-		// a post-enroll repair would read as a reuse.
-		if record.UsedAt != nil {
-			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "connect_token_used"})
-		}
-		if strings.TrimSpace(in.MachineID) == "" {
-			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "machine_id"})
-		}
-		if err := s.assertReusableMachine(ctx, record.WorkspaceID, in.MachineID); err != nil {
-			return err
-		}
-	} else if stage != "" && strings.TrimSpace(in.MachineID) != "" {
-		// machine_id is only allowed for reused_existing; enroll writes it for other stages.
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "machine_id"})
-	}
-
-	machineID := record.MachineID
-	if stage == StageReusedExisting {
-		id := strings.TrimSpace(in.MachineID)
-		machineID = &id
-	}
-	_, err = s.pool.Exec(ctx, `
-		UPDATE machine_connect_tokens
-		SET progress_stage = COALESCE(NULLIF($2, ''), progress_stage),
-		    failure_stage = $3,
-		    failure_reason = $4,
-		    progress_at = $5,
-		    machine_id = COALESCE($6, machine_id)
-		WHERE id = $1`,
-		record.ID, stage, nullText(failureStage), nullText(failureReason), s.now(), machineID)
-	if err != nil {
-		return v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	return nil
-}
-
-func nullText(value string) any {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	return value
-}
-
-func (s *Service) assertReusableMachine(ctx context.Context, workspaceID, machineID string) error {
-	var revokedAt *time.Time
-	err := s.pool.QueryRow(ctx,
-		`SELECT revoked_at FROM machines WHERE id = $1 AND workspace_id = $2`, machineID, workspaceID,
-	).Scan(&revokedAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "machine_id"})
-		}
-		return v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if revokedAt != nil {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "machine_id", "reason": "machine_revoked"})
-	}
-	return nil
-}
-
-// tokenRecord is the session view of a connect token.
-type tokenRecord struct {
-	ID              string
-	WorkspaceID     string
-	ExpiresAt       time.Time
-	UsedAt          *time.Time
-	MachineID       *string
-	Stage           *string
-	FailureStage    *string
-	FailureReason   *string
-	ProgressAt      *time.Time
-	ArtifactVersion *string
-}
-
-// Token usage modes: download endpoints require an unused token; progress may
-// continue after enroll.
-const (
-	tokenMustBeUnused = false
-	tokenMayBeUsed    = true
-)
-
-// authorizeToken validates a connect token. Error semantics match enroll: unknown
-// token 401, used/expired 409.
-func (s *Service) authorizeToken(ctx context.Context, plainToken string, allowUsed, forUpdate bool) (tokenRecord, error) {
-	if s.pool == nil {
-		return tokenRecord{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	token := strings.TrimSpace(plainToken)
-	if token == "" {
-		return tokenRecord{}, v1.NewAPIError(v1.ErrUnauthorized, map[string]any{"reason": "connect_token_invalid"})
-	}
-	query := `
-		SELECT id, workspace_id, expires_at, used_at, machine_id, progress_stage,
-		       failure_stage, failure_reason, progress_at, artifacts_version
-		FROM machine_connect_tokens WHERE token_hash = $1`
-	if forUpdate {
-		query += " FOR UPDATE"
-	}
-	var record tokenRecord
-	err := s.pool.QueryRow(ctx, query, hashToken(token)).Scan(
-		&record.ID, &record.WorkspaceID, &record.ExpiresAt, &record.UsedAt, &record.MachineID,
-		&record.Stage, &record.FailureStage, &record.FailureReason, &record.ProgressAt, &record.ArtifactVersion)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return tokenRecord{}, v1.NewAPIError(v1.ErrUnauthorized, map[string]any{"reason": "connect_token_invalid"})
-		}
-		return tokenRecord{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if record.UsedAt != nil && !allowUsed {
-		return tokenRecord{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "connect_token_used"})
-	}
-	if !record.ExpiresAt.After(s.now()) {
-		return tokenRecord{}, v1.NewAPIError(v1.ErrConflict, map[string]any{
-			"reason": "connect_token_expired", "expires_at": record.ExpiresAt,
-		})
-	}
-	return record, nil
-}
-
-// Session is the connect session state polled by the page.
-type Session struct {
-	SessionID        string          `json:"session_id"`
-	ExpiresAt        time.Time       `json:"expires_at"`
-	State            string          `json:"state"`
-	MachineID        *string         `json:"machine_id"`
-	MachineState     *string         `json:"machine_state"`
-	LastSeenAt       *time.Time      `json:"last_seen_at"`
-	Stage            *string         `json:"stage"`
-	Failure          *ProgressFailed `json:"failure"`
-	ArtifactsVersion string          `json:"artifacts_version,omitempty"`
-}
-
-// Session returns the state of one connect session in workspaces visible to the caller.
-//
-// allowedWorkspaces is the caller's current workspace set; a session outside it is
-// treated as missing, without revealing whether it exists in another workspace.
-func (s *Service) Session(ctx context.Context, allowedWorkspaces []string, sessionID string) (Session, error) {
-	if s.pool == nil {
-		return Session{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	if _, err := uuid.Parse(sessionID); err != nil || len(allowedWorkspaces) == 0 {
-		return Session{}, v1.NewAPIError(v1.ErrNotFound, nil)
-	}
-	var (
-		record      tokenRecord
-		machineID   *string
-		daemonState *string
-		lastSeenAt  *time.Time
-		revokedAt   *time.Time
-	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT t.id, t.expires_at, t.used_at, t.machine_id, t.progress_stage,
-		       t.failure_stage, t.failure_reason, t.artifacts_version,
-		       m.id, m.daemon_state, m.last_seen_at, m.revoked_at
-		FROM machine_connect_tokens t
-		LEFT JOIN machines m ON m.id = t.machine_id
-		WHERE t.id = $1 AND t.workspace_id = ANY($2)`, sessionID, allowedWorkspaces,
-	).Scan(&record.ID, &record.ExpiresAt, &record.UsedAt, &record.MachineID, &record.Stage,
-		&record.FailureStage, &record.FailureReason, &record.ArtifactVersion,
-		&machineID, &daemonState, &lastSeenAt, &revokedAt)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return Session{}, v1.NewAPIError(v1.ErrNotFound, nil)
-		}
-		return Session{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-
-	session := Session{SessionID: record.ID, ExpiresAt: record.ExpiresAt}
-	if record.ArtifactVersion != nil {
-		session.ArtifactsVersion = *record.ArtifactVersion
-	}
-	session.Stage = record.Stage
-	if record.FailureStage != nil || record.FailureReason != nil {
-		failure := &ProgressFailed{}
-		if record.FailureStage != nil {
-			failure.Stage = *record.FailureStage
-		}
-		if record.FailureReason != nil {
-			failure.Reason = *record.FailureReason
-		}
-		session.Failure = failure
-	}
-	session.MachineID = machineID
-	if machineID != nil {
-		state := deriveMachineState(daemonState, lastSeenAt, revokedAt, s.now(), s.opts.OfflineAfter)
-		session.MachineState = &state
-		session.LastSeenAt = lastSeenAt
-	}
-	session.State = deriveSessionState(record, machineID, revokedAt, s.now())
-	return session, nil
-}
-
-// deriveSessionState derives the session state in priority order:
-// revoked > reused > enrolled > expired > pending.
-func deriveSessionState(record tokenRecord, machineID *string, revokedAt *time.Time, now time.Time) string {
-	switch {
-	case machineID != nil && revokedAt != nil:
-		return StateRevoked
-	case record.Stage != nil && *record.Stage == StageReusedExisting:
-		// Reuse is terminal: it does not fall back to expired when the token later expires.
-		return StateReused
-	case record.UsedAt != nil:
-		return StateEnrolled
-	case !record.ExpiresAt.After(now):
-		return StateExpired
-	default:
-		return StatePending
-	}
-}
-
-// deriveMachineState derives online state from server-side observations; clients
-// cannot claim to be online.
-func deriveMachineState(stored *string, lastSeenAt *time.Time, revokedAt *time.Time, now time.Time, offlineAfter time.Duration) string {
-	if revokedAt != nil {
-		return "offline"
-	}
-	if lastSeenAt == nil {
-		return "unknown"
-	}
-	if now.Sub(*lastSeenAt) <= offlineAfter {
-		return "online"
-	}
-	return "offline"
 }
 
 // InstallScript returns the bootstrap script contents (no secrets).

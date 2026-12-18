@@ -34,15 +34,7 @@ type QRRegistrationPollResult struct {
 
 // BeginQRRegistration initiates Feishu/Lark's device QR code app provisioning flow.
 func BeginQRRegistration(ctx context.Context, httpClient *http.Client, region, customBaseURL string) (QRRegistrationBeginResult, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
-	regRegion := NormalizeRegion(region)
-	endpoint := strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
-	if endpoint == "" {
-		endpoint = AccountBaseURL(regRegion)
-	}
-	regURL := endpoint + "/oauth/v1/app/registration"
+	httpClient, regRegion, regURL := resolveQRRegistrationEndpoint(httpClient, region, customBaseURL)
 
 	// Best-effort capability probe matching Feishu's registration handshake.
 	_, _ = postRegistrationForm(ctx, httpClient, regURL, url.Values{"action": {"init"}})
@@ -108,15 +100,7 @@ func PollQRRegistration(ctx context.Context, httpClient *http.Client, region, cu
 	if strings.TrimSpace(deviceCode) == "" {
 		return QRRegistrationPollResult{}, errors.New("device_code is required")
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
-	regRegion := NormalizeRegion(region)
-	endpoint := strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
-	if endpoint == "" {
-		endpoint = AccountBaseURL(regRegion)
-	}
-	regURL := endpoint + "/oauth/v1/app/registration"
+	httpClient, _, regURL := resolveQRRegistrationEndpoint(httpClient, region, customBaseURL)
 
 	form := url.Values{
 		"action":      {"poll"},
@@ -160,6 +144,18 @@ func PollQRRegistration(ctx context.Context, httpClient *http.Client, region, cu
 		}
 		return QRRegistrationPollResult{Status: "denied", Error: msg}, nil
 	}
+}
+
+func resolveQRRegistrationEndpoint(httpClient *http.Client, region, customBaseURL string) (*http.Client, string, string) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
+	regRegion := NormalizeRegion(region)
+	endpoint := strings.TrimRight(strings.TrimSpace(customBaseURL), "/")
+	if endpoint == "" {
+		endpoint = AccountBaseURL(regRegion)
+	}
+	return httpClient, regRegion, endpoint + "/oauth/v1/app/registration"
 }
 
 func postRegistrationForm(ctx context.Context, httpClient *http.Client, endpoint string, form url.Values) ([]byte, error) {

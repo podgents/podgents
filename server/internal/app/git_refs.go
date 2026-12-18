@@ -64,7 +64,7 @@ func (s *Service) ListGitBranches(ctx context.Context, workspaceID, appID string
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	// `--` terminates options: a repository address that starts with a dash is never parsed as a git flag.
+	// Terminate options with `--` so a repository address starting with a dash is never parsed as a flag.
 	cmd := exec.CommandContext(callCtx, "git", "ls-remote", "--heads", "--", item.Git.Repository)
 	env, cleanup, err := buildAskpassEnv(gitAuth)
 	if err != nil {
@@ -78,29 +78,17 @@ func (s *Service) ListGitBranches(ctx context.Context, workspaceID, appID string
 		return nil, errUnavailable("git_ls_remote_failed")
 	}
 
-	trunk := strings.TrimSpace(item.TrunkBranch)
-	if trunk == "" {
-		trunk = strings.TrimSpace(item.Git.Branch)
-	}
+	trunk := strings.TrimSpace(firstNonEmptyStr(item.TrunkBranch, item.Git.Branch))
 	branches := make([]GitBranchInfo, 0)
 	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || !strings.HasPrefix(fields[1], "refs/heads/") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		sha := strings.ToLower(strings.TrimSpace(fields[0]))
-		ref := strings.TrimSpace(fields[1])
-		if !strings.HasPrefix(ref, "refs/heads/") {
-			continue
-		}
-		name := strings.TrimPrefix(ref, "refs/heads/")
+		name := strings.TrimPrefix(fields[1], "refs/heads/")
 		branches = append(branches, GitBranchInfo{
 			Name:      name,
-			CommitSHA: sha,
+			CommitSHA: strings.ToLower(strings.TrimSpace(fields[0])),
 			IsTrunk:   name == trunk,
 		})
 	}
@@ -123,13 +111,7 @@ func (s *Service) ListGitCommits(ctx context.Context, workspaceID, appID, branch
 	if item.Source != "git" || item.Git == nil {
 		return GitCommitsResult{}, errInvalid("source", "not_git_app")
 	}
-	branch = strings.TrimSpace(branch)
-	if branch == "" {
-		branch = item.TrunkBranch
-		if branch == "" {
-			branch = item.Git.Branch
-		}
-	}
+	branch = strings.TrimSpace(firstNonEmptyStr(branch, item.TrunkBranch, item.Git.Branch))
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
@@ -138,19 +120,14 @@ func (s *Service) ListGitCommits(ctx context.Context, workspaceID, appID, branch
 	if !ok {
 		return result, nil
 	}
-	gitAuth, _ := s.loadGitAuth(ctx, workspaceID, item.Git)
-	token := ""
-	if gitAuth != nil {
-		token = gitAuth.Password
-	}
+	token := s.gitToken(ctx, workspaceID, item.Git)
 
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	if isGitHubHost(host) {
-		commits, supported := fetchGitHubCommits(callCtx, scheme, host, repoPath, branch, limit, token)
-		result.APISupported = supported
-		if supported {
+		if commits, supported := fetchGitHubCommits(callCtx, scheme, host, repoPath, branch, limit, token); supported {
+			result.APISupported = true
 			result.Commits = commits
 		}
 		return result, nil
@@ -158,7 +135,6 @@ func (s *Service) ListGitCommits(ctx context.Context, workspaceID, appID, branch
 	if commits, supported := fetchGitLabCommits(callCtx, scheme, host, repoPath, branch, limit, token); supported {
 		result.APISupported = true
 		result.Commits = commits
-		return result, nil
 	}
 	return result, nil
 }
@@ -172,10 +148,7 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 	if item.Source != "git" || item.Git == nil {
 		return GitCompareInfo{}, errInvalid("source", "not_git_app")
 	}
-	base = strings.TrimSpace(base)
-	if base == "" {
-		base = item.TrunkBranch
-	}
+	base = strings.TrimSpace(firstNonEmptyStr(base, item.TrunkBranch))
 	head = strings.TrimSpace(head)
 	if head == "" {
 		return GitCompareInfo{}, errInvalid("head", "required")
@@ -185,18 +158,13 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 	if !ok {
 		return out, nil
 	}
-	gitAuth, _ := s.loadGitAuth(ctx, workspaceID, item.Git)
-	token := ""
-	if gitAuth != nil {
-		token = gitAuth.Password
-	}
+	token := s.gitToken(ctx, workspaceID, item.Git)
 
 	callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	if isGitHubHost(host) {
-		ahead, behind, ok := compareGitHub(callCtx, scheme, host, repoPath, base, head, token)
-		if ok {
+		if ahead, behind, ok := compareGitHub(callCtx, scheme, host, repoPath, base, head, token); ok {
 			out.APISupported = true
 			out.AheadBy = &ahead
 			out.BehindBy = &behind
@@ -208,6 +176,14 @@ func (s *Service) CompareGitBranches(ctx context.Context, workspaceID, appID, ba
 		out.AheadBy = &ahead
 	}
 	return out, nil
+}
+
+func (s *Service) gitToken(ctx context.Context, workspaceID string, git *GitSource) string {
+	gitAuth, _ := s.loadGitAuth(ctx, workspaceID, git)
+	if gitAuth == nil {
+		return ""
+	}
+	return gitAuth.Password
 }
 
 func (s *Service) loadGitAuth(ctx context.Context, workspaceID string, git *GitSource) (*BuildAuth, error) {
@@ -233,10 +209,7 @@ func buildAskpassEnv(auth *BuildAuth) ([]string, func(), error) {
 		_ = os.RemoveAll(dir)
 		return nil, func() {}, err
 	}
-	username := auth.Username
-	if username == "" {
-		username = defaultTokenUsername(auth.Host)
-	}
+	username := firstNonEmptyStr(auth.Username, defaultTokenUsername(auth.Host))
 	env := append(baseEnv,
 		"GIT_ASKPASS="+scriptPath,
 		"PODGENTS_GIT_USERNAME="+username,
@@ -245,7 +218,7 @@ func buildAskpassEnv(auth *BuildAuth) ([]string, func(), error) {
 	return env, func() { _ = os.RemoveAll(dir) }, nil
 }
 
-// parseGitRepoURL extracts HTTP scheme, host and owner/repo path from HTTP(S) or SSH Git URLs.
+// parseGitRepoURL extracts HTTP scheme, host, and owner/repo path from HTTP(S) or SSH Git URLs.
 func parseGitRepoURL(raw string) (string, string, string, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -266,19 +239,15 @@ func parseGitRepoURL(raw string) (string, string, string, bool) {
 		}
 		return scheme, strings.ToLower(u.Host), path, true
 	}
-	if strings.Contains(raw, ":") && strings.Contains(raw, "@") {
-		at := strings.IndexByte(raw, '@')
+	if at := strings.IndexByte(raw, '@'); at >= 0 {
 		rest := raw[at+1:]
-		colon := strings.IndexByte(rest, ':')
-		if colon <= 0 {
-			return "", "", "", false
+		if colon := strings.IndexByte(rest, ':'); colon > 0 {
+			host := strings.ToLower(rest[:colon])
+			path := strings.TrimPrefix(strings.TrimSuffix(rest[colon+1:], ".git"), "/")
+			if path != "" && strings.Contains(path, "/") {
+				return "https", host, path, true
+			}
 		}
-		host := strings.ToLower(rest[:colon])
-		path := strings.TrimPrefix(strings.TrimSuffix(rest[colon+1:], ".git"), "/")
-		if path == "" || !strings.Contains(path, "/") {
-			return "", "", "", false
-		}
-		return "https", host, path, true
 	}
 	return "", "", "", false
 }
@@ -287,36 +256,48 @@ func isGitHubHost(host string) bool {
 	return host == "github.com" || strings.HasSuffix(host, ".github.com")
 }
 
-func fetchGitHubCommits(ctx context.Context, scheme, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
-	apiBase := "https://api.github.com"
-	if host != "github.com" {
-		if scheme == "" {
-			scheme = "https"
-		}
-		apiBase = scheme + "://" + host + "/api/v3"
+func gitHubAPIBase(scheme, host string) string {
+	if host == "github.com" {
+		return "https://api.github.com"
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/commits?sha=%s&per_page=%d",
-		apiBase, repoPath, url.QueryEscape(branch), limit)
+	if scheme == "" {
+		scheme = "https"
+	}
+	return scheme + "://" + host + "/api/v3"
+}
+
+func fetchGitAPIJSON(ctx context.Context, endpoint string, headers map[string]string, maxBytes int64, dst any) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, false
+		return false
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	for k, v := range headers {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false
+		return false
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, false
+	return json.NewDecoder(io.LimitReader(resp.Body, maxBytes)).Decode(dst) == nil
+}
+
+func gitHubHeaders(token string) map[string]string {
+	headers := map[string]string{"Accept": "application/vnd.github+json"}
+	if token != "" {
+		headers["Authorization"] = "Bearer " + token
 	}
+	return headers
+}
+
+func fetchGitHubCommits(ctx context.Context, scheme, host, repoPath, branch string, limit int, token string) ([]GitCommitInfo, bool) {
+	endpoint := fmt.Sprintf("%s/repos/%s/commits?sha=%s&per_page=%d",
+		gitHubAPIBase(scheme, host), repoPath, url.QueryEscape(branch), limit)
 	var payload []struct {
 		SHA    string `json:"sha"`
 		Commit struct {
@@ -327,16 +308,15 @@ func fetchGitHubCommits(ctx context.Context, scheme, host, repoPath, branch stri
 			} `json:"author"`
 		} `json:"commit"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if !fetchGitAPIJSON(ctx, endpoint, gitHubHeaders(token), 2<<20, &payload) {
 		return nil, false
 	}
 	out := make([]GitCommitInfo, 0, len(payload))
 	for _, entry := range payload {
-		title := firstLine(entry.Commit.Message)
 		info := GitCommitInfo{
 			SHA:      entry.SHA,
 			ShortSHA: shortSHA(entry.SHA),
-			Title:    title,
+			Title:    firstLine(entry.Commit.Message),
 			Author:   entry.Commit.Author.Name,
 		}
 		if parsed, err := time.Parse(time.RFC3339, entry.Commit.Author.Date); err == nil {
@@ -354,25 +334,6 @@ func fetchGitLabCommits(ctx context.Context, scheme, host, repoPath, branch stri
 	}
 	endpoint := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/commits?ref_name=%s&per_page=%d",
 		scheme, host, url.PathEscape(repoPath), url.QueryEscape(branch), limit)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, false
-	}
-	if token != "" {
-		req.Header.Set("PRIVATE-TOKEN", token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, false
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return nil, false
-	}
 	var payload []struct {
 		ID           string `json:"id"`
 		ShortID      string `json:"short_id"`
@@ -380,7 +341,7 @@ func fetchGitLabCommits(ctx context.Context, scheme, host, repoPath, branch stri
 		AuthorName   string `json:"author_name"`
 		AuthoredDate string `json:"authored_date"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if !fetchGitAPIJSON(ctx, endpoint, map[string]string{"PRIVATE-TOKEN": token}, 2<<20, &payload) {
 		return nil, false
 	}
 	out := make([]GitCommitInfo, 0, len(payload))
@@ -401,36 +362,13 @@ func fetchGitLabCommits(ctx context.Context, scheme, host, repoPath, branch stri
 }
 
 func compareGitHub(ctx context.Context, scheme, host, repoPath, base, head, token string) (int, int, bool) {
-	apiBase := "https://api.github.com"
-	if host != "github.com" {
-		if scheme == "" {
-			scheme = "https"
-		}
-		apiBase = scheme + "://" + host + "/api/v3"
-	}
 	endpoint := fmt.Sprintf("%s/repos/%s/compare/%s...%s",
-		apiBase, repoPath, url.PathEscape(base), url.PathEscape(head))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return 0, 0, false
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, 0, false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, 0, false
-	}
+		gitHubAPIBase(scheme, host), repoPath, url.PathEscape(base), url.PathEscape(head))
 	var payload struct {
 		AheadBy  int `json:"ahead_by"`
 		BehindBy int `json:"behind_by"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+	if !fetchGitAPIJSON(ctx, endpoint, gitHubHeaders(token), 1<<20, &payload) {
 		return 0, 0, false
 	}
 	return payload.AheadBy, payload.BehindBy, true
@@ -442,25 +380,10 @@ func compareGitLab(ctx context.Context, scheme, host, repoPath, base, head, toke
 	}
 	endpoint := fmt.Sprintf("%s://%s/api/v4/projects/%s/repository/compare?from=%s&to=%s",
 		scheme, host, url.PathEscape(repoPath), url.QueryEscape(base), url.QueryEscape(head))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return 0, false
-	}
-	if token != "" {
-		req.Header.Set("PRIVATE-TOKEN", token)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, false
-	}
 	var payload struct {
 		Commits []json.RawMessage `json:"commits"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
+	if !fetchGitAPIJSON(ctx, endpoint, map[string]string{"PRIVATE-TOKEN": token}, 2<<20, &payload) {
 		return 0, false
 	}
 	return len(payload.Commits), true
@@ -472,13 +395,4 @@ func firstLine(text string) string {
 		return strings.TrimSpace(text[:idx])
 	}
 	return text
-}
-
-func firstNonEmptyStr(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
 }

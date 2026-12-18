@@ -1,5 +1,5 @@
 // Package stats aggregates raw records from each module into drillable, explainable statistics
-// filtered by visibility scope (ST-01–ST-03).
+// filtered by visibility scope.
 //
 // Principles:
 //  1. No second source of truth. Runs and waits come from runs/run_attempts, usage from attempt
@@ -11,7 +11,7 @@
 //  3. Missing is not zero: a zero denominator returns null; not sampled / no permission / partial
 //     reporting are expressed via completeness and code.
 //  4. Visibility comes from existing rules: private topics count participants only; members' app
-//     scope is filtered by direct grants (WS-02, TP-03).
+//     scope is filtered by direct grants.
 package stats
 
 import "time"
@@ -137,7 +137,7 @@ type Tokens struct {
 	MissingFields []string `json:"missing_fields,omitempty"`
 }
 
-// RunsSection is collaboration/run statistics (ST-01).
+// RunsSection is collaboration/run statistics.
 type RunsSection struct {
 	Total     int `json:"total"`
 	Succeeded int `json:"succeeded"`
@@ -159,7 +159,7 @@ type RunsSection struct {
 	Completeness string `json:"completeness"`
 }
 
-// ReleasesSection is delivery/run statistics (ST-02).
+// ReleasesSection is delivery/run statistics.
 type ReleasesSection struct {
 	Total       int            `json:"total"`
 	Succeeded   int            `json:"succeeded"`
@@ -186,7 +186,7 @@ type Instances struct {
 	Reason       string     `json:"reason,omitempty"`
 }
 
-// Resources is resource and machine statistics (ST-02).
+// Resources is resource and machine statistics.
 //
 // CPU/memory come from real samples of the cluster metrics API (collected on demand and stored):
 // when samples exist, the value, unit, and sample time are given; otherwise null + a reason code,

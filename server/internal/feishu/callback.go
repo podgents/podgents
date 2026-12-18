@@ -247,6 +247,9 @@ func trimMessageSpace(s string) string {
 }
 
 func cleanMentions(text string, mentions []EventMention, botOpenID string) string {
+	if len(mentions) == 0 {
+		return trimMessageSpace(text)
+	}
 	result := text
 	for _, m := range mentions {
 		if m.Key == "" {
@@ -277,10 +280,11 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 			FileName string `json:"file_name"`
 		} `json:"content"`
 	}
+	rawBytes := []byte(rawContent)
 	// Post payloads may be either direct {title, content} or locale-wrapped {"zh_cn": {title, content}}.
-	if err := json.Unmarshal([]byte(rawContent), &body); err != nil || (body.Title == "" && len(body.Content) == 0) {
+	if err := json.Unmarshal(rawBytes, &body); err != nil || (body.Title == "" && len(body.Content) == 0) {
 		var localized map[string]json.RawMessage
-		if json.Unmarshal([]byte(rawContent), &localized) == nil {
+		if json.Unmarshal(rawBytes, &localized) == nil {
 			for _, preferred := range []string{"zh_cn", "en_us", "ja_jp"} {
 				if raw, ok := localized[preferred]; ok && json.Unmarshal(raw, &body) == nil {
 					break
@@ -314,7 +318,11 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 					if label == "" {
 						label = elem.Href
 					}
-					b.WriteString("[" + label + "](" + elem.Href + ")")
+					b.WriteByte('[')
+					b.WriteString(label)
+					b.WriteString("](")
+					b.WriteString(elem.Href)
+					b.WriteByte(')')
 				} else {
 					b.WriteString(elem.Text)
 				}
@@ -324,7 +332,8 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 					continue
 				}
 				if elem.UserName != "" {
-					b.WriteString("@" + elem.UserName)
+					b.WriteByte('@')
+					b.WriteString(elem.UserName)
 				}
 			case "img":
 				if elem.ImageKey != "" {
@@ -348,7 +357,9 @@ func parsePostContent(rawContent string, mentions []EventMention, botOpenID stri
 				}
 			case "code_block":
 				if elem.Text != "" {
-					b.WriteString("\n```\n" + elem.Text + "\n```\n")
+					b.WriteString("\n```\n")
+					b.WriteString(elem.Text)
+					b.WriteString("\n```\n")
 				}
 			}
 		}

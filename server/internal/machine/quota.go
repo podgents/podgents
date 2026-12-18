@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 var (
@@ -67,30 +68,22 @@ func normalizeToolQuotas(in []v1.ToolQuota, now time.Time) []v1.ToolQuota {
 		}
 		out = append(out, v1.ToolQuota{
 			Tool:       tool,
-			Provider:   trimText(q.Provider, 64),
+			Provider:   truncateRunes(strings.TrimSpace(q.Provider), 64),
 			Kind:       kind,
-			Plan:       trimText(q.Plan, 64),
+			Plan:       truncateRunes(strings.TrimSpace(q.Plan), 64),
 			Status:     status,
 			Windows:    windows,
 			Balance:    q.Balance,
-			Source:     trimText(q.Source, 64),
-			Detail:     trimText(q.Detail, 240),
+			Source:     truncateRunes(strings.TrimSpace(q.Source), 64),
+			Detail:     truncateRunes(strings.TrimSpace(q.Detail), 240),
 			DetectedAt: detectedAt,
 		})
 	}
 	return out
 }
 
-func trimText(s string, max int) string {
-	trimmed := strings.TrimSpace(s)
-	runes := []rune(trimmed)
-	if len(runes) <= max {
-		return trimmed
-	}
-	return string(runes[:max])
-}
-
 func upsertToolQuotasTx(ctx context.Context, tx pgx.Tx, workspaceID, machineID string, quotas []v1.ToolQuota, now time.Time) error {
+	batch := &pgx.Batch{}
 	for _, q := range quotas {
 		windowsJSON, err := json.Marshal(q.Windows)
 		if err != nil {
@@ -103,7 +96,7 @@ func upsertToolQuotasTx(ctx context.Context, tx pgx.Tx, workspaceID, machineID s
 				return v1.NewAPIError(v1.ErrInternal, nil)
 			}
 		}
-		if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 			INSERT INTO machine_tool_quotas (
 				workspace_id, machine_id, tool, provider, quota_kind, plan, status,
 				windows, balance, source, detail, detected_at, updated_at
@@ -120,50 +113,45 @@ func upsertToolQuotasTx(ctx context.Context, tx pgx.Tx, workspaceID, machineID s
 			    detected_at = EXCLUDED.detected_at,
 			    updated_at = EXCLUDED.updated_at`,
 			workspaceID, machineID, q.Tool, q.Provider, q.Kind, q.Plan, q.Status,
-			windowsJSON, balanceJSON, q.Source, q.Detail, q.DetectedAt, now,
-		); err != nil {
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
+			windowsJSON, balanceJSON, q.Source, q.Detail, q.DetectedAt, now)
+	}
+	if err := sqlkit.ExecBatch(ctx, tx, batch); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	return nil
 }
 
 // loadWorkspaceQuotas loads all stored tool quotas grouped by machine_id.
 func loadWorkspaceQuotas(ctx context.Context, q *pgxpool.Pool, workspaceID string) (map[string][]v1.ToolQuota, error) {
-	rows, err := q.Query(ctx, `
+	out, err := sqlkit.QueryGrouped(ctx, q, `
 		SELECT machine_id::text, tool, provider, quota_kind, plan, status,
 		       windows, balance, source, detail, detected_at
 		FROM machine_tool_quotas
 		WHERE workspace_id = $1
-		ORDER BY machine_id, tool`, workspaceID)
-	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := make(map[string][]v1.ToolQuota)
-	for rows.Next() {
-		var machineID string
-		var item v1.ToolQuota
-		var windowsJSON, balanceJSON []byte
-		if err := rows.Scan(&machineID, &item.Tool, &item.Provider, &item.Kind, &item.Plan, &item.Status,
-			&windowsJSON, &balanceJSON, &item.Source, &item.Detail, &item.DetectedAt); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		item.DetectedAt = item.DetectedAt.UTC()
-		item.Windows = []v1.QuotaWindow{}
-		if len(windowsJSON) > 0 {
-			_ = json.Unmarshal(windowsJSON, &item.Windows)
-		}
-		if len(balanceJSON) > 0 {
-			var b v1.QuotaBalance
-			if json.Unmarshal(balanceJSON, &b) == nil {
-				item.Balance = &b
+		ORDER BY machine_id, tool`,
+		func(sc sqlkit.Scanner) (string, v1.ToolQuota, error) {
+			var machineID string
+			var item v1.ToolQuota
+			var windowsJSON, balanceJSON []byte
+			if err := sc.Scan(&machineID, &item.Tool, &item.Provider, &item.Kind, &item.Plan, &item.Status,
+				&windowsJSON, &balanceJSON, &item.Source, &item.Detail, &item.DetectedAt); err != nil {
+				return "", v1.ToolQuota{}, v1.NewAPIError(v1.ErrInternal, nil)
 			}
-		}
-		out[machineID] = append(out[machineID], item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
+			item.DetectedAt = item.DetectedAt.UTC()
+			item.Windows = []v1.QuotaWindow{}
+			if len(windowsJSON) > 0 {
+				_ = json.Unmarshal(windowsJSON, &item.Windows)
+			}
+			if len(balanceJSON) > 0 {
+				var b v1.QuotaBalance
+				if json.Unmarshal(balanceJSON, &b) == nil {
+					item.Balance = &b
+				}
+			}
+			return machineID, item, nil
+		}, workspaceID)
+	if err != nil {
+		return nil, wrapAPIError(err, v1.ErrUnavailable)
 	}
 	return out, nil
 }

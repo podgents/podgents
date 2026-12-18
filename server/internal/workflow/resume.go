@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // recordedStep holds one persisted workflow_run_steps row used to replay completed work and
@@ -39,28 +41,24 @@ type stepHistory struct {
 }
 
 func (s *Service) loadStepHistory(ctx context.Context, workspaceID, runID string) (*stepHistory, error) {
-	rows, err := s.pool.Query(ctx, `
+	items, err := sqlkit.QueryAll(ctx, s.pool, `
 		SELECT id::text, step_id, coalesce(parent_step_id, ''), kind, status, iteration,
 		       output, error, coalesce(decision_id::text, ''), coalesce(work_item_id::text, '')
 		FROM workflow_run_steps
 		WHERE workspace_id = $1 AND run_id = $2
-		ORDER BY created_at ASC, id ASC`, workspaceID, runID)
+		ORDER BY created_at ASC, id ASC`, func(r sqlkit.Scanner) (recordedStep, error) {
+		var item recordedStep
+		err := r.Scan(&item.id, &item.stepID, &item.parentStepID, &item.kind, &item.status,
+			&item.iteration, &item.output, &item.errText, &item.decisionID, &item.workItemID)
+		return item, err
+	}, workspaceID, runID)
 	if err != nil {
 		return nil, unavailable()
 	}
-	defer rows.Close()
-	history := &stepHistory{byKey: map[stepKey][]recordedStep{}}
-	for rows.Next() {
-		var item recordedStep
-		if err := rows.Scan(&item.id, &item.stepID, &item.parentStepID, &item.kind, &item.status,
-			&item.iteration, &item.output, &item.errText, &item.decisionID, &item.workItemID); err != nil {
-			return nil, unavailable()
-		}
+	history := &stepHistory{byKey: make(map[stepKey][]recordedStep, len(items))}
+	for _, item := range items {
 		key := stepKey{stepID: item.stepID, parentStepID: item.parentStepID, iteration: item.iteration}
 		history.byKey[key] = append(history.byKey[key], item)
-	}
-	if rows.Err() != nil {
-		return nil, unavailable()
 	}
 	return history, nil
 }
@@ -229,15 +227,14 @@ func (ex *execution) resolveWorkItemAgent(workID, fallback string) string {
 	if workID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		var agentID string
-		err := ex.service.pool.QueryRow(ctx, `
+		agentID, err := sqlkit.QueryScalar[string](ctx, ex.service.pool, `
 			SELECT agent_id::text FROM topic_work_items
 			WHERE workspace_id = $1 AND id = $2`,
-			ex.workflow.WorkspaceID, workID).Scan(&agentID)
+			ex.workflow.WorkspaceID, workID)
 		if err == nil && agentID != "" {
 			return agentID
 		}
-		if !errors.Is(err, pgx.ErrNoRows) && err != nil {
+		if !sqlkit.IsNotFound(err) && err != nil {
 			ex.service.logger().Warn("workflow_resolve_agent_failed", "work_item_id", workID, "error", err)
 		}
 	}

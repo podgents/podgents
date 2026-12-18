@@ -138,19 +138,9 @@ func (s *Service) EnqueueSilentWork(
 	workspaceID, topicID, agentID, originUserID, sourceEventKey string,
 	triggers []string,
 ) (WorkItem, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return WorkItem{}, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	work, err := s.EnqueueSilentWorkTx(ctx, tx, workspaceID, topicID, agentID, originUserID, sourceEventKey, triggers)
-	if err != nil {
-		return WorkItem{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return WorkItem{}, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	return work, nil
+	return withTxValue(ctx, s.deps, func(tx pgx.Tx) (WorkItem, error) {
+		return s.EnqueueSilentWorkTx(ctx, tx, workspaceID, topicID, agentID, originUserID, sourceEventKey, triggers)
+	})
 }
 
 // BotNoticePost carries a non-triggering system message written inside a caller's transaction

@@ -188,16 +188,6 @@ func DefaultEnabled(key string) bool {
 	return !ok || item.DefaultEnabled
 }
 
-// categoryByKey returns a category definition.
-func categoryByKey(key string) (Category, bool) {
-	for _, item := range Categories {
-		if item.Key == key {
-			return item, true
-		}
-	}
-	return Category{}, false
-}
-
 // normalizeLocale maps any language tag to one of the two supported catalogs.
 func normalizeLocale(locale string) string {
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh") {

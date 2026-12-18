@@ -2,13 +2,12 @@ package workflow
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // PendingFailedRun summarizes an active automation whose most recent run failed.
@@ -58,8 +57,8 @@ func (s *Service) ListPendingFailedRuns(ctx context.Context, workspaceID, viewer
 	since := s.now().UTC().Add(-pendingFailureWindow)
 
 	if limit <= 0 {
-		var total int
-		if err := s.pool.QueryRow(ctx, `SELECT COUNT(*)::int `+pendingWorkflowFailuresFromWhere, workspaceID, viewerID, since).Scan(&total); err != nil {
+		total, err := sqlkit.QueryScalar[int](ctx, s.pool, `SELECT COUNT(*)::int `+pendingWorkflowFailuresFromWhere, workspaceID, viewerID, since)
+		if err != nil {
 			return nil, 0, v1.NewAPIError(v1.ErrUnavailable, nil)
 		}
 		return nil, total, nil
@@ -134,7 +133,7 @@ func (s *Service) DismissFailedRun(ctx context.Context, workspaceID, workflowID,
 		JOIN workflows w ON w.workspace_id = wr.workspace_id AND w.id = wr.workflow_id
 		WHERE wr.workspace_id = $1 AND wr.workflow_id = $2 AND wr.id = $3 AND w.deleted_at IS NULL
 		FOR UPDATE OF wr`, workspaceID, workflowID, runID).Scan(&status, &dismissedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if sqlkit.IsNotFound(err) {
 		return notFound()
 	}
 	if err != nil {

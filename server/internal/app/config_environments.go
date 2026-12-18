@@ -48,6 +48,7 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 		return nil, errUnavailable("")
 	}
 	defer rows.Close()
+
 	type pendingRow struct {
 		index         int
 		configVersion int
@@ -55,13 +56,13 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 	}
 	out := make([]AppEnvironmentSummary, 0)
 	pendingChecks := make([]pendingRow, 0)
+	envIDs := make([]string, 0)
 	for rows.Next() {
 		var item AppEnvironmentSummary
 		var configVersion *int
 		var clusterIDs []string
-		var configSavedAt *time.Time
+		var configSavedAt, releaseAt *time.Time
 		var releaseState *string
-		var releaseAt *time.Time
 		if err := rows.Scan(&item.EnvironmentID, &item.Name, &item.Description, &item.ClusterCount,
 			&configVersion, &clusterIDs, &configSavedAt, &releaseState, &releaseAt); err != nil {
 			return nil, errUnavailable("")
@@ -73,30 +74,28 @@ func (s *Service) ListAppEnvironments(ctx context.Context, workspaceID, appID st
 				configVersion: *configVersion,
 				clusterIDs:    clusterIDs,
 			})
-			if configSavedAt != nil {
-				value := configSavedAt.UTC()
-				item.ConfigSavedAt = &value
-			}
+			envIDs = append(envIDs, item.EnvironmentID)
+			item.ConfigSavedAt = utcPtr(configSavedAt)
 		}
 		if releaseState != nil {
 			item.LastReleaseState = *releaseState
 		}
-		if releaseAt != nil {
-			value := releaseAt.UTC()
-			item.LastReleaseAt = &value
-		}
+		item.LastReleaseAt = utcPtr(releaseAt)
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, errUnavailable("")
 	}
 	rows.Close()
-	for _, check := range pendingChecks {
-		effective, err := s.effectiveConfigs(ctx, workspaceID, appID, out[check.index].EnvironmentID)
+
+	if len(pendingChecks) > 0 {
+		effectiveByEnv, err := s.effectiveConfigsByEnvs(ctx, workspaceID, appID, envIDs)
 		if err != nil {
 			return nil, err
 		}
-		out[check.index].ConfigPending = isPending(check.configVersion, check.clusterIDs, effective)
+		for _, check := range pendingChecks {
+			out[check.index].ConfigPending = isPending(check.configVersion, check.clusterIDs, effectiveByEnv[out[check.index].EnvironmentID])
+		}
 	}
 	return out, nil
 }

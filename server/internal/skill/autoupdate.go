@@ -18,6 +18,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/audit"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Sync status values, matching the CHECK constraint in the migration.
@@ -105,24 +106,18 @@ func (s *Service) autoUpdateTargets(ctx context.Context, staleAfter time.Duratio
 	}
 	query += ` ORDER BY s.last_synced_at NULLS FIRST, s.created_at LIMIT $1`
 
-	rows, err := s.pool.Query(ctx, query, args...)
-	if err != nil {
-		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer rows.Close()
-	out := make([]autoUpdateTarget, 0)
-	for rows.Next() {
+	out, err := sqlkit.QueryAll(ctx, s.pool, query, func(row sqlkit.Scanner) (autoUpdateTarget, error) {
 		var target autoUpdateTarget
 		var originJSON []byte
-		if err := rows.Scan(&target.WorkspaceID, &target.SkillID, &target.Source, &originJSON,
+		if err := row.Scan(&target.WorkspaceID, &target.SkillID, &target.Source, &originJSON,
 			&target.Version, &target.Description, &target.Content); err != nil {
-			return nil, v1.NewAPIError(v1.ErrInternal, nil)
+			return autoUpdateTarget{}, err
 		}
 		target.Origin = decodeOrigin(originJSON)
-		out = append(out, target)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, v1.NewAPIError(v1.ErrInternal, nil)
+		return target, nil
+	}, args...)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
 	return out, nil
 }
@@ -137,7 +132,6 @@ func (s *Service) syncOne(ctx context.Context, target autoUpdateTarget) (bool, e
 	content := strings.TrimSpace(fetched.write.Content)
 	description := strings.TrimSpace(fetched.write.Description)
 	if content == strings.TrimSpace(target.Content) {
-		// Content unchanged: record the sync time only, no empty version.
 		s.recordSyncSuccess(ctx, target, contentHash(content), fetched.upstreamVersion)
 		return false, nil
 	}
@@ -173,62 +167,59 @@ func (s *Service) latestContent(ctx context.Context, target autoUpdateTarget) (i
 func (s *Service) bumpFromSource(ctx context.Context, target autoUpdateTarget,
 	content, description, upstreamVersion string) (bool, error) {
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return false, v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var version int
-	var owner string
-	err = tx.QueryRow(ctx, `
-		SELECT version, created_by FROM skills
-		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND auto_update
-		FOR UPDATE`, target.WorkspaceID, target.SkillID).Scan(&version, &owner)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	bumped, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (bool, error) {
+		var version int
+		var owner string
+		err := tx.QueryRow(ctx, `
+			SELECT version, created_by FROM skills
+			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL AND auto_update
+			FOR UPDATE`, target.WorkspaceID, target.SkillID).Scan(&version, &owner)
+		if err != nil {
+			if sqlkit.IsNotFound(err) {
+				return false, nil
+			}
+			return false, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if version != target.Version {
 			return false, nil
 		}
-		return false, v1.NewAPIError(v1.ErrInternal, nil)
+		next := version + 1
+		// Record the skill creator as version author: background sync has no logged-in user, but audit actor is still system.
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO skill_versions (workspace_id, skill_id, version, content, created_by)
+			VALUES ($1, $2, $3, $4, $5)`, target.WorkspaceID, target.SkillID, next, content, owner); err != nil {
+			return false, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE skills SET
+				version = $3,
+				description = $4,
+				last_synced_at = now(),
+				last_sync_status = 'ok',
+				last_sync_error = '',
+				last_checked_at = now(),
+				update_available = false,
+				upstream_version = $5,
+				upstream_hash = $6,
+				last_check_error = '',
+				updated_at = now()
+			WHERE workspace_id = $1 AND id = $2`,
+			target.WorkspaceID, target.SkillID, next, description, upstreamVersion, contentHash(content)); err != nil {
+			return false, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if err := audit.Write(ctx, tx, audit.Entry{
+			WorkspaceID: target.WorkspaceID, ActorKind: "system",
+			Action: "workspace.skill.sync", TargetKind: "skill", TargetID: target.SkillID,
+			Details: map[string]any{"version": next, "previous_version": version, "source": target.Source},
+		}); err != nil {
+			return false, v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return false, mapAPIError(err, v1.ErrUnavailable)
 	}
-	if version != target.Version {
-		return false, nil
-	}
-	next := version + 1
-	// Record the skill creator as version author: background sync has no logged-in user, but audit actor is still system.
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO skill_versions (workspace_id, skill_id, version, content, created_by)
-		VALUES ($1, $2, $3, $4, $5)`, target.WorkspaceID, target.SkillID, next, content, owner); err != nil {
-		return false, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE skills SET
-			version = $3,
-			description = $4,
-			last_synced_at = now(),
-			last_sync_status = 'ok',
-			last_sync_error = '',
-			last_checked_at = now(),
-			update_available = false,
-			upstream_version = $5,
-			upstream_hash = $6,
-			last_check_error = '',
-			updated_at = now()
-		WHERE workspace_id = $1 AND id = $2`,
-		target.WorkspaceID, target.SkillID, next, description, upstreamVersion, contentHash(content)); err != nil {
-		return false, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if err := audit.Write(ctx, tx, audit.Entry{
-		WorkspaceID: target.WorkspaceID, ActorKind: "system",
-		Action: "workspace.skill.sync", TargetKind: "skill", TargetID: target.SkillID,
-		Details: map[string]any{"version": next, "previous_version": version, "source": target.Source},
-	}); err != nil {
-		return false, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, v1.NewAPIError(v1.ErrInternal, nil)
-	}
-	return true, nil
+	return bumped, nil
 }
 
 // recordSync updates only sync status, leaving content and version untouched.

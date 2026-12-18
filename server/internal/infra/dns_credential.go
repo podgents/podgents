@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/audit"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // DNSCredential is metadata for a workspace DNS-01 provider credential.
@@ -134,7 +135,7 @@ func (s *Service) CreateDNSCredential(ctx context.Context, workspaceID, actorID 
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
 		workspaceID, name, provider, secretID, actorID, now).Scan(&credentialID)
 	if err != nil {
-		if isUniqueViolation(err) {
+		if sqlkit.IsUniqueViolation(err) {
 			return DNSCredential{}, errConflict("dns_credential_name_taken", map[string]any{"name": name})
 		}
 		return DNSCredential{}, errUnavailable("")
@@ -216,7 +217,7 @@ func (s *Service) UpdateDNSCredential(ctx context.Context, workspaceID, credenti
 		UPDATE dns_credentials SET name = $3, secret_id = $4, updated_at = $5
 		WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, credentialID, nextName, nextSecretID, now); err != nil {
-		if isUniqueViolation(err) {
+		if sqlkit.IsUniqueViolation(err) {
 			return DNSCredential{}, errConflict("dns_credential_name_taken", map[string]any{"name": nextName})
 		}
 		return DNSCredential{}, errUnavailable("")
