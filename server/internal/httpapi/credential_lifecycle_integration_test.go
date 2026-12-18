@@ -35,10 +35,11 @@ import (
 const t30Schema = "podgents_t30_it"
 
 type t30Env struct {
-	t      *testing.T
-	server *httptest.Server
-	pool   *pgxpool.Pool
-	logs   *syncBuffer
+	t        *testing.T
+	server   *httptest.Server
+	pool     *pgxpool.Pool
+	identity *identity.Service
+	logs     *syncBuffer
 }
 
 func newT30Env(t *testing.T) *t30Env {
@@ -96,7 +97,7 @@ func newT30Env(t *testing.T) *t30Env {
 	httpServer := httptest.NewServer(server.Routes())
 	t.Cleanup(httpServer.Close)
 
-	return &t30Env{t: t, server: httpServer, pool: pool, logs: logBuffer}
+	return &t30Env{t: t, server: httpServer, pool: pool, identity: identityService, logs: logBuffer}
 }
 
 func (e *t30Env) request(method, path, token string, body any) response {
@@ -324,6 +325,7 @@ func TestCredentialLifecycleAndScope(t *testing.T) {
 		`UPDATE automation_tokens SET expires_at = now() - interval '1 minute' WHERE id = $1`, credentialID); err != nil {
 		t.Fatalf("expire token: %v", err)
 	}
+	env.identity.InvalidateCredential(credentialID)
 	expired := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/fields", writeToken, nil)
 	expectStatus(t, expired, http.StatusUnauthorized, "expired token")
 	expectReason(t, expired, "token_expired")

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,8 +91,41 @@ func heartbeatSeconds(effective time.Duration) int {
 	return seconds
 }
 
-// handleMeta returns instance metadata without authentication. Fields are frozen by contracts/go/v1.InstanceMeta.
+// cachedMeta returns the pre-encoded JSON payload and strong ETag for /api/v1/meta.
+func (s *Server) cachedMeta() (body []byte, lenStr, etag string) {
+	s.metaOnce.Do(func() {
+		raw, err := json.Marshal(instanceMeta(s.Config, s.Version))
+		if err != nil {
+			return
+		}
+		raw = append(raw, '\n')
+		s.metaBody = raw
+		s.metaLenStr = strconv.Itoa(len(raw))
+		s.metaETag = `"` + shortSHA256Hex(raw) + `"`
+	})
+	return s.metaBody, s.metaLenStr, s.metaETag
+}
+
+// handleMeta returns instance metadata without authentication and supports ETag / 304 Not Modified.
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, instanceMeta(s.Config, s.Version))
+	body, lenStr, etag := s.cachedMeta()
+	if len(body) == 0 {
+		writeJSON(w, http.StatusOK, instanceMeta(s.Config, s.Version))
+		return
+	}
+	header := w.Header()
+	header.Set("ETag", etag)
+	header.Set("Cache-Control", "no-cache")
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	header.Set("Content-Type", "application/json; charset=utf-8")
+	header.Set("Content-Length", lenStr)
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(body)
 }

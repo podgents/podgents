@@ -1,183 +1,15 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"strings"
-	"time"
-
-	"github.com/go-chi/chi/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
-	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/config"
 	"github.com/podgents/podgents/server/internal/identity"
 )
-
-// maxJSONBody limits the JSON request body; secrets and file content do not use this path.
-const maxJSONBody = 1 << 20
-
-func (s *Server) now() time.Time {
-	if s.Now != nil {
-		return s.Now().UTC()
-	}
-	return time.Now().UTC()
-}
-
-func requestMeta(r *http.Request) identity.RequestMeta {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil {
-		host = strings.TrimSpace(r.RemoteAddr)
-	}
-	return identity.RequestMeta{
-		RequestID: requestID(r.Context()),
-		TraceID:   traceID(r.Context()),
-		ClientIP:  host,
-	}
-}
-
-// decodeBody decodes the JSON request body; failures return invalid_argument without leaking parse details.
-func decodeBody(r *http.Request, dst any) error {
-	decoder := json.NewDecoder(io.LimitReader(r.Body, maxJSONBody))
-	if err := decoder.Decode(dst); err != nil {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
-	}
-	if decoder.More() {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
-	}
-	return nil
-}
-
-// decodeOptionalBody decodes an optional JSON request body; an empty body leaves dst untouched while malformed JSON fails.
-func decodeOptionalBody(r *http.Request, dst any) error {
-	if r.Body == nil || r.ContentLength == 0 {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody))
-	if err != nil {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return nil
-	}
-	decoder := json.NewDecoder(strings.NewReader(trimmed))
-	if err := decoder.Decode(dst); err != nil {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
-	}
-	if decoder.More() {
-		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "invalid_json_body"})
-	}
-	return nil
-}
-
-// membershipFrom reads the membership placed in context by requireWorkspace.
-func membershipFrom(r *http.Request) (auth.Membership, bool) {
-	value, ok := r.Context().Value(contextKeyMembership).(auth.Membership)
-	return value, ok
-}
-
-// authorize is the unified authorization entry for all business endpoints.
-// API, CLI and tool proxy requests all go through here; no separate rules.
-func (s *Server) authorize(r *http.Request, point v1.PermissionPoint, appID string) error {
-	principal, ok := principalFrom(r.Context())
-	if !ok {
-		return v1.NewAPIError(v1.ErrUnauthorized, nil)
-	}
-	// Run credential checks are already done by agentRouteGuard (same permission point + single escalation),
-	// so skip them here to avoid two requests for the same operation.
-	if principal.Run != nil {
-		return nil
-	}
-	membership, ok := membershipFrom(r)
-	if !ok {
-		return v1.NewAPIError(v1.ErrWorkspaceScope, nil)
-	}
-	actor := authz.Actor{
-		Kind:        authz.ActorUser,
-		ID:          principal.UserID,
-		WorkspaceID: membership.WorkspaceID,
-		Role:        membership.Role,
-		Permissions: membership.Permissions,
-		AppIDs:      membership.AppIDs,
-	}
-	decision := authz.Decide(actor, authz.Request{
-		WorkspaceID: membership.WorkspaceID,
-		Point:       point,
-		AppID:       appID,
-	}, s.now())
-	if decision.Allowed {
-		return nil
-	}
-	details := map[string]any{"permission_point": string(point)}
-	if apiErr := v1.NewAPIError(decision.Code, details); decision.Code != "" {
-		return apiErr
-	}
-	return v1.NewAPIError(v1.ErrForbidden, details)
-}
-
-// can is the non-blocking version of authorize: it only reports whether the caller has the permission point now,
-// without writing a response or building errors. Used to trim fields per permission point in a response (e.g. resource sampling),
-// with the same rules as authorize; no separate implementation.
-func (s *Server) can(r *http.Request, point v1.PermissionPoint, appID string) bool {
-	principal, ok := principalFrom(r.Context())
-	if !ok {
-		return false
-	}
-	if principal.Run != nil {
-		return s.agentHasPoint(r.Context(), principal.Run, point, appID)
-	}
-	membership, ok := membershipFrom(r)
-	if !ok {
-		return false
-	}
-	decision := authz.Decide(authz.Actor{
-		Kind:        authz.ActorUser,
-		ID:          principal.UserID,
-		WorkspaceID: membership.WorkspaceID,
-		Role:        membership.Role,
-		Permissions: membership.Permissions,
-		AppIDs:      membership.AppIDs,
-	}, authz.Request{
-		WorkspaceID: membership.WorkspaceID,
-		Point:       point,
-		AppID:       appID,
-	}, s.now())
-	return decision.Allowed
-}
-
-// canAny reports whether the caller holds at least one of the points.
-func (s *Server) canAny(r *http.Request, points ...v1.PermissionPoint) bool {
-	for _, point := range points {
-		if s.can(r, point, "") {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) serviceUnavailable() error {
-	return v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "service_not_configured"})
-}
-
-// requireIdentity/Team etc. ensure a missing dependency is not reported as success.
-func (s *Server) requireIdentity() error {
-	if s.Identity == nil {
-		return s.serviceUnavailable()
-	}
-	return nil
-}
-
-func (s *Server) requireTeam() error {
-	if s.Team == nil {
-		return s.serviceUnavailable()
-	}
-	return nil
-}
 
 type loginProvidersResponse struct {
 	Providers            []string          `json:"providers"`
@@ -187,8 +19,7 @@ type loginProvidersResponse struct {
 	OAuth                []oauthDescriptor `json:"oauth"`
 }
 
-// oauthDescriptor is the minimal public info needed to start third-party login: authorize URL, public client_id,
-// scopes and redirect path. client_secret is never sent; the redirect path is fixed to prevent open redirects.
+// oauthDescriptor is the minimal public info needed to start third-party login.
 type oauthDescriptor struct {
 	Provider     string   `json:"provider"`
 	AuthorizeURL string   `json:"authorize_url"`
@@ -206,7 +37,6 @@ func (s *Server) handleLoginProviders(w http.ResponseWriter, r *http.Request) {
 		case "password":
 			providers = append(providers, provider)
 		case "email":
-			// Codes are useless without a transport, so the method stays hidden until mail is configured.
 			if s.Mailer != nil && s.Mailer.Configured() {
 				providers = append(providers, provider)
 			}
@@ -219,20 +49,15 @@ func (s *Server) handleLoginProviders(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	forgot := s.Config.Auth.ForgotPassword && s.Mailer != nil && s.Mailer.Configured()
-	response := loginProvidersResponse{
+	s.respondJSON(w, r, http.StatusOK, loginProvidersResponse{
 		Providers:            providers,
-		ForgotPassword:       forgot,
+		ForgotPassword:       s.Config.Auth.ForgotPassword && s.Mailer != nil && s.Mailer.Configured(),
 		Registration:         s.Identity != nil && s.Identity.AllowRegistration(),
 		InvitationAcceptance: true,
 		OAuth:                oauth,
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, response)
+	})
 }
 
-// oauthDescriptorFor reads the configured OAuth app parameters. It returns nothing when the authorize URL is missing,
-// so the client can show that third-party login is not configured instead of a dead button.
 func oauthDescriptorFor(provider string, cfg config.Config) (oauthDescriptor, bool) {
 	var item config.OAuthProvider
 	switch provider {
@@ -250,7 +75,6 @@ func oauthDescriptorFor(provider string, cfg config.Config) (oauthDescriptor, bo
 	}
 	scopes := item.Scopes
 	if len(scopes) == 0 {
-		// OpenID providers require these scopes to return a verified email.
 		if provider == "google" {
 			scopes = []string{"openid", "email", "profile"}
 		} else {
@@ -266,45 +90,37 @@ func oauthDescriptorFor(provider string, cfg config.Config) (oauthDescriptor, bo
 	}, true
 }
 
-// oauthRedirectURI is the callback the client used for this provider; token exchange must repeat it.
 func (s *Server) oauthRedirectURI(provider string) string {
 	return strings.TrimSuffix(s.Config.HTTP.PublicURL, "/") + "/login/oauth/" + provider
 }
 
 // handleRegister creates an account (not a workspace).
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
-	var body struct {
+	type registerBody struct {
 		Email       string `json:"email"`
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name"`
 		Locale      string `json:"locale"`
 		Timezone    string `json:"timezone"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[registerBody](s, w, r)
+	if !ok {
 		return
 	}
 	user, session, err := s.Identity.Register(r.Context(), body.Email, body.Password, body.DisplayName,
 		body.Locale, body.Timezone, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, authSessionResponse(user, session))
+	s.respondCreated(w, r, authSessionResponse(user, session), err)
 }
 
-// handleLogin supports password and OAuth authorization code; both use the same session entry.
+// handleLogin supports password, email code, and OAuth authorization code sign-in.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
-	var body struct {
+	type loginBody struct {
 		Provider    string `json:"provider"`
 		Email       string `json:"email"`
 		Password    string `json:"password"`
@@ -313,8 +129,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Locale      string `json:"locale"`
 		Timezone    string `json:"timezone"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[loginBody](s, w, r)
+	if !ok {
+		return
+	}
+	if !s.providerConfigured(body.Provider) {
+		s.failAPIError(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+			"field": "provider", "reason": "login_provider_not_enabled",
+		}))
 		return
 	}
 	var (
@@ -322,12 +144,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		session identity.Session
 		err     error
 	)
-	if !s.providerConfigured(body.Provider) {
-		s.failAPIError(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "provider", "reason": "login_provider_not_enabled",
-		}))
-		return
-	}
 	switch body.Provider {
 	case "password":
 		user, session, err = s.Identity.LoginPassword(r.Context(), body.Email, body.Password, requestMeta(r))
@@ -338,27 +154,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	default:
 		err = v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "provider"})
 	}
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, authSessionResponse(user, session))
+	s.respondOK(w, r, authSessionResponse(user, session), err)
 }
 
-// handleSession returns the current user and visible workspaces; membership comes from a live query in this request.
+// handleSession returns the current user and visible workspaces.
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if err := s.requireTeam(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.guardPrincipal(w, r, s.Identity != nil && s.Team != nil)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
 	user, err := s.Identity.Me(r.Context(), principal.UserID)
@@ -371,16 +173,12 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, r, err)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "workspaces": boundWorkspaces(principal, workspaces)})
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"user": user, "workspaces": boundWorkspaces(principal, workspaces)})
 }
 
-// handleRequestEmailCode issues a one-time sign-in code. The response is the same whether
-// or not the address has an account; when mail is unconfigured it reports unsupported instead
-// of pretending to send.
+// handleRequestEmailCode issues a one-time sign-in code.
 func (s *Server) handleRequestEmailCode(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
 	if !s.providerConfigured("email") {
@@ -397,11 +195,11 @@ func (s *Server) handleRequestEmailCode(w http.ResponseWriter, r *http.Request) 
 		}))
 		return
 	}
-	var body struct {
+	type emailBody struct {
 		Email string `json:"email"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[emailBody](s, w, r)
+	if !ok {
 		return
 	}
 	issued, err := s.Identity.IssueEmailCode(r.Context(), body.Email)
@@ -418,22 +216,18 @@ func (s *Server) handleRequestEmailCode(w http.ResponseWriter, r *http.Request) 
 				"request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
 		}
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	s.respondJSON(w, r, http.StatusAccepted, map[string]any{
 		"accepted":             true,
 		"expires_in_seconds":   issued.ExpiresIn,
 		"resend_after_seconds": issued.ResendAfter,
 	})
 }
 
-// handleLogout revokes the current token; repeated logout is idempotent and returns 204.
+// handleLogout revokes the current interactive session token.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
-	// Delegated credentials are not sessions: DELETE /auth/session must not "log out" them, which would falsely report revocation.
-	// They can only be revoked by an interactive session via DELETE /automation-tokens/{id}.
 	if principal, ok := principalFrom(r.Context()); ok && principal.IsAutomation() {
 		s.fail(w, r, codeForbidden, map[string]any{
 			"reason": "automation_credential_requires_token_revoke",
@@ -445,18 +239,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	if err := s.Identity.Logout(r.Context(), token); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Identity.Logout(r.Context(), token))
 }
 
-// handleForgotPassword always returns accepted; it returns unsupported when the mail channel is not configured.
+// handleForgotPassword issues a password reset email when mail is configured.
 func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
 	if s.Mailer == nil || !s.Mailer.Configured() {
@@ -466,11 +254,11 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 		}))
 		return
 	}
-	var body struct {
+	type forgotBody struct {
 		Email string `json:"email"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[forgotBody](s, w, r)
+	if !ok {
 		return
 	}
 	token, user, found, err := s.Identity.CreatePasswordReset(r.Context(), body.Email, requestMeta(r))
@@ -487,71 +275,49 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 				"user_id", user.ID, "request_id", requestID(r.Context()), "trace_id", traceID(r.Context()))
 		}
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+	s.respondJSON(w, r, http.StatusAccepted, map[string]any{"accepted": true})
 }
 
-// handleResetPassword resets the password with a one-time token and revokes all sessions of the user.
+// handleResetPassword resets the password with a one-time token and revokes all user sessions.
 func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
-	var body struct {
+	type resetBody struct {
 		Token    string `json:"token"`
 		Password string `json:"password"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[resetBody](s, w, r)
+	if !ok {
 		return
 	}
-	if err := s.Identity.ResetPassword(r.Context(), body.Token, body.Password, requestMeta(r)); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Identity.ResetPassword(r.Context(), body.Token, body.Password, requestMeta(r)))
 }
 
 // handleMe returns the caller's account and preferences.
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.guardPrincipal(w, r, s.Identity != nil)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
 	user, err := s.Identity.Me(r.Context(), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, user)
+	s.respondOK(w, r, user, err)
 }
 
-// handleUpdateMe only updates the caller's own preferences, not other users or shared config.
+// handleUpdateMe updates the caller's own profile preferences.
 func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.guardPrincipal(w, r, s.Identity != nil)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body struct {
+	type patchBody struct {
 		DisplayName *string `json:"display_name"`
 		Locale      *string `json:"locale"`
 		Timezone    *string `json:"timezone"`
 		Avatar      *string `json:"avatar"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[patchBody](s, w, r)
+	if !ok {
 		return
 	}
 	user, err := s.Identity.UpdateProfile(r.Context(), principal.UserID, identity.ProfilePatch{
@@ -560,59 +326,40 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		Timezone:    body.Timezone,
 		Avatar:      body.Avatar,
 	}, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, user)
+	s.respondOK(w, r, user, err)
 }
 
-// handlePreviewInvitation describes an invitation to a visitor before joining. The token is the credential.
+// handlePreviewInvitation describes an invitation before joining.
 func (s *Server) handlePreviewInvitation(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireTeam(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Team != nil) {
 		return
 	}
 	preview, err := s.Team.PreviewInvitation(r.Context(), r.URL.Query().Get("token"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, preview)
+	s.respondOK(w, r, preview, err)
 }
 
-// handleAcceptInvitation accepts an invitation; an email invitation also requires the same account email.
+// handleAcceptInvitation accepts a workspace invitation and invalidates the caller's auth cache.
 func (s *Server) handleAcceptInvitation(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireTeam(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.guardPrincipal(w, r, s.Team != nil)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body struct {
+	type acceptBody struct {
 		Token string `json:"token"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[acceptBody](s, w, r)
+	if !ok {
 		return
 	}
-	member, err := s.Team.AcceptInvitation(r.Context(), body.Token, principal.UserID, identity.RequestMeta{
-		RequestID: requestID(r.Context()), TraceID: traceID(r.Context()),
-	})
+	member, err := s.Team.AcceptInvitation(r.Context(), body.Token, principal.UserID, reqMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, member)
+	s.invalidateAuthUser(principal.UserID)
+	s.respondJSON(w, r, http.StatusCreated, member)
 }
 
-// providerConfigured ensures disabled login methods cannot bypass the login page via direct requests.
 func (s *Server) providerConfigured(provider string) bool {
 	for _, configured := range s.Config.Auth.Providers {
 		if configured == provider {
@@ -629,6 +376,3 @@ func authSessionResponse(user identity.User, session identity.Session) map[strin
 		"user":       user,
 	}
 }
-
-// pathParam reads a path parameter so handlers don't each import chi.
-func pathParam(r *http.Request, name string) string { return chi.URLParam(r, name) }

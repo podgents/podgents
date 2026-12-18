@@ -7,216 +7,133 @@ import (
 	"github.com/podgents/podgents/server/internal/workflow"
 )
 
-// handleListWorkflows returns workspace automation recipes; `work_group_id` narrows the list
-// for the work-group automation panel.
+// handleListWorkflows returns workspace automation recipes.
 func (s *Server) handleListWorkflows(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	// The archived list is a separate view; the default list only carries recipes in use.
-	archived := r.URL.Query().Get("archived") == "true"
-	items, err := s.Workflows.ListFiltered(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		r.URL.Query().Get("work_group_id"), r.URL.Query().Get("bot_agent_id"), archived)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	q := r.URL.Query()
+	items, err := s.Workflows.ListFiltered(r.Context(), wsID, principal.UserID,
+		q.Get("work_group_id"), q.Get("bot_agent_id"), q.Get("archived") == "true")
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleCreateWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	var body workflow.Write
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[workflow.Write](s, w, r)
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.Create(r.Context(), pathParam(r, "workspace_id"), principal.UserID, body)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, item)
+	item, err := s.Workflows.Create(r.Context(), wsID, principal.UserID, body)
+	s.respondCreated(w, r, item, err)
 }
 
 func (s *Server) handleGetWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.Get(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Workflows.Get(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID)
+	s.respondOK(w, r, item, err)
 }
 
 func (s *Server) handleUpdateWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	ifMatch, err := ifMatchVersion(r)
-	if err != nil {
-		s.failErr(w, r, err)
+	ifMatch, ok := s.parseIfMatch(w, r)
+	if !ok {
 		return
 	}
-	var body workflow.Write
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[workflow.Write](s, w, r)
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.Update(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID, body, ifMatch)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Workflows.Update(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID, body, ifMatch)
+	s.respondOK(w, r, item, err)
 }
 
 // handleArchiveWorkflow archives a recipe or restores it.
-//
-// Who may archive follows the edit rule: the recipe creator or an administrator.
 func (s *Server) handleArchiveWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	var body struct {
+	type archiveBody struct {
 		Archived *bool `json:"archived"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[archiveBody](s, w, r)
+	if !ok {
 		return
 	}
 	if body.Archived == nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "archived"}))
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.SetArchived(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID, *body.Archived)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Workflows.SetArchived(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID, *body.Archived)
+	s.respondOK(w, r, item, err)
 }
 
 func (s *Server) handleDeleteWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	if err := s.Workflows.Delete(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Workflows.Delete(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID))
 }
 
 // handleRunWorkflow queues a manual execution and returns the run immediately.
 func (s *Server) handleRunWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	run, err := s.Workflows.RunNow(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, run)
+	run, err := s.Workflows.RunNow(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID)
+	s.respondAccepted(w, r, run, err)
 }
 
 func (s *Server) handleListWorkflowRuns(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	items, err := s.Workflows.ListRuns(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID, 20)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	items, err := s.Workflows.ListRuns(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID, 20)
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleGetWorkflowRun(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.GetRun(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), pathParam(r, "run_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Workflows.GetRun(r.Context(), wsID, pathParam(r, "workflow_id"), pathParam(r, "run_id"), principal.UserID)
+	s.respondOK(w, r, item, err)
 }
 
 func (s *Server) handleShadowRun(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	var body workflow.ShadowRequest
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[workflow.ShadowRequest](s, w, r)
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	result, err := s.Workflows.ShadowRun(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), pathParam(r, "run_id"), principal.UserID, body)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
+	result, err := s.Workflows.ShadowRun(r.Context(), wsID, pathParam(r, "workflow_id"), pathParam(r, "run_id"), principal.UserID, body)
+	s.respondOK(w, r, result, err)
 }
 
 // handleDuplicateWorkflow copies a recipe into a new disabled recipe owned by the caller.
 func (s *Server) handleDuplicateWorkflow(w http.ResponseWriter, r *http.Request) {
-	if s.Workflows == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Workflows != nil, "")
+	if !ok {
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	item, err := s.Workflows.Duplicate(r.Context(), pathParam(r, "workspace_id"),
-		pathParam(r, "workflow_id"), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, item)
+	item, err := s.Workflows.Duplicate(r.Context(), wsID, pathParam(r, "workflow_id"), principal.UserID)
+	s.respondCreated(w, r, item, err)
 }

@@ -7,44 +7,41 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/podgents/podgents/server/internal/auth"
 )
 
-// Delegated credential and CLI browser pairing endpoints.
-//
-// Security constraints:
-//   - Credential management accepts interactive sessions only: delegated credentials get
-//     forbidden(reason=interactive_session_required) and cannot create, enumerate or revoke
-//     other credentials, nor exchange a pairing code for an interactive session (privilege escalation).
-//   - The plaintext token appears only once in the create response; list/revoke/audit/logs never echo it.
-//   - Pairing codes are 60-second single-use with PKCE and exact loopback match; failures expose only reason.
-
-// handleCreateAutomationToken creates a delegated credential for the user in the given workspace.
-func (s *Server) handleCreateAutomationToken(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if !s.requireInteractiveSession(w, r) {
-		return
+func (s *Server) requireInteractiveIdentity(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
+	if !s.ready(w, r, s.Identity != nil) || !s.requireInteractiveSession(w, r) {
+		return auth.Principal{}, false
 	}
 	principal, ok := principalFrom(r.Context())
 	if !ok {
 		s.fail(w, r, codeUnauthorized, nil)
+		return auth.Principal{}, false
+	}
+	return principal, true
+}
+
+// handleCreateAutomationToken creates a delegated credential for the user in the given workspace.
+func (s *Server) handleCreateAutomationToken(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.requireInteractiveIdentity(w, r)
+	if !ok {
 		return
 	}
-	var body struct {
+	type createBody struct {
 		Label       string   `json:"label"`
 		WorkspaceID string   `json:"workspace_id"`
 		Scopes      []string `json:"scopes"`
 		ExpiresIn   string   `json:"expires_in"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[createBody](s, w, r)
+	if !ok {
 		return
 	}
 	var ttl time.Duration
-	if strings.TrimSpace(body.ExpiresIn) != "" {
-		parsed, err := time.ParseDuration(strings.TrimSpace(body.ExpiresIn))
+	if raw := strings.TrimSpace(body.ExpiresIn); raw != "" {
+		parsed, err := time.ParseDuration(raw)
 		if err != nil {
 			s.fail(w, r, codeInvalidArgument, map[string]any{"field": "expires_in"})
 			return
@@ -57,123 +54,79 @@ func (s *Server) handleCreateAutomationToken(w http.ResponseWriter, r *http.Requ
 		s.failErr(w, r, err)
 		return
 	}
-	// One-time secret: respond with Cache-Control: no-store so intermediaries do not cache it to disk.
 	w.Header().Set("Cache-Control", "no-store")
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, created)
+	s.respondJSON(w, r, http.StatusCreated, created)
 }
 
-// handleListAutomationTokens lists only the caller's own credentials; delegated credentials never reach here (rejected by the guard).
+// handleListAutomationTokens lists the caller's own delegated credentials.
 func (s *Server) handleListAutomationTokens(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if !s.requireInteractiveSession(w, r) {
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireInteractiveIdentity(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
 	items, err := s.Identity.ListAutomationTokens(r.Context(), principal.UserID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	s.respondItems(w, r, items, err)
 }
 
-// handleRevokeAutomationToken revokes the caller's own credential; already-revoked returns 204 (idempotent), others/missing return 404.
+// handleRevokeAutomationToken revokes one of the caller's delegated credentials.
 func (s *Server) handleRevokeAutomationToken(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if !s.requireInteractiveSession(w, r) {
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireInteractiveIdentity(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	if err := s.Identity.RevokeAutomationToken(r.Context(), principal.UserID,
-		chi.URLParam(r, "token_id"), requestMeta(r)); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Identity.RevokeAutomationToken(r.Context(), principal.UserID, chi.URLParam(r, "token_id"), requestMeta(r)))
 }
 
-// handleCreateCLISession exchanges a 60-second pairing code from a logged-in browser session.
+// handleCreateCLISession issues a 60-second pairing code from a logged-in browser session.
 func (s *Server) handleCreateCLISession(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if !s.requireInteractiveSession(w, r) {
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireInteractiveIdentity(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body struct {
+	type pairBody struct {
 		Challenge   string `json:"challenge"`
 		RedirectURI string `json:"redirect_uri"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[pairBody](s, w, r)
+	if !ok {
 		return
 	}
-	code, err := s.Identity.CreateCLILoginCode(r.Context(), principal.UserID, body.Challenge,
-		body.RedirectURI, clientIP(r), requestMeta(r))
+	code, err := s.Identity.CreateCLILoginCode(r.Context(), principal.UserID, body.Challenge, body.RedirectURI, clientIP(r), requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, code)
+	s.respondJSON(w, r, http.StatusCreated, code)
 }
 
-// handleExchangeCLISession exchanges a code + PKCE verifier for a regular session token; no existing auth required.
+// handleExchangeCLISession exchanges a pairing code + PKCE verifier for a regular session token.
 func (s *Server) handleExchangeCLISession(w http.ResponseWriter, r *http.Request) {
-	if err := s.requireIdentity(); err != nil {
-		s.failErr(w, r, err)
+	if !s.ready(w, r, s.Identity != nil) {
 		return
 	}
-	var body struct {
+	type exchangeBody struct {
 		Code        string `json:"code"`
 		Verifier    string `json:"verifier"`
 		RedirectURI string `json:"redirect_uri"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[exchangeBody](s, w, r)
+	if !ok {
 		return
 	}
-	user, session, err := s.Identity.ExchangeCLILoginCode(r.Context(), body.Code, body.Verifier,
-		body.RedirectURI, clientIP(r), requestMeta(r))
+	user, session, err := s.Identity.ExchangeCLILoginCode(r.Context(), body.Code, body.Verifier, body.RedirectURI, clientIP(r), requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.respondJSON(w, r, http.StatusOK, map[string]any{
 		"token":      session.Token,
 		"expires_at": session.ExpiresAt.UTC(),
 		"user":       user,
 	})
 }
 
-// clientIP returns the direct peer address; X-Forwarded-For is untrusted (no trusted proxy
-// is configured, and a forged header must not bypass rate limiting).
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

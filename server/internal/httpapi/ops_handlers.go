@@ -9,6 +9,10 @@ import (
 	"github.com/podgents/podgents/server/internal/ops"
 )
 
+func opsMeta(r *http.Request) ops.RequestMeta {
+	return ops.RequestMeta{RequestID: requestID(r.Context()), TraceID: traceID(r.Context())}
+}
+
 func (s *Server) opsReadScope(r *http.Request) (ops.ReadScope, error) {
 	principal, ok := principalFrom(r.Context())
 	if !ok {
@@ -96,8 +100,7 @@ func (s *Server) authorizeOpsManage(r *http.Request, objectKind, objectID string
 }
 
 func (s *Server) handleOpsOverview(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
 	scope, err := s.authorizeOpsRead(r, "", "")
@@ -106,49 +109,32 @@ func (s *Server) handleOpsOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.Ops.GetOverviewScoped(r.Context(), pathParam(r, "workspace_id"), &scope)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	s.respondOK(w, r, out, err)
 }
 
 func (s *Server) handleOpsAssignmentsList(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
 	q := r.URL.Query()
-	objectKind := strings.TrimSpace(q.Get("object_kind"))
-	objectID := strings.TrimSpace(q.Get("object_id"))
+	objectKind, objectID := strings.TrimSpace(q.Get("object_kind")), strings.TrimSpace(q.Get("object_id"))
 	scope, err := s.authorizeOpsRead(r, objectKind, objectID)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	items, err := s.Ops.ListAssignments(r.Context(), pathParam(r, "workspace_id"), ops.AssignmentFilter{
-		ObjectKind: objectKind,
-		ObjectID:   objectID,
-		AgentID:    strings.TrimSpace(q.Get("agent_id")),
-		Scope:      &scope,
+		ObjectKind: objectKind, ObjectID: objectID, AgentID: strings.TrimSpace(q.Get("agent_id")), Scope: &scope,
 	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleOpsAssignmentUpsert(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
-	var in ops.AssignmentInput
-	if err := decodeBody(r, &in); err != nil {
-		s.failErr(w, r, err)
+	in, ok := decodeJSON[ops.AssignmentInput](s, w, r)
+	if !ok {
 		return
 	}
 	if err := s.authorizeOpsManage(r, strings.TrimSpace(in.ObjectKind), strings.TrimSpace(in.ObjectID)); err != nil {
@@ -156,68 +142,41 @@ func (s *Server) handleOpsAssignmentUpsert(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	principal, _ := principalFrom(r.Context())
-	item, err := s.Ops.UpsertAssignment(r.Context(), pathParam(r, "workspace_id"), principal.UserID, in, ops.RequestMeta{
-		RequestID: requestID(r.Context()),
-		TraceID:   traceID(r.Context()),
-	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	item, err := s.Ops.UpsertAssignment(r.Context(), pathParam(r, "workspace_id"), principal.UserID, in, opsMeta(r))
+	s.respondOK(w, r, item, err)
 }
 
 func (s *Server) handleOpsAssignmentDelete(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
-	kind := pathParam(r, "object_kind")
-	objectID := pathParam(r, "object_id")
+	kind, objectID := pathParam(r, "object_kind"), pathParam(r, "object_id")
 	if err := s.authorizeOpsManage(r, kind, objectID); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	principal, _ := principalFrom(r.Context())
-	if err := s.Ops.DeleteAssignment(r.Context(), pathParam(r, "workspace_id"), principal.UserID, kind, objectID, ops.RequestMeta{
-		RequestID: requestID(r.Context()),
-		TraceID:   traceID(r.Context()),
-	}); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	w.WriteHeader(http.StatusNoContent)
+	s.respondNoContent(w, r, s.Ops.DeleteAssignment(r.Context(), pathParam(r, "workspace_id"), principal.UserID, kind, objectID, opsMeta(r)))
 }
 
 func (s *Server) handleOpsObjectDetail(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
-	kind := pathParam(r, "object_kind")
-	objectID := pathParam(r, "object_id")
+	kind, objectID := pathParam(r, "object_kind"), pathParam(r, "object_id")
 	if _, err := s.authorizeOpsRead(r, kind, objectID); err != nil {
 		s.failErr(w, r, err)
 		return
 	}
 	out, err := s.Ops.GetObjectDetail(r.Context(), pathParam(r, "workspace_id"), kind, objectID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	s.respondOK(w, r, out, err)
 }
 
 func (s *Server) handleOpsTriggerPatrol(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
-	kind := pathParam(r, "object_kind")
-	objectID := pathParam(r, "object_id")
+	kind, objectID := pathParam(r, "object_kind"), pathParam(r, "object_id")
 	if err := s.authorizeOpsManage(r, kind, objectID); err != nil {
 		s.failErr(w, r, err)
 		return
@@ -229,30 +188,17 @@ func (s *Server) handleOpsTriggerPatrol(w http.ResponseWriter, r *http.Request) 
 		_ = decodeBody(r, &body)
 	}
 	principal, _ := principalFrom(r.Context())
-	inc, err := s.Ops.TriggerPatrol(r.Context(), pathParam(r, "workspace_id"), principal.UserID, kind, objectID, body.Note, ops.RequestMeta{
-		RequestID: requestID(r.Context()),
-		TraceID:   traceID(r.Context()),
-	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, inc)
+	inc, err := s.Ops.TriggerPatrol(r.Context(), pathParam(r, "workspace_id"), principal.UserID, kind, objectID, body.Note, opsMeta(r))
+	s.respondCreated(w, r, inc, err)
 }
 
 func (s *Server) handleOpsDispatchAlert(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil || s.Alerting == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	wsID, principal, ok := s.guard(w, r, s.Ops != nil && s.Alerting != nil, v1.PermAlertRespond)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermAlertRespond, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	ws := pathParam(r, "workspace_id")
 	eventID := pathParam(r, "event_id")
-	detail, err := s.Alerting.GetEventDetail(r.Context(), ws, eventID)
+	detail, err := s.Alerting.GetEventDetail(r.Context(), wsID, eventID)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -261,27 +207,16 @@ func (s *Server) handleOpsDispatchAlert(w http.ResponseWriter, r *http.Request) 
 		s.failErr(w, r, err)
 		return
 	}
-	principal, _ := principalFrom(r.Context())
-	inc, err := s.Ops.TriggerAlertDispatch(r.Context(), ws, principal.UserID, eventID, ops.RequestMeta{
-		RequestID: requestID(r.Context()),
-		TraceID:   traceID(r.Context()),
-	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusCreated, inc)
+	inc, err := s.Ops.TriggerAlertDispatch(r.Context(), wsID, principal.UserID, eventID, opsMeta(r))
+	s.respondCreated(w, r, inc, err)
 }
 
 func (s *Server) handleOpsIncidentsList(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
 	q := r.URL.Query()
-	objectKind := strings.TrimSpace(q.Get("object_kind"))
-	objectID := strings.TrimSpace(q.Get("object_id"))
+	objectKind, objectID := strings.TrimSpace(q.Get("object_kind")), strings.TrimSpace(q.Get("object_id"))
 	scope, err := s.authorizeOpsRead(r, objectKind, objectID)
 	if err != nil {
 		s.failErr(w, r, err)
@@ -289,26 +224,15 @@ func (s *Server) handleOpsIncidentsList(w http.ResponseWriter, r *http.Request) 
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	items, err := s.Ops.ListIncidents(r.Context(), pathParam(r, "workspace_id"), ops.IncidentFilter{
-		ObjectKind:   objectKind,
-		ObjectID:     objectID,
-		AgentID:      strings.TrimSpace(q.Get("agent_id")),
-		AlertEventID: strings.TrimSpace(q.Get("alert_event_id")),
-		State:        strings.TrimSpace(q.Get("state")),
-		Query:        strings.TrimSpace(q.Get("q")),
-		Limit:        limit,
-		Scope:        &scope,
+		ObjectKind: objectKind, ObjectID: objectID, AgentID: strings.TrimSpace(q.Get("agent_id")),
+		AlertEventID: strings.TrimSpace(q.Get("alert_event_id")), State: strings.TrimSpace(q.Get("state")),
+		Query: strings.TrimSpace(q.Get("q")), Limit: limit, Scope: &scope,
 	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondOK(w, r, items, err)
 }
 
 func (s *Server) handleOpsIncidentGet(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
 	scope, err := s.authorizeOpsRead(r, "", "")
@@ -334,18 +258,15 @@ func (s *Server) handleOpsIncidentGet(w http.ResponseWriter, r *http.Request) {
 		}
 		item.Actions = visible
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
+	s.respondJSON(w, r, http.StatusOK, item)
 }
 
 func (s *Server) handleOpsActionsList(w http.ResponseWriter, r *http.Request) {
-	if s.Ops == nil {
-		s.failErr(w, r, s.serviceUnavailable())
+	if !s.ready(w, r, s.Ops != nil) {
 		return
 	}
 	q := r.URL.Query()
-	objectKind := strings.TrimSpace(q.Get("object_kind"))
-	objectID := strings.TrimSpace(q.Get("object_id"))
+	objectKind, objectID := strings.TrimSpace(q.Get("object_kind")), strings.TrimSpace(q.Get("object_id"))
 	scope, err := s.authorizeOpsRead(r, objectKind, objectID)
 	if err != nil {
 		s.failErr(w, r, err)
@@ -353,37 +274,25 @@ func (s *Server) handleOpsActionsList(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	items, err := s.Ops.ListActions(r.Context(), pathParam(r, "workspace_id"), ops.ActionFilter{
-		AgentID:    strings.TrimSpace(q.Get("agent_id")),
-		ObjectKind: objectKind,
-		ObjectID:   objectID,
-		IncidentID: strings.TrimSpace(q.Get("incident_id")),
-		AuthMode:   strings.TrimSpace(q.Get("auth_mode")),
-		Outcome:    strings.TrimSpace(q.Get("outcome")),
-		Limit:      limit,
-		Scope:      &scope,
+		AgentID: strings.TrimSpace(q.Get("agent_id")), ObjectKind: objectKind, ObjectID: objectID,
+		IncidentID: strings.TrimSpace(q.Get("incident_id")), AuthMode: strings.TrimSpace(q.Get("auth_mode")),
+		Outcome: strings.TrimSpace(q.Get("outcome")), Limit: limit, Scope: &scope,
 	})
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondOK(w, r, items, err)
 }
 
 // inferOpsTarget extracts the managed object kind and ID from a workspace API path.
 func inferOpsTarget(path string) (string, string) {
 	clean := strings.TrimPrefix(path, "/api/v1")
 	parts := strings.Split(strings.Trim(clean, "/"), "/")
-	// Expected prefix: workspaces/{workspace_id}/{resource}[/{id}/...]
 	if len(parts) < 3 || parts[0] != "workspaces" {
 		return "", ""
 	}
-	resource := parts[2]
 	id := ""
 	if len(parts) >= 4 {
 		id = parts[3]
 	}
-	switch resource {
+	switch parts[2] {
 	case "machines":
 		if id != "" && id != "connect-tokens" && id != "local-runtime" && id != "update-target" && id != "updates" {
 			return ops.ObjectMachine, id

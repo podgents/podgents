@@ -7,37 +7,28 @@ import (
 )
 
 func (s *Server) handleMachineCollector(w http.ResponseWriter, r *http.Request) {
-	if s.Machines == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return
-	}
 	permission := v1.PermInfraRead
 	if r.Method == http.MethodPut {
 		permission = v1.PermMachineCollector
 	}
-	if err := s.authorize(r, permission, ""); err != nil {
-		s.failErr(w, r, err)
+	wsID, principal, ok := s.guard(w, r, s.Machines != nil, permission)
+	if !ok {
 		return
 	}
-	ws, id := pathParam(r, "workspace_id"), pathParam(r, "machine_id")
+	id := pathParam(r, "machine_id")
 	if r.Method == http.MethodGet {
-		out, err := s.Machines.Collector(r.Context(), ws, id)
-		if err != nil {
-			s.failErr(w, r, err)
-			return
-		}
-		setCorrelationHeaders(w, r)
-		writeJSON(w, http.StatusOK, out)
+		out, err := s.Machines.Collector(r.Context(), wsID, id)
+		s.respondOK(w, r, out, err)
 		return
 	}
-	var body struct {
+	type collectorBody struct {
 		Enabled         *bool  `json:"enabled"`
 		Engine          string `json:"engine"`
 		IntervalSeconds int    `json:"interval_seconds"`
 		Revision        *int64 `json:"revision"`
 	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[collectorBody](s, w, r)
+	if !ok {
 		return
 	}
 	if body.Enabled == nil || body.Revision == nil {
@@ -47,17 +38,11 @@ func (s *Server) handleMachineCollector(w http.ResponseWriter, r *http.Request) 
 	if body.Engine == "" {
 		body.Engine = "categraf"
 	}
-	cfg := v1.CollectorConfig{CollectorSettings: v1.CollectorSettings{Enabled: *body.Enabled, Engine: body.Engine, IntervalSeconds: body.IntervalSeconds}, Revision: *body.Revision}
-	principal, _ := principalFrom(r.Context())
-	kind, actor := "user", principal.UserID
-	if principal.Run != nil {
-		kind, actor = "agent", principal.Run.AgentID
+	cfg := v1.CollectorConfig{
+		CollectorSettings: v1.CollectorSettings{Enabled: *body.Enabled, Engine: body.Engine, IntervalSeconds: body.IntervalSeconds},
+		Revision:          *body.Revision,
 	}
-	out, err := s.Machines.SaveCollector(r.Context(), ws, id, kind, actor, cfg, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, out)
+	kind, actor := vdesktopActor(principal)
+	out, err := s.Machines.SaveCollector(r.Context(), wsID, id, kind, actor, cfg, requestMeta(r))
+	s.respondOK(w, r, out, err)
 }

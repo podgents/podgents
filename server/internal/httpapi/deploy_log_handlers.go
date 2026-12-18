@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,341 +10,48 @@ import (
 	"github.com/google/uuid"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
-	"github.com/podgents/podgents/server/internal/app"
 	"github.com/podgents/podgents/server/internal/logstore"
-	"github.com/podgents/podgents/server/internal/release"
 )
 
-func (s *Server) handleListAppGitBranches(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	items, err := s.App.ListGitBranches(r.Context(), pathParam(r, "workspace_id"), appID)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
-}
-
-func (s *Server) handleListAppGitCommits(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	limit := 20
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 50 {
-			limit = parsed
-		}
-	}
-	result, err := s.App.ListGitCommits(r.Context(), pathParam(r, "workspace_id"), appID,
-		r.URL.Query().Get("branch"), limit)
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) handleCompareAppGitBranches(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	result, err := s.App.CompareGitBranches(r.Context(), pathParam(r, "workspace_id"), appID,
-		r.URL.Query().Get("base"), r.URL.Query().Get("head"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) handleCreateAppDeploy(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRelease, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body app.CreateDeployInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	actor, ok := s.releaseActor(w, r)
-	if !ok {
-		return
-	}
-	created, err := s.App.CreateDeploy(r.Context(), pathParam(r, "workspace_id"), appID,
-		actor.Kind, actor.ID, actor.RunID, actor.UserID, body, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, created)
-}
-
-func (s *Server) handleListAppDeploys(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	items, ok := pageCapped(s, w, r, func(fetch int) ([]app.Deploy, error) {
-		return s.App.ListDeploys(r.Context(), pathParam(r, "workspace_id"), appID,
-			r.URL.Query().Get("environment_id"), fetch)
-	})
-	if !ok {
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
-}
-
-func (s *Server) handleGetAppDeploy(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	item, err := s.App.GetDeploy(r.Context(), pathParam(r, "workspace_id"), appID, pathParam(r, "deploy_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, item)
-}
-
-func (s *Server) handleResolveAppDeployConflict(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRelease, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	var body app.ResolveConflictInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	updated, err := s.App.ResolveDeployConflict(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "deploy_id"), principal.UserID, body, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, updated)
-}
-
-func (s *Server) handleRetryAppDeploy(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRelease, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	created, err := s.App.RetryDeploy(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "deploy_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusAccepted, created)
-}
-
-func (s *Server) handleCancelAppDeploy(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRelease, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	principal, _ := principalFrom(r.Context())
-	cancelled, err := s.App.CancelDeploy(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "deploy_id"), principal.UserID, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, cancelled)
-}
-
-// handleSaveAndRestartAppConfig saves the environment config and immediately rolls out
-// the newly saved config with the currently running app version.
-func (s *Server) handleSaveAndRestartAppConfig(w http.ResponseWriter, r *http.Request) {
-	if !s.appReady(w, r) || !s.releaseReady(w, r) {
-		return
-	}
-	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppConfigSave, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	if err := s.authorize(r, v1.PermAppRelease, appID); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	// Run credentials pass PermAppRelease via agentRouteGuard; verify PermAppConfigSave as well.
-	if principal, ok := principalFrom(r.Context()); ok && principal.Run != nil {
-		if !s.agentHasPoint(r.Context(), principal.Run, v1.PermAppConfigSave, appID) {
-			s.failErr(w, r, v1.NewAPIError(v1.ErrForbidden, map[string]any{
-				"permission_point": string(v1.PermAppConfigSave),
-			}))
-			return
-		}
-	}
-	var body struct {
-		app.ConfigInput
-		AcknowledgeScopeChange bool `json:"acknowledge_scope_change"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	workspaceID := pathParam(r, "workspace_id")
-	envID := pathParam(r, "environment_id")
-	principal, _ := principalFrom(r.Context())
-
-	actor, ok := s.releaseActor(w, r)
-	if !ok {
-		return
-	}
-	// Reject unacknowledged scope shrinks before mutating config so save-and-restart never leaves
-	// a half-applied config version when scope reduction confirmation is missing.
-	if !body.AcknowledgeScopeChange && body.ClusterIDs != nil {
-		if shrinks, exiting, sErr := s.Release.WouldShrinkEffectiveScope(r.Context(), workspaceID, appID, envID, *body.ClusterIDs); sErr != nil {
-			s.failErr(w, r, sErr)
-			return
-		} else if shrinks {
-			s.failErr(w, r, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
-				"reason":         "scope_change_acknowledgement_required",
-				"exited_targets": exiting,
-			}))
-			return
-		}
-	}
-
-	saved, err := s.App.SaveConfig(r.Context(), workspaceID, appID, envID, principal.UserID, body.ConfigInput, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-
-	versionID := saved.AppVersionID
-	if versionID == "" {
-		activeID, activeErr := s.Release.ActiveAppVersionID(r.Context(), workspaceID, appID, envID)
-		if activeErr != nil {
-			s.failErr(w, r, activeErr)
-			return
-		}
-		versionID = activeID
-	}
-	if versionID == "" {
-		setCorrelationHeaders(w, r)
-		writeJSON(w, http.StatusOK, map[string]any{
-			"config":  saved,
-			"release": nil,
-		})
-		return
-	}
-
-	rel, err := s.Release.Create(r.Context(), workspaceID, appID, release.CreateInput{
-		EnvironmentID:          envID,
-		AppVersionID:           versionID,
-		AppConfigVersion:       saved.ConfigVersion,
-		Intent:                 "deploy",
-		ReplicaChoice:          "config",
-		AcknowledgeScopeChange: body.AcknowledgeScopeChange,
-		OverrideAppVersion:     true,
-	}, actor, requestMeta(r))
-	if err != nil {
-		var apiErr v1.APIError
-		if errors.As(err, &apiErr) {
-			details := make(map[string]any, len(apiErr.Details)+1)
-			for k, v := range apiErr.Details {
-				details[k] = v
-			}
-			details["config_version"] = saved.ConfigVersion
-			err = v1.NewAPIError(apiErr.Code, details)
-		}
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	s.filterHealth(r, &rel)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"config":  saved,
-		"release": rel,
-	})
-}
-
 func (s *Server) logStoreReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.LogStore == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return false
+	return s.ready(w, r, s.LogStore != nil)
+}
+
+func validateOptionalUUID(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
 	}
-	return true
+	if _, err := uuid.Parse(trimmed); err != nil {
+		return "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": field})
+	}
+	return trimmed, nil
+}
+
+func validateRequiredUUID(field, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if _, err := uuid.Parse(trimmed); err != nil {
+		return "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": field})
+	}
+	return trimmed, nil
 }
 
 func (s *Server) handleQueryWorkspaceLogs(w http.ResponseWriter, r *http.Request) {
 	if !s.logStoreReady(w, r) {
 		return
 	}
-	workspaceID := pathParam(r, "workspace_id")
-	if _, err := uuid.Parse(workspaceID); err != nil {
-		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"}))
+	workspaceID, err := validateRequiredUUID("workspace_id", pathParam(r, "workspace_id"))
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	values := r.URL.Query()
 	source := strings.TrimSpace(values.Get("source"))
-	resourceID := strings.TrimSpace(values.Get("resource_id"))
-	if resourceID != "" {
-		if _, err := uuid.Parse(resourceID); err != nil {
-			s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "resource_id"}))
-			return
-		}
+	resourceID, err := validateOptionalUUID("resource_id", values.Get("resource_id"))
+	if err != nil {
+		s.failErr(w, r, err)
+		return
 	}
-	// Enforce per-app authorization for app logs and defer unscoped or non-app queries
-	// directly to unified authorization so custom roles are evaluated by their permission points.
 	appID := ""
 	if source == "" || source == "app" {
 		appID = resourceID
@@ -354,8 +60,7 @@ func (s *Server) handleQueryWorkspaceLogs(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, err)
 		return
 	}
-	query, follow, err := parseUnifiedLogQuery(workspaceID, source,
-		resourceID, values.Get("environment_id"), r)
+	query, follow, err := parseUnifiedLogQuery(workspaceID, source, resourceID, values.Get("environment_id"), r)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -369,27 +74,26 @@ func (s *Server) handleQueryWorkspaceLogs(w http.ResponseWriter, r *http.Request
 		s.failErr(w, r, v1.NewAPIError(v1.ErrUnavailable, nil))
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, page)
+	s.respondJSON(w, r, http.StatusOK, page)
 }
 
 func (s *Server) handleQueryAppEnvironmentLogs(w http.ResponseWriter, r *http.Request) {
 	if !s.logStoreReady(w, r) {
 		return
 	}
-	workspaceID := pathParam(r, "workspace_id")
-	appID := pathParam(r, "app_id")
-	envID := pathParam(r, "environment_id")
-	if _, err := uuid.Parse(workspaceID); err != nil {
-		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"}))
+	workspaceID, err := validateRequiredUUID("workspace_id", pathParam(r, "workspace_id"))
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
-	if _, err := uuid.Parse(appID); err != nil {
-		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "app_id"}))
+	appID, err := validateRequiredUUID("app_id", pathParam(r, "app_id"))
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
-	if _, err := uuid.Parse(envID); err != nil {
-		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "environment_id"}))
+	envID, err := validateRequiredUUID("environment_id", pathParam(r, "environment_id"))
+	if err != nil {
+		s.failErr(w, r, err)
 		return
 	}
 	if err := s.authorize(r, v1.PermAppLogs, appID); err != nil {
@@ -415,8 +119,7 @@ func (s *Server) handleQueryAppEnvironmentLogs(w http.ResponseWriter, r *http.Re
 	if instances == nil {
 		instances = []string{}
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.respondJSON(w, r, http.StatusOK, map[string]any{
 		"items":          page.Items,
 		"has_more":       page.HasMore,
 		"next_before_ts": page.NextBeforeTS,
@@ -428,29 +131,24 @@ func (s *Server) handleQueryAppEnvironmentLogs(w http.ResponseWriter, r *http.Re
 
 func parseUnifiedLogQuery(workspaceID, source, resourceID, environmentID string, r *http.Request) (logstore.Query, bool, error) {
 	values := r.URL.Query()
-	if _, err := uuid.Parse(strings.TrimSpace(workspaceID)); err != nil {
-		return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "workspace_id"})
+	wsID, err := validateRequiredUUID("workspace_id", workspaceID)
+	if err != nil {
+		return logstore.Query{}, false, err
 	}
-	resID := strings.TrimSpace(resourceID)
-	if resID != "" {
-		if _, err := uuid.Parse(resID); err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "resource_id"})
-		}
+	resID, err := validateOptionalUUID("resource_id", resourceID)
+	if err != nil {
+		return logstore.Query{}, false, err
 	}
-	envID := strings.TrimSpace(environmentID)
-	if envID != "" {
-		if _, err := uuid.Parse(envID); err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "environment_id"})
-		}
+	envID, err := validateOptionalUUID("environment_id", environmentID)
+	if err != nil {
+		return logstore.Query{}, false, err
 	}
-	clusterID := strings.TrimSpace(values.Get("cluster_id"))
-	if clusterID != "" {
-		if _, err := uuid.Parse(clusterID); err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "cluster_id"})
-		}
+	clusterID, err := validateOptionalUUID("cluster_id", values.Get("cluster_id"))
+	if err != nil {
+		return logstore.Query{}, false, err
 	}
 	q := logstore.Query{
-		WorkspaceID:   strings.TrimSpace(workspaceID),
+		WorkspaceID:   wsID,
 		Source:        strings.TrimSpace(source),
 		ResourceID:    resID,
 		EnvironmentID: envID,
@@ -458,34 +156,16 @@ func parseUnifiedLogQuery(workspaceID, source, resourceID, environmentID string,
 		Instance:      strings.TrimSpace(values.Get("instance")),
 		Container:     strings.TrimSpace(values.Get("container")),
 		Level:         strings.TrimSpace(values.Get("level")),
-		Keyword:       strings.TrimSpace(values.Get("q")),
+		Keyword:       firstNonEmpty(strings.TrimSpace(values.Get("q")), strings.TrimSpace(values.Get("keyword"))),
 	}
-	if q.Keyword == "" {
-		q.Keyword = strings.TrimSpace(values.Get("keyword"))
+	if q.From, err = parseOptionalQueryTime(values.Get("from"), time.RFC3339, "from"); err != nil {
+		return logstore.Query{}, false, err
 	}
-	if raw := strings.TrimSpace(values.Get("from")); raw != "" {
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "from"})
-		}
-		utc := parsed.UTC()
-		q.From = &utc
+	if q.To, err = parseOptionalQueryTime(values.Get("to"), time.RFC3339, "to"); err != nil {
+		return logstore.Query{}, false, err
 	}
-	if raw := strings.TrimSpace(values.Get("to")); raw != "" {
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "to"})
-		}
-		utc := parsed.UTC()
-		q.To = &utc
-	}
-	if raw := strings.TrimSpace(values.Get("before_ts")); raw != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			return logstore.Query{}, false, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "before_ts"})
-		}
-		utc := parsed.UTC()
-		q.BeforeTS = &utc
+	if q.BeforeTS, err = parseOptionalQueryTime(values.Get("before_ts"), time.RFC3339Nano, "before_ts"); err != nil {
+		return logstore.Query{}, false, err
 	}
 	if raw := strings.TrimSpace(values.Get("before_id")); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
@@ -501,8 +181,20 @@ func parseUnifiedLogQuery(workspaceID, source, resourceID, environmentID string,
 		}
 		q.Limit = parsed
 	}
-	follow := values.Get("follow") == "true"
-	return q, follow, nil
+	return q, values.Get("follow") == "true", nil
+}
+
+func parseOptionalQueryTime(raw, layout, field string) (*time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parsed, err := time.Parse(layout, trimmed)
+	if err != nil {
+		return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": field})
+	}
+	utc := parsed.UTC()
+	return &utc, nil
 }
 
 const unifiedLogPollInterval = 500 * time.Millisecond
@@ -621,10 +313,8 @@ func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q log
 	_, _ = w.Write([]byte(": connected\n\n"))
 	_ = controller.Flush()
 
-	if hasResumeCursor {
-		if !catchUp() {
-			return
-		}
+	if hasResumeCursor && !catchUp() {
+		return
 	}
 
 	for {
@@ -643,10 +333,7 @@ func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q log
 				return
 			}
 		case entry, ok := <-ch:
-			if !ok {
-				return
-			}
-			if !writeEntry(entry) {
+			if !ok || !writeEntry(entry) {
 				return
 			}
 		}
