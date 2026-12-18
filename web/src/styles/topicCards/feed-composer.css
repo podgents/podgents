@@ -1,0 +1,310 @@
+/* Feed: live conversation stream inside the card */
+.tc-feed {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--tc-surface);
+}
+
+.tc-feed::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 6px;
+  height: 18px;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(to bottom, var(--tc-surface) 0%, transparent 100%);
+}
+
+.tc-feed::before {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 6px;
+  height: 14px;
+  pointer-events: none;
+  z-index: 3;
+  background: linear-gradient(to top, var(--tc-surface) 0%, transparent 100%);
+}
+
+.tc-stream {
+  background: transparent !important;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  transition: scrollbar-color 0.2s var(--ease);
+}
+
+.tc-card:hover .tc-stream {
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.tc-stream::-webkit-scrollbar {
+  width: 4px;
+}
+
+.tc-stream::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: transparent;
+}
+
+.tc-card:hover .tc-stream::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+}
+
+/* Bespoke compact editorial typography inside tiled cards */
+.tc-stream [data-slot="message"] {
+  gap: 8px;
+  padding-inline: 13px;
+  padding-block: 5px;
+}
+
+.tc-stream [data-slot="message"][data-align="end"] {
+  padding-inline-start: 32px;
+}
+
+.tc-stream [data-slot="message-avatar"] {
+  width: 22px;
+  padding-top: 2px;
+}
+
+.tc-stream [data-slot="message-avatar"] > * {
+  transform: scale(0.84);
+  transform-origin: top left;
+}
+
+.tc-stream [data-slot="message-content"] {
+  gap: 3px;
+}
+
+.tc-stream [data-slot="message-header"] b {
+  font-size: 12px;
+}
+
+.tc-stream [data-slot="message-card"] {
+  font-size: 13px;
+  line-height: 1.56;
+}
+
+.tc-stream [data-slot="message-card"][data-variant="mine"],
+.tc-stream [data-slot="message-card"][data-variant="user"] {
+  padding: 7px 11px;
+  border-radius: 13px;
+  line-height: 1.52;
+}
+
+.tc-stream [data-slot="message-card"][data-variant="mine"] {
+  border-bottom-right-radius: 5px;
+}
+
+.tc-stream [data-slot="message-card"][data-variant="user"] {
+  border-top-left-radius: 5px;
+}
+
+.tc-stream .md p,
+.tc-stream .md ul,
+.tc-stream .md ol {
+  margin-block: 0.35em;
+}
+
+.tc-stream .md > :first-child {
+  margin-top: 0;
+}
+
+.tc-stream .md > :last-child {
+  margin-bottom: 0;
+}
+
+.tc-stream .code-block,
+.tc-stream pre {
+  font-size: 11.5px;
+  line-height: 1.48;
+  max-height: 148px;
+  overflow: auto;
+}
+
+.tc-feed-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 14px;
+}
+
+.tc-skel-line {
+  height: 11px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    var(--surface-3) 0%,
+    color-mix(in srgb, var(--line) 65%, var(--surface-3)) 50%,
+    var(--surface-3) 100%
+  );
+  background-size: 200% 100%;
+  animation: tc-shimmer 1.4s ease-in-out infinite;
+}
+
+/* Serene floating quick-reply bar & expanded inline composer */
+.tc-composer-wrap {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  background: var(--tc-surface);
+}
+
+.tc-composer-reveal {
+  animation: tc-composer-in 0.2s var(--ease) both;
+}
+
+/* Frosted drag-and-drop attachment overlay */
+.tc-drop-overlay {
+  position: absolute;
+  inset: 6px;
+  z-index: 15;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  border: 1.5px dashed var(--jade);
+  background: color-mix(in srgb, var(--tc-surface) 88%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  animation: fade 0.15s var(--ease) both;
+}
+
+.tc-drop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--jade) 36%, var(--line));
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: var(--sh);
+}
+
+[data-theme="dark"] .tc-drop-pill {
+  background: var(--surface-3);
+}
+
+.tc-composer-wrap .composer-shell {
+  background: transparent;
+}
+
+.tc-quick-bar {
+  padding: 4px 11px 10px;
+}
+
+.tc-quick-pill {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 34px;
+  padding: 0 4px 0 5px;
+  border-radius: 9999px;
+  border: 1px solid var(--line-soft);
+  background: var(--sunken);
+  transition:
+    border-color 0.16s var(--ease),
+    background-color 0.16s var(--ease),
+    box-shadow 0.16s var(--ease);
+}
+
+[data-theme="dark"] .tc-quick-pill {
+  background: color-mix(in srgb, var(--bg) 52%, var(--tc-surface));
+  border-color: var(--line);
+}
+
+.tc-quick-pill:hover {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+}
+
+.tc-quick-pill:focus-within {
+  border-color: var(--brand-400);
+  background: var(--tc-surface);
+  box-shadow: var(--ring);
+}
+
+.tc-quick-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ink-4);
+  flex: none;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease), color 0.15s var(--ease);
+}
+
+.tc-quick-pill:hover .tc-quick-icon,
+.tc-quick-pill:focus-within .tc-quick-icon {
+  color: var(--ink-3);
+}
+
+.tc-quick-icon:hover {
+  background: var(--surface-3);
+  color: var(--ink) !important;
+}
+
+.tc-quick-input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--ink);
+  outline: none;
+  padding: 0 4px;
+}
+
+.tc-quick-input::placeholder {
+  color: var(--ink-4);
+}
+
+.tc-quick-send {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--brand-solid);
+  color: var(--on-brand);
+  flex: none;
+  cursor: pointer;
+  transition: transform 0.16s var(--spring), background-color 0.15s var(--ease), opacity 0.15s var(--ease);
+}
+
+.tc-quick-send:hover:not(:disabled) {
+  background: var(--brand-solid-hover);
+  transform: scale(1.05);
+}
+
+.tc-quick-send:disabled {
+  background: transparent;
+  color: var(--ink-4);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tc-quick-send.is-stop {
+  background: var(--terra-solid);
+  color: #fff;
+  opacity: 1;
+}
+
+.tc-quick-send.is-stop:hover {
+  background: var(--terra-solid-hover);
+}

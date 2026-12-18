@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientConfig } from "@/lib/api";
 import { logStreamUrl, type AppLogLine, type LogQuery } from "@/lib/delivery";
 import { SseDecoder } from "@/lib/sse";
+import { createSseBatcher } from "./sseBatcher";
 
 type LogStreamStatus = "idle" | "connecting" | "live" | "ended" | "error";
 
@@ -25,6 +26,19 @@ interface LogStreamResult {
 /** UI buffer limit, not the server retention limit; once reached, show a hint and allow manual reconnect to re-read. */
 export const LOG_BUFFER_LIMIT = 400;
 const MAX_ATTEMPTS = 5;
+
+function appendBoundedLines(current: AppLogLine[], incoming: readonly AppLogLine[], limit: number): AppLogLine[] {
+  if (incoming.length === 0) return current;
+  const total = current.length + incoming.length;
+  if (total <= limit) {
+    return [...current, ...incoming];
+  }
+  const drop = total - limit;
+  if (drop >= current.length) {
+    return incoming.slice(drop - current.length);
+  }
+  return [...current.slice(drop), ...incoming];
+}
 
 function parseLine(raw: string): AppLogLine | null {
   try {
@@ -105,6 +119,12 @@ export function useLogStream(
     let timer: number | undefined;
     let attempts = 0;
 
+    // Coalesce burst log line frames per microtask into a single bounded state update.
+    const lineBatcher = createSseBatcher<AppLogLine>((batch) => {
+      if (stopped || controller.signal.aborted) return;
+      setLines((current) => appendBoundedLines(current, batch, LOG_BUFFER_LIMIT));
+    });
+
     const run = async () => {
       const query: LogQuery = { ...params.query, since: lastTimestamp.current ?? params.query.since };
       const url = logStreamUrl(config, config.workspaceId ?? "", params.appId, params.environmentId, params.pod, query);
@@ -140,12 +160,11 @@ export function useLogStream(
               const line = parseLine(event.data);
               if (!line) continue;
               lastTimestamp.current = line.timestamp ?? event.id ?? lastTimestamp.current;
-              setLines((current) =>
-                current.length >= LOG_BUFFER_LIMIT ? [...current.slice(current.length - LOG_BUFFER_LIMIT + 1), line] : [...current, line],
-              );
+              lineBatcher.push(line);
               continue;
             }
             if (event.event === "eof") {
+              lineBatcher.flush();
               const payload = readJson<{ retention_note?: string }>(event.data);
               setRetention(payload?.retention_note ?? null);
               setStatus("ended");
@@ -153,6 +172,7 @@ export function useLogStream(
               return;
             }
             if (event.event === "error") {
+              lineBatcher.flush();
               const payload = readJson<{
                 reason?: string;
                 code?: string;
@@ -171,6 +191,7 @@ export function useLogStream(
           }
         }
         if (stopped) return;
+        lineBatcher.flush();
         // Server closed early: resume from the last timestamp, auto-reconnecting up to 5 times.
         attempts += 1;
         if (attempts > MAX_ATTEMPTS) {
@@ -182,6 +203,7 @@ export function useLogStream(
         timer = window.setTimeout(() => void run(), 800);
       } catch (error) {
         if (controller.signal.aborted || stopped) return;
+        lineBatcher.flush();
         attempts += 1;
         if (attempts > MAX_ATTEMPTS) {
           setStatus("error");
@@ -196,6 +218,7 @@ export function useLogStream(
     void run();
     return () => {
       stopped = true;
+      lineBatcher.cancel();
       controller.abort();
       if (timer) window.clearTimeout(timer);
     };

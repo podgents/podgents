@@ -1,0 +1,440 @@
+/* ============ Narrow screens ============ */
+/* Narrow screens keep only the conversation; topic list and detail column move into drawers. */
+@media (max-width: 760px) {
+  .chat-layout,
+  .chat-layout.no-detail,
+  .chat-layout.no-rail,
+  .chat-layout.no-rail.no-detail,
+  .chat-layout.has-stage,
+  .chat-layout.no-rail.has-stage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The rail lives in a drawer here, so there is no split to drag. */
+  .chat-split {
+    display: none;
+  }
+
+  /* Only the page-level list, detail, and stage columns are hidden; drawer copies live outside .chat-layout. */
+  .chat-layout .topic-list,
+  .chat-layout .detail,
+  .chat-layout > [data-slot="topic-stage-panel"] {
+    display: none;
+  }
+
+  .chat-head {
+    padding: calc(8px + var(--safe-top)) 12px 8px;
+    gap: 8px;
+  }
+
+  .topic-drawer .tl-head {
+    padding: calc(10px + var(--safe-top)) 44px 10px 12px;
+  }
+
+  .topic-drawer .tl-head .row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .chat-title {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 4px;
+  }
+
+  .chat-title > .chat-nav-btn {
+    order: 1;
+    flex: none;
+  }
+
+  .chat-title-name {
+    order: 1;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .chat-title-name .chat-title-edit {
+    display: none;
+  }
+
+  .chat-title-input {
+    order: 1;
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: 16px;
+  }
+
+  .chat-title h1 {
+    font-size: 15.5px;
+  }
+
+  .chat-title .right {
+    order: 2;
+    margin-left: auto;
+    gap: 2px;
+  }
+
+  .chat-title .chat-search-desktop {
+    display: none;
+  }
+
+  .chat-title > .chat-row-break {
+    display: block;
+    order: 3;
+    flex: 0 0 100%;
+    height: 0;
+    margin: -2px 0;
+  }
+
+  .chat-title > .chat-status {
+    order: 4;
+    flex: none;
+  }
+
+  .chat-title > .presence {
+    order: 4;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    margin-left: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chat-title > .pres-stop {
+    order: 4;
+    margin-left: 0;
+  }
+
+  .chat-title .chat-secondary-actions {
+    order: 5;
+    margin-left: auto;
+    gap: 2px;
+  }
+
+  .pres {
+    flex: none;
+  }
+
+  .pres-sep {
+    display: none;
+  }
+
+  .elev-grid {
+    grid-template-columns: 64px 1fr;
+  }
+
+  .elev-f {
+    flex-wrap: wrap;
+  }
+
+  .elev-f .right {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+}
+
+@media (hover: none) {
+  .tl-filters-nav {
+    display: none;
+  }
+
+  .tl-item .tl-grip {
+    display: none;
+  }
+
+  .tl-item .tl-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .tl-item:has(.tl-actions button) .t .time,
+  .tl-item:has(.tl-actions button) .t .vis-ic {
+    margin-right: 56px;
+  }
+
+  .tl-item:hover .t .time,
+  .tl-item:hover .t .vis-ic {
+    opacity: 1;
+  }
+
+  .chat-title-edit {
+    opacity: 0.72;
+    width: 28px;
+    height: 28px;
+  }
+
+  .detail-chip .chev {
+    opacity: 0.72;
+  }
+}
+
+/* ============ Base pieces used on this page (.card / .pill / .tag / .sdot) ============ */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.pill .d {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pill.outline {
+  background: transparent;
+  border-color: var(--line-2);
+  color: var(--ink-2);
+}
+
+.pill svg.ic {
+  width: 13px;
+  height: 13px;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.tag.mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.sdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+  background: var(--ink-4);
+}
+
+.sdot.ok {
+  background: var(--ok);
+}
+
+.sdot.warn {
+  background: var(--amber);
+}
+
+.sdot.err {
+  background: var(--err);
+}
+
+.sdot.run {
+  background: var(--terra);
+  animation: pulse 1.6s infinite;
+}
+
+.sdot.off {
+  background: transparent;
+  border: 1.5px solid var(--ink-4);
+}
+
+/* ============ Further base pieces (icon buttons, search box, typography helpers) ============ */
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  transition:
+    transform 0.18s var(--spring),
+    background-color 0.15s var(--ease),
+    color 0.15s var(--ease);
+  position: relative;
+}
+
+.icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.icon-btn.is-on,
+.icon-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brand-500) 14%, var(--surface-3));
+  color: var(--brand-600);
+}
+
+[data-theme="dark"] .icon-btn.is-on,
+[data-theme="dark"] .icon-btn[aria-pressed="true"] {
+  color: var(--brand-soft-ink);
+}
+
+.icon-btn[disabled] {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-3) 72%, transparent);
+  border: 1px solid transparent;
+  color: var(--ink-3);
+  font-size: 13px;
+  min-width: 240px;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+}
+
+.search-box:hover {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.search-box:focus-within {
+  border-color: var(--line-2);
+  background: var(--surface);
+}
+
+.search-box input {
+  border: none;
+  outline: none;
+  /* As above: .search-box:focus-within already outlines the pill in the brand colour,
+     the inner input drawing --ring again produces the ugly inner border. */
+  box-shadow: none;
+  background: transparent;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.search-box kbd {
+  color: var(--ink-4);
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dark-mode tonal contrast for human message bubbles across split view and tiled cards. */
+[data-theme="dark"] [data-slot="message-card"][data-variant="mine"] {
+  background: color-mix(in srgb, var(--brand-500) 26%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--brand-400) 30%, var(--line));
+}
+
+[data-theme="dark"] [data-slot="message-card"][data-variant="user"] {
+  background: var(--surface-3);
+  border-color: var(--line);
+}
+
+/* Provenance jump highlight: brief calm brand ring and wash over the target conversation turn. */
+@keyframes decision-source-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--brand-500) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 34%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--brand-500) 8%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 24%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 0 0 1px transparent;
+  }
+}
+
+.decision-source-highlight {
+  border-radius: 12px;
+  animation: decision-source-flash 2.4s var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .decision-source-highlight {
+    animation: none;
+    background-color: color-mix(in srgb, var(--brand-500) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand-500) 28%, transparent);
+  }
+}
+
+/* Container-responsive grids for rich message blocks inside tiled cards, drawers, and split panes. */
+.rich-block-container {
+  container-type: inline-size;
+  container-name: rich-block;
+}
+
+.rich-kv-grid,
+.rich-option-grid-2,
+.rich-option-grid-3 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container rich-block (min-width: 480px) {
+  .rich-kv-grid,
+  .rich-option-grid-2,
+  .rich-option-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container rich-block (min-width: 600px) {
+  .rich-option-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

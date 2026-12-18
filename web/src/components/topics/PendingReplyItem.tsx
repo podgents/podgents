@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Clock } from "lucide-react";
 
 import { AgentAvatar } from "@/components/gent/AgentPresence";
@@ -35,7 +36,7 @@ export interface PendingReplyItemProps {
  * card: the run outcome belongs to the Agent, not to the user message that
  * triggered it or another Agent.
  */
-export function PendingReplyItem({
+export const PendingReplyItem = memo(function PendingReplyItem({
   pending,
   directory,
   config,
@@ -95,4 +96,4 @@ export function PendingReplyItem({
       </MessageContent>
     </Message>
   );
-}
+});

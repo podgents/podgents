@@ -1,0 +1,424 @@
+/* ============ Discrete Bento Grid Stage ============ */
+.cards-grid {
+  position: relative;
+  width: 100%;
+  transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cards-grid[data-interacting="true"] {
+  transition: none;
+}
+
+.tc-grid-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  pointer-events: none;
+  z-index: 0;
+  animation: fade 0.14s var(--ease) both;
+}
+
+.tc-grid-cell {
+  border-radius: 16px;
+  border: 1px dashed color-mix(in srgb, var(--line-2) 72%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 44%, transparent);
+}
+
+[data-theme="dark"] .tc-grid-cell {
+  border-color: color-mix(in srgb, var(--line-2) 65%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 34%, transparent);
+}
+
+.tc-snap-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 16px;
+  border: 1.5px dashed color-mix(in srgb, var(--jade) 72%, var(--brand-400));
+  background: color-mix(in srgb, var(--sage-100) 50%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jade) 16%, transparent);
+  pointer-events: none;
+  z-index: 2;
+  will-change: transform, width, height;
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] .tc-snap-ghost {
+  background: color-mix(in srgb, var(--brand-900) 56%, transparent);
+}
+
+.tc-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tc-slot[data-settling="true"] {
+  z-index: 25;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tc-slot[data-resizing="true"] {
+  z-index: 26;
+  transition: none;
+  contain: layout style;
+  will-change: transform, width, height;
+}
+
+.tc-slot[data-resizing="true"] .tc-feed {
+  overflow: hidden;
+}
+
+.tc-slot[data-dragging="true"] {
+  z-index: 30;
+  transition: none;
+  contain: layout style;
+  will-change: transform;
+}
+
+.tc-slot[data-dragging="true"] .tc-card::before,
+.tc-slot[data-resizing="true"] .tc-card::before {
+  opacity: 0 !important;
+}
+
+.tc-slot[data-dragging="true"] .tc-card {
+  border-color: color-mix(in srgb, var(--jade) 62%, var(--line));
+  box-shadow:
+    0 24px 52px -14px rgba(19, 32, 28, 0.26),
+    0 4px 12px -4px rgba(19, 32, 28, 0.08);
+}
+
+[data-theme="dark"] .tc-slot[data-dragging="true"] .tc-card {
+  box-shadow:
+    0 28px 60px -12px rgba(0, 0, 0, 0.72),
+    0 0 0 1px color-mix(in srgb, var(--jade) 42%, transparent);
+}
+
+.tc-slot[data-unfolding="true"] .tc-card {
+  animation: tc-unfold 0.38s cubic-bezier(0.22, 1, 0.36, 1) var(--tc-unfold-delay, 0ms) both;
+}
+
+/* Stacked paper-edge layers peeking beneath collapsed parent cards with subtopics */
+.tc-deck-stack {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 12px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.tc-deck-layer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 16px;
+  border-radius: 0 0 14px 14px;
+  border: 1px solid color-mix(in srgb, var(--line-2) 86%, transparent);
+  border-top: 0;
+  background: var(--surface-2);
+  box-shadow: 0 2px 6px -4px rgba(19, 32, 28, 0.14);
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s var(--ease),
+    box-shadow 0.22s var(--ease);
+}
+
+.tc-deck-layer.is-back-1 {
+  bottom: -5px;
+  z-index: 2;
+}
+
+.tc-deck-layer.is-back-2 {
+  left: 10px;
+  right: 10px;
+  bottom: -9px;
+  z-index: 1;
+  background: var(--surface-3);
+  opacity: 0.84;
+}
+
+[data-theme="dark"] .tc-deck-layer {
+  background: #14241f;
+  border-color: color-mix(in srgb, var(--line-2) 95%, rgba(255, 255, 255, 0.08));
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.62);
+}
+
+[data-theme="dark"] .tc-deck-layer.is-back-2 {
+  background: #101d19;
+}
+
+.tc-slot:hover .tc-deck-layer.is-back-1 {
+  transform: translateY(1.5px);
+}
+
+.tc-slot:hover .tc-deck-layer.is-back-2 {
+  transform: translateY(3px);
+}
+
+.tc-deck-stack[data-sub-running="true"] .tc-deck-layer.is-back-1 {
+  border-color: color-mix(in srgb, var(--terra) 62%, var(--line-2));
+  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--terra) 48%, transparent);
+  animation: tc-breathe 2.4s var(--ease) infinite;
+}
+
+/* ============ Topic Card ============ */
+.tc-card {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  contain: layout style paint;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
+  background: var(--tc-surface);
+  box-shadow:
+    0 1px 2px rgba(19, 32, 28, 0.03),
+    0 4px 12px -6px rgba(19, 32, 28, 0.05);
+  overflow: hidden;
+  transition:
+    border-color 0.2s var(--ease),
+    box-shadow 0.24s var(--ease),
+    background-color 0.2s var(--ease),
+    opacity 0.2s var(--ease);
+  animation: tc-enter 0.3s var(--ease) calc(var(--tc-i, 0) * 24ms) both;
+}
+
+/* GPU-composited orbital energy border while an agent is actively running */
+.tc-running-border {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: 5;
+  overflow: hidden;
+  container-type: size;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+
+.tc-running-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 150%;
+  height: 150%;
+  width: calc(max(100cqw, 100cqh) * 1.45);
+  height: calc(max(100cqw, 100cqh) * 1.45);
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 215deg,
+    color-mix(in srgb, var(--terra) 36%, transparent) 268deg,
+    var(--terra) 316deg,
+    color-mix(in srgb, var(--amber) 58%, var(--terra)) 344deg,
+    transparent 360deg
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
+  will-change: transform;
+  animation: tc-run-spin 3.6s linear infinite;
+}
+
+/* Subtle pointer-following radial specular sheen */
+.tc-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: var(--spot-o, 0);
+  transition: opacity 0.28s var(--ease);
+  background: radial-gradient(
+    280px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    color-mix(in srgb, var(--jade) 8%, transparent),
+    transparent 65%
+  );
+}
+
+/* Subtle ambient header glow for live running or pending-approval states */
+.tc-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 54px;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.28s var(--ease);
+}
+
+.tc-card[data-running="true"]::after {
+  opacity: 1;
+  background: radial-gradient(
+    80% 50px at 50% 0%,
+    color-mix(in srgb, var(--terra) 13%, transparent),
+    transparent 100%
+  );
+  will-change: opacity;
+  animation: tc-breathe 2.8s var(--ease) infinite;
+}
+
+.tc-card[data-pending-approval="true"]:not([data-running="true"])::after {
+  opacity: 1;
+  background: radial-gradient(
+    75% 48px at 50% 0%,
+    color-mix(in srgb, var(--amber) 12%, transparent),
+    transparent 100%
+  );
+}
+
+/* Terminal topics recede quietly so active work draws natural focus */
+.tc-card[data-terminal="true"]:not([data-embedded="true"]) {
+  --tc-surface: var(--surface-2);
+  border-color: color-mix(in srgb, var(--line) 74%, transparent);
+}
+
+[data-theme="dark"] .tc-card[data-terminal="true"]:not([data-embedded="true"]) {
+  --tc-surface: #101c18;
+}
+
+.tc-card[data-terminal="true"]:not([data-embedded="true"]) .tc-title {
+  color: var(--ink-2);
+}
+
+.tc-card[data-terminal="true"]:not([data-embedded="true"]):hover,
+.tc-card[data-terminal="true"]:not([data-embedded="true"]):focus-within {
+  --tc-surface: var(--surface);
+}
+
+[data-theme="dark"] .tc-card[data-terminal="true"]:not([data-embedded="true"]):hover,
+[data-theme="dark"] .tc-card[data-terminal="true"]:not([data-embedded="true"]):focus-within {
+  --tc-surface: #13221d;
+}
+
+.tc-card[data-terminal="true"]:not([data-embedded="true"]):hover .tc-title,
+.tc-card[data-terminal="true"]:not([data-embedded="true"]):focus-within .tc-title {
+  color: var(--ink);
+}
+
+/* Expanded parent-subtopic family lineage styling */
+.tc-card[data-family-linked="true"] {
+  box-shadow:
+    inset 3px 0 0 color-mix(in srgb, var(--tc-family-accent, var(--jade)) 58%, transparent),
+    0 1px 2px rgba(19, 32, 28, 0.03),
+    0 4px 12px -6px rgba(19, 32, 28, 0.05);
+}
+
+.tc-card[data-subtopic="true"] {
+  background: color-mix(in srgb, var(--tc-family-accent, var(--jade)) 2.5%, var(--tc-surface));
+}
+
+.tc-card[data-family-active="true"] {
+  border-color: color-mix(in srgb, var(--tc-family-accent, var(--jade)) 54%, var(--line));
+  box-shadow:
+    inset 3px 0 0 var(--tc-family-accent, var(--jade)),
+    0 10px 26px -12px color-mix(in srgb, var(--tc-family-accent, var(--jade)) 28%, transparent);
+}
+
+.tc-card:hover {
+  border-color: var(--line-2);
+  box-shadow:
+    0 2px 6px rgba(19, 32, 28, 0.04),
+    0 12px 28px -12px rgba(19, 32, 28, 0.12);
+}
+
+.tc-card[data-family-linked="true"]:hover {
+  border-color: color-mix(in srgb, var(--tc-family-accent, var(--jade)) 58%, var(--line-2));
+  box-shadow:
+    inset 3px 0 0 var(--tc-family-accent, var(--jade)),
+    0 12px 28px -12px color-mix(in srgb, var(--tc-family-accent, var(--jade)) 30%, transparent);
+}
+
+[data-theme="dark"] .tc-card {
+  border-color: color-mix(in srgb, var(--line-2) 72%, var(--line));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.045),
+    0 2px 10px -4px rgba(0, 0, 0, 0.42);
+}
+
+[data-theme="dark"] .tc-card:hover {
+  border-color: color-mix(in srgb, var(--brand-400) 32%, var(--line-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 14px 34px -12px rgba(0, 0, 0, 0.62);
+}
+
+.tc-card[data-running="true"] {
+  border-color: color-mix(in srgb, var(--terra) 34%, var(--line));
+}
+
+.tc-card[data-pending-approval="true"] {
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--line));
+}
+
+.tc-card[data-highlighted="true"],
+.tc-card[data-detail-open="true"] {
+  border-color: var(--brand-400);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand-400) 24%, transparent), var(--sh);
+}
+
+/* Active focus lift when typing or interacting inside a card */
+.tc-card:focus-within:not([data-detail-open="true"]) {
+  border-color: color-mix(in srgb, var(--brand-400) 48%, var(--line));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--brand-400) 14%, transparent),
+    0 12px 30px -12px rgba(19, 32, 28, 0.14);
+}
+
+[data-theme="dark"] .tc-card:focus-within:not([data-detail-open="true"]) {
+  border-color: color-mix(in srgb, var(--brand-400) 52%, var(--line-2));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 14px 36px -12px rgba(0, 0, 0, 0.65);
+}
+
+/* Dedicated pulse ring layer for fresh incoming messages and update jump arrivals */
+.tc-pulse-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.tc-pulse-ring[data-kind="fresh"] {
+  animation: tc-fresh-glow 1.5s var(--ease) both;
+}
+
+.tc-pulse-ring[data-kind="arrived"] {
+  animation: tc-arrive-spotlight 1.8s var(--ease) both;
+}
+
+/* Tactile card highlight while dragging files onto it */
+.tc-card[data-drag-over="true"] {
+  border-color: var(--jade);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--jade) 26%, transparent), var(--sh);
+}
+
+.tc-slot[data-resizing="true"] .tc-card {
+  border-color: color-mix(in srgb, var(--jade) 66%, var(--line));
+  box-shadow: 0 20px 44px -14px rgba(19, 32, 28, 0.22);
+}

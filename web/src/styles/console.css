@@ -10,7 +10,6 @@
 }
 
 [data-theme="dark"] .console-desktop-canvas {
-  background-color: var(--bg);
   background-image: radial-gradient(color-mix(in srgb, var(--ink) 5%, transparent) 1px, transparent 1px);
 }
 
@@ -86,12 +85,9 @@
 /* Matte inset trays inside cards (chat bubbles, KPI cells, env chips, node trays). */
 .console-inset-tile {
   background-color: color-mix(in srgb, var(--surface-3) 74%, var(--surface));
-  transition:
-    background-color 0.16s var(--ease),
-    transform 0.16s var(--spring),
-    box-shadow 0.16s var(--ease);
 }
 
+.console-inset-tile,
 .console-inset-tile-interactive {
   transition:
     background-color 0.16s var(--ease),
@@ -197,7 +193,6 @@
 
 [data-theme="dark"] .console-edge-pan {
   background-color: color-mix(in srgb, var(--surface-2) 92%, transparent);
-  border-color: var(--line);
   box-shadow: 0 8px 22px -6px rgba(0, 0, 0, 0.55);
 }
 
@@ -215,12 +210,6 @@
   50% {
     opacity: 0.45;
     transform: scale(0.8);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .console-dock-pulse {
-    animation: none;
   }
 }
 

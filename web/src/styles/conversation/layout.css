@@ -1,0 +1,326 @@
+/*
+ * Topic chat and run detail styles.
+ * Messages, bubbles, attachments, run traces and the composer are built from shadcn chat primitives;
+ * styling goes through PodGents tokens, animation through shared keyframes (rise / pop / grow-w),
+ * and reduced motion turns them off globally.
+ */
+
+/* ============ Topic page layout ============ */
+.chat-layout {
+  display: grid;
+  /* The rail width is set by dragging the handle between the list and the conversation; 42vw keeps it
+     from swallowing the conversation on narrow desktops. */
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 304px;
+  /* Single full-height row: with one column the conversation fills the height, leaving no bottom band. */
+  grid-auto-rows: minmax(0, 1fr);
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  transition: grid-template-columns 0.35s var(--ease);
+  animation: fade 0.2s var(--ease) both;
+}
+
+/* While the handle is held the column follows the pointer, so the easing would only add lag. */
+.chat-layout[data-resizing] {
+  transition: none;
+}
+
+/* Drag handle over the rail's right border: an 11px hit area straddling the divider, marked by a
+   3px bar that stays quiet until hovered, focused or held. */
+.chat-split {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: min(var(--rail-w, 288px), 42vw);
+  width: 11px;
+  transform: translateX(-5px);
+  display: grid;
+  place-items: center;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.chat-split > span {
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: transparent;
+  transition: background 0.16s var(--ease);
+}
+
+.chat-split:hover > span,
+.chat-split:focus-visible > span {
+  background: var(--line-2);
+}
+
+.chat-split.is-dragging > span {
+  background: var(--terra);
+}
+
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+/* Grid items must shrink or long detail content pushes the conversation out of view. */
+.chat-layout > * {
+  min-height: 0;
+}
+
+.chat-layout.no-detail {
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 0px;
+}
+
+.chat-layout.no-rail {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+
+.chat-layout.no-rail.no-detail {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
+.chat-layout.has-stage {
+  grid-template-columns: min(var(--rail-w, 288px), 42vw) minmax(0, 1fr) 384px;
+}
+
+.chat-layout.no-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
+.chat-layout.is-compact-rail {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+
+.chat-layout.is-compact-rail.no-detail {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
+.chat-layout.is-compact-rail.has-stage {
+  grid-template-columns: minmax(0, 1fr) 384px;
+}
+
+.chat-layout.is-compact-rail > .topic-list,
+.chat-layout.is-compact-rail > .chat-split {
+  display: none;
+}
+
+.topic-list {
+  border-right: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  /* The rail is resizable: width-based rules below keep the header from overflowing. */
+  container-type: inline-size;
+}
+
+/* Narrow screens: the same rail fills the side sheet, keeps its own scroller and leaves
+   the header clear of the sheet's close button. */
+.topic-drawer .topic-list {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  border-right: 0;
+  background: transparent;
+}
+
+.tl-head {
+  padding: 8px 12px 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.topic-drawer .tl-head {
+  padding: 12px 46px 10px 14px;
+}
+
+.tl-head .row {
+  min-height: 31px;
+  gap: 4px;
+}
+
+.tl-head .row h2 {
+  margin: 0;
+  padding-left: 4px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  white-space: nowrap;
+  flex: none;
+}
+
+/* A narrow rail keeps the primary action to its icon, so the title row stays on one line in every language. */
+@container (max-width: 328px) {
+  .tl-new-label {
+    display: none;
+  }
+}
+
+/* Quick filters stay on one row: a narrow rail scrolls horizontally instead of wrapping.
+   direction buttons sit at each end and appear only when that side can scroll; the wheel scrolls horizontally. */
+.tl-filters-row {
+  display: flex;
+  align-items: center;
+}
+
+.tl-filters {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* 2px of vertical padding keeps the chip focus ring out of the scroll clip. */
+  padding: 2px 0;
+}
+
+/* The clipped side fades into the rail so no hard edge appears at a row end.
+   each appears only while content still overflows that side, aligned to the chip start so the first one is never dimmed. */
+.tl-filters[data-fade="start"] {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 16px);
+  mask-image: linear-gradient(to right, transparent, #000 16px);
+}
+
+.tl-filters[data-fade="end"] {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 16px);
+  mask-image: linear-gradient(to left, transparent, #000 16px);
+}
+
+.tl-filters[data-fade="both"] {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 16px,
+    #000 calc(100% - 16px),
+    transparent
+  );
+  mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent);
+}
+
+/* One scroll button per side, icon only, never covering the chips.
+   Each slides in from 0 to 20px only while that side can scroll, and takes no space otherwise,
+   so a fresh row never starts with a needless gap. */
+.tl-filters-nav {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 0;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-3);
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  /* No width transition: the component compensates scrollLeft on appear, so animating wastes a scroll. */
+  transition: opacity 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
+}
+
+.tl-filters-nav[data-visible="true"] {
+  width: 20px;
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* Of the 20px revealed, 4px separate it from the chip row; row ends hug the rail edge. */
+.tl-filters-nav[data-dir="start"][data-visible="true"] {
+  padding-inline-end: 4px;
+}
+
+.tl-filters-nav[data-dir="end"][data-visible="true"] {
+  padding-inline-start: 4px;
+}
+
+.tl-filters-nav[data-visible="true"]:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+}
+
+.tl-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.tl-filters .chip {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.tl-filters .chip.on {
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--brand-400) 32%, var(--line));
+  color: var(--brand-soft-ink);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .tl-filters .chip.on {
+  background: color-mix(in srgb, var(--brand-500) 24%, var(--surface-3));
+  border-color: color-mix(in srgb, var(--brand-400) 40%, var(--line));
+}
+
+/* The filter entry is a funnel button beside the title (see TopicFilterMenu); active conditions show as one summary line,
+   so a filtered list never looks like topics are missing. */
+.tl-filter-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.tl-filter-summary button {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 11.5px;
+  color: var(--brand-600);
+  cursor: pointer;
+}
+
+.tl-filter-summary button:hover {
+  text-decoration: underline;
+}
+
+/* Filter panel chips are one step shorter so they fit the 272px panel and still wrap. */
+.tl-filter-pop .chip {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.tl-items {
+  overflow: auto;
+  padding: 2px 8px 18px;
+  flex: 1;
+}
+
+.tl-group {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-4);
+  padding: 12px 10px 5px;
+  letter-spacing: 0.03em;
+  overflow-wrap: anywhere;
+}
+
+.tl-item {
+  border-radius: 10px;
+  position: relative;
+  transition:
+    background-color 0.15s var(--ease),
+    border-color 0.15s var(--ease);
+  border: 1px solid transparent;
+  margin-bottom: 2px;
+}

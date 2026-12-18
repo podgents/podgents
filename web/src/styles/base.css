@@ -127,9 +127,7 @@
   ::-webkit-scrollbar-track {
     background: transparent;
   }
-}
 
-@layer base {
   /*
    * shadcn overlays (Radix) reuse the shared motion instead of the library defaults:
    * scrim fade .2s; centred dialog pop .3s var(--spring); bottom sheet rise .35s var(--ease);
