@@ -24,11 +24,97 @@ const repoRoot = path.resolve(desktop, "..");
 const runtime = path.join(desktop, "runtime");
 const cache = path.join(desktop, ".runtime-cache");
 
-/** Returns true for non-runtime package artifacts (sourcemaps, type declarations, readmes). */
+const STRIPPABLE_DIR_NAMES = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "docs",
+  "doc",
+  "examples",
+  "example",
+  ".github",
+  ".vscode",
+  "coverage",
+  "benchmark",
+  "benchmarks",
+  "fixtures",
+]);
+
+const STRIPPABLE_FILE_SUFFIXES = [
+  ".map",
+  ".d.ts",
+  ".d.mts",
+  ".d.cts",
+  ".tsbuildinfo",
+  ".spec.js",
+  ".test.js",
+  ".spec.mjs",
+  ".test.mjs",
+  ".spec.cjs",
+  ".test.cjs",
+];
+
+const STRIPPABLE_DOC_PREFIXES = ["readme", "changelog", "history", "contributing", "authors"];
+
+const STRIPPABLE_EXACT_FILES = new Set([
+  ".npmignore",
+  ".editorconfig",
+  ".gitattributes",
+  ".ds_store",
+  "security.md",
+  "tsconfig.json",
+  "tsconfig.build.json",
+]);
+
+const PLATFORM_DIR_RE = /^(darwin|linux|win32)-(arm64|x64|ia32|arm)(?:-.+)?$/i;
+
+/** Returns true for non-runtime package directories (tests, docs, examples, CI metadata). */
+export function isStrippablePackageDir(dirPath) {
+  return STRIPPABLE_DIR_NAMES.has(path.basename(dirPath).toLowerCase());
+}
+
+/** Returns true for non-runtime package artifacts (sourcemaps, type declarations, docs, tests). */
 export function isStrippablePackageFile(filePath) {
-  const base = path.basename(filePath);
-  const lower = base.toLowerCase();
-  return lower.endsWith(".map") || lower.endsWith(".d.ts") || lower === "readme.md" || lower === "readme";
+  const lower = path.basename(filePath).toLowerCase();
+  if (lower.startsWith("license") || lower.startsWith("notice") || lower.startsWith("copying")) {
+    return false;
+  }
+  if (STRIPPABLE_EXACT_FILES.has(lower)) return true;
+  if (lower.startsWith(".eslintrc") || lower.startsWith(".prettierrc")) return true;
+  if (STRIPPABLE_FILE_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return true;
+  return STRIPPABLE_DOC_PREFIXES.some(
+    (prefix) => lower === prefix || lower.startsWith(`${prefix}.`),
+  );
+}
+
+/**
+ * Returns true when a directory or file under a platform-matrix folder (such as `prebuilds/<os>-<arch>`)
+ * targets a different platform or architecture than the desktop runtime being staged.
+ */
+export function isIrrelevantPlatformEntry(entryPath, targetPlatform, targetArch) {
+  if (!targetPlatform || !targetArch) return false;
+  const segments = entryPath.split(/[\\/]+/);
+  for (const segment of segments) {
+    const match = PLATFORM_DIR_RE.exec(segment);
+    if (!match) continue;
+    const entryPlatform = match[1].toLowerCase();
+    const entryArch = match[2].toLowerCase();
+    if (entryPlatform !== targetPlatform || entryArch !== targetArch) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Builds a fs.cpSync filter that retains runtime artifacts and licenses while stripping dev/doc/foreign-platform files. */
+export function createRuntimeEntryFilter({ platform, arch } = {}) {
+  return (src) => {
+    if (isIrrelevantPlatformEntry(src, platform, arch)) return false;
+    if (fs.lstatSync(src).isDirectory()) {
+      return !isStrippablePackageDir(src);
+    }
+    return !isStrippablePackageFile(src);
+  };
 }
 
 /** Returns the POSIX shell launcher that runs the bundled Pi build with Electron's Node runtime. */
@@ -63,11 +149,14 @@ export function copyEntry(from, to, { mode, filter } = {}) {
  * Only the pre-bundled entry point and assets loaded from disk at runtime are copied,
  * omitting unbundled TypeScript output, sourcemaps, type declarations, and readmes.
  */
-export function stagePiRuntime(modulesDir, piTargetDir) {
+export function stagePiRuntime(modulesDir, piTargetDir, { platform, arch } = {}) {
   const piPkg = path.join(modulesDir, "@earendil-works", "pi-coding-agent");
   const piDist = path.join(piPkg, "dist");
+  const keepRuntimeEntry = createRuntimeEntryFilter({ platform, arch });
 
-  copyEntry(path.join(piDist, "bundle"), path.join(piTargetDir, "dist", "bundle"));
+  copyEntry(path.join(piDist, "bundle"), path.join(piTargetDir, "dist", "bundle"), {
+    filter: keepRuntimeEntry,
+  });
   copyEntry(path.join(piPkg, "package.json"), path.join(piTargetDir, "package.json"));
 
   // Copy built-in theme definitions loaded by getThemesDir().
@@ -81,21 +170,20 @@ export function stagePiRuntime(modulesDir, piTargetDir) {
   // Copy HTML export templates and vendor assets loaded by getExportTemplateDir().
   const exportDir = path.join(piDist, "core", "export-html");
   for (const asset of ["template.html", "template.css", "template.js", "vendor"]) {
-    copyEntry(path.join(exportDir, asset), path.join(piTargetDir, "dist", "core", "export-html", asset));
+    copyEntry(path.join(exportDir, asset), path.join(piTargetDir, "dist", "core", "export-html", asset), {
+      filter: keepRuntimeEntry,
+    });
   }
 
   // Pi loads two dependencies from disk instead of bundling them: Photon decodes and resizes
   // images, QuickJS runs the codemode sandbox. Keep all runtime JS, WASM, extension binaries,
-  // manifests, and license notices while omitting sourcemaps, type declarations, and readmes.
-  const keepRuntimeFile = (src) => {
-    if (fs.lstatSync(src).isDirectory()) return true;
-    return !isStrippablePackageFile(src);
-  };
+  // manifests, and license notices while omitting sourcemaps, type declarations, docs, tests,
+  // and foreign-platform prebuilds.
   for (const dependency of ["@silvia-odwyer/photon-node", "quickjs-wasi"]) {
     copyEntry(
       path.join(modulesDir, ...dependency.split("/")),
       path.join(piTargetDir, "node_modules", ...dependency.split("/")),
-      { filter: keepRuntimeFile },
+      { filter: keepRuntimeEntry },
     );
   }
 }
@@ -261,7 +349,7 @@ async function main() {
     outputPath: path.join(runtime, "bin", executable("pi")),
   });
 
-  stagePiRuntime(modules, path.join(runtime, "pi"));
+  stagePiRuntime(modules, path.join(runtime, "pi"), { platform, arch });
   if (platform === "win32") {
     const { stageWindowsBash } = await import("./windows-bash.mjs");
     console.log(`Staging Bash from PortableGit ${pinnedVersions.PORTABLE_GIT_VERSION}...`);
@@ -274,7 +362,9 @@ async function main() {
     path.join(runtime, "bin", executable("agent-browser")),
     { mode: 0o755 },
   );
-  copyEntry(path.join(modules, "agent-browser", "skill-data"), path.join(runtime, "agent-browser", "skill-data"));
+  copyEntry(path.join(modules, "agent-browser", "skill-data"), path.join(runtime, "agent-browser", "skill-data"), {
+    filter: createRuntimeEntryFilter({ platform, arch }),
+  });
 
   const [desktopBinary, ...helpers] = agentDesktopFiles;
   copyEntry(
