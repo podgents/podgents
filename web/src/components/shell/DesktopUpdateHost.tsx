@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 
-import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "@/components/site/SiteChrome";
+const DEFAULT_DESKTOP_DOWNLOAD_URL = "https://dl.podgents.com/desktop";
 import { Markdown } from "@/components/topics/Markdown";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";

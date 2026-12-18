@@ -1,6 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { DEFAULT_LOCALE, SUPPORTED_LOCALES, messages, type Locale, type MessageKey } from "./messages";
+import {
+  DEFAULT_LOCALE,
+  SUPPORTED_LOCALES,
+  isLocaleLoaded,
+  loadLocaleMessages,
+  messages,
+  type Locale,
+  type MessageKey,
+} from "./messages";
 
 const LOCALE_KEY = "podgents.locale";
 
@@ -42,6 +50,18 @@ export function resolveLocale(requested: string | null | undefined, available: r
   return usable.includes(DEFAULT_LOCALE) ? DEFAULT_LOCALE : (usable[0] as Locale);
 }
 
+/** Resolves the initial browser locale from stored preference or navigator.language. */
+export function resolveInitialLocale(available: readonly string[] = SUPPORTED_LOCALES): Locale {
+  let stored: string | null = null;
+  try {
+    stored = typeof window !== "undefined" ? window.localStorage.getItem(LOCALE_KEY) : null;
+  } catch {
+    stored = null;
+  }
+  const preferred = typeof navigator === "undefined" ? null : navigator.language;
+  return resolveLocale(stored ?? preferred, available);
+}
+
 /**
  * Looks up a message: current language first, then English; a raw key is never exposed.
  * A missing error key falls back to the generic error text; other namespaces return an empty string.
@@ -58,15 +78,18 @@ export function translate(locale: Locale, key: MessageKey | string, params?: Tra
   candidates.push(key);
 
   for (const candidate of candidates) {
-    const direct = (table as Record<string, string | undefined>)[candidate];
+    const direct = table[candidate];
     if (direct !== undefined) return interpolate(direct, params);
   }
   for (const candidate of candidates) {
-    const fallback = (english as Record<string, string | undefined>)[candidate];
+    const fallback = english[candidate];
     if (fallback !== undefined) return interpolate(fallback, params);
   }
   // An unregistered error key falls back to the generic error text in the same language.
-  if (key.startsWith("error.")) return interpolate(table["error.unknown"], params);
+  if (key.startsWith("error.")) {
+    const unknown = table["error.unknown"] ?? english["error.unknown"];
+    return unknown ? interpolate(unknown, params) : "";
+  }
   return "";
 }
 
@@ -97,30 +120,71 @@ export function I18nProvider({
     }
     return resolveLocale(stored ?? preferred, available);
   });
+  const [catalogTick, setCatalogTick] = useState(0);
+  const localeRequestSeq = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute("lang", locale);
+    if (!isLocaleLoaded(locale)) {
+      let alive = true;
+      void loadLocaleMessages(locale)
+        .then(() => {
+          if (alive) setCatalogTick((tick) => tick + 1);
+        })
+        .catch(() => undefined);
+      return () => {
+        alive = false;
+      };
+    }
+    return undefined;
   }, [locale]);
 
   // The instance may offer different languages than the last choice, so recompute when it is unavailable.
   useEffect(() => {
     const usable = available.filter(isLocale);
     if (usable.length > 0 && !usable.includes(locale)) {
-      setLocaleState(resolveLocale(preferred, available));
+      const next = resolveLocale(preferred, available);
+      const seq = ++localeRequestSeq.current;
+      if (isLocaleLoaded(next)) {
+        setLocaleState(next);
+      } else {
+        let alive = true;
+        void loadLocaleMessages(next)
+          .then(() => {
+            if (alive && localeRequestSeq.current === seq) {
+              setLocaleState(next);
+              setCatalogTick((tick) => tick + 1);
+            }
+          })
+          .catch(() => undefined);
+        return () => {
+          alive = false;
+        };
+      }
     }
+    return undefined;
   }, [available, locale, preferred]);
 
-  const setLocale = useCallback(
-    (next: Locale) => {
+  const setLocale = useCallback((next: Locale) => {
+    try {
+      window.localStorage.setItem(LOCALE_KEY, next);
+    } catch {
+      /* ignore: this session only */
+    }
+    const seq = ++localeRequestSeq.current;
+    if (isLocaleLoaded(next)) {
       setLocaleState(next);
-      try {
-        window.localStorage.setItem(LOCALE_KEY, next);
-      } catch {
-        /* ignore: this session only */
-      }
-    },
-    [],
-  );
+      return;
+    }
+    // Keep rendering the current locale until the target locale chunk is ready; ignore stale requests.
+    void loadLocaleMessages(next)
+      .then(() => {
+        if (localeRequestSeq.current !== seq) return;
+        setLocaleState(next);
+        setCatalogTick((tick) => tick + 1);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const value = useMemo<I18nValue>(
     () => ({
@@ -129,7 +193,8 @@ export function I18nProvider({
       setLocale,
       t: (key, params) => translate(locale, key, params),
     }),
-    [locale, available, setLocale],
+    // catalogTick invalidates consumers once a lazy locale chunk finishes loading.
+    [locale, available, setLocale, catalogTick],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

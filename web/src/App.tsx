@@ -1,12 +1,9 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { CommandRegistryProvider } from "@/components/shell/CommandPalette";
-import { AppFrame, PagePad } from "@/components/shell/AppShell";
+import { CommandRegistryProvider } from "@/components/shell/CommandRegistryContext";
+import { PagePad } from "@/components/shell/PageScaffold";
 import { navPermission, visibleNav } from "@/components/shell/nav";
-import { DesktopPermissionHost } from "@/components/shell/DesktopPermissionHost";
-import { DesktopRuntimeSync } from "@/components/shell/DesktopRuntimeSync";
-import { DesktopUpdateHost } from "@/components/shell/DesktopUpdateHost";
 import { AuthBackdrop } from "@/components/auth/AuthShell";
 import { GentLoader } from "@/components/gent/GentLoader";
 import { Button } from "@/components/ui/button";
@@ -17,9 +14,24 @@ import { I18nProvider, useI18n } from "@/lib/i18n";
 import { SUPPORTED_LOCALES } from "@/lib/messages";
 import { navigate, replaceHash, useRoute, useWorkspaceSwitchReset, type Route } from "@/lib/router";
 import { peekCliPairingIntent } from "@/lib/cliPairing";
-import { consumePendingIntegrationBind } from "@/pages/IntegrationBindPage";
+import { consumePendingIntegrationBind } from "@/lib/integrationBindIntent";
 import { desktopBridge } from "@/lib/desktop";
 import { SessionProvider, useSession } from "@/lib/session";
+import { PreferencesProvider, usePreferences } from "@/providers/preferences";
+import { DesktopDownloadProvider } from "@/providers/desktopDownload";
+
+const DEFAULT_DESKTOP_DOWNLOAD_URL = "https://dl.podgents.com/desktop";
+
+const SignedInShell = lazy(() =>
+  import("@/components/shell/SignedInShell").then((module) => ({ default: module.SignedInShell })),
+);
+const DesktopRuntimeSync = lazy(() =>
+  import("@/components/shell/DesktopRuntimeSync").then((module) => ({ default: module.DesktopRuntimeSync })),
+);
+const DesktopUpdateHost = lazy(() =>
+  import("@/components/shell/DesktopUpdateHost").then((module) => ({ default: module.DesktopUpdateHost })),
+);
+
 const HomePage = lazy(() => import("@/pages/HomePage").then((module) => ({ default: module.HomePage })));
 const DocsPage = lazy(() => import("@/pages/DocsPage").then((module) => ({ default: module.DocsPage })));
 const AgentDetailPage = lazy(() => import("@/pages/AgentDetailPage").then((module) => ({ default: module.AgentDetailPage })));
@@ -52,28 +64,17 @@ const WorkGroupDetailPage = lazy(() => import("@/pages/WorkGroupDetailPage").the
 const WorkGroupsPage = lazy(() => import("@/pages/WorkGroupsPage").then((module) => ({ default: module.WorkGroupsPage })));
 const ConversationPage = lazy(() => import("@/pages/ConversationPage").then((module) => ({ default: module.ConversationPage })));
 const TopicPlazaPage = lazy(() => import("@/pages/TopicPlazaPage").then((module) => ({ default: module.TopicPlazaPage })));
-import { PreferencesProvider, usePreferences } from "@/providers/preferences";
-import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "@/components/site/SiteChrome";
-import { DesktopDownloadProvider } from "@/providers/desktopDownload";
-import { OnboardingProvider } from "@/providers/onboarding";
-import { PageGuideOverlay } from "@/components/onboarding/PageGuideOverlay";
-import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
-import { UnreadProvider } from "@/providers/unread";
-import { NotificationProvider } from "@/providers/notifications";
-import { BotDockProvider } from "@/providers/botDock";
-import { TopicDrawerProvider } from "@/providers/topicDrawer";
-import { TriageProvider } from "@/providers/triage";
 
 /**
- * Provider nesting: preferences → i18n → toast → session → router.
- * Locales come from `GET /meta`, falling back to build-time supported locales (zh-CN / en).
- * `SessionProfileSync` applies the account's locale and timezone to the UI.
+ * Provider nesting: preferences -> i18n -> toast -> session -> router.
+ * Signed-in shell, desktop hosts, and all route pages are code-split away from initial boot.
  */
 export function App() {
   const plane = useControlPlane();
   const route = useRoute();
   const locales = plane.meta.meta?.locales ?? SUPPORTED_LOCALES;
   const preferred = typeof navigator === "undefined" ? null : navigator.language;
+  const isDesktop = Boolean(desktopBridge());
 
   return (
     <PreferencesProvider>
@@ -88,8 +89,12 @@ export function App() {
             <SessionProvider baseUrl={plane.baseUrl}>
               <CommandRegistryProvider>
                 <SessionProfileSync />
-                <DesktopRuntimeSync />
-                <DesktopUpdateHost />
+                {isDesktop ? (
+                  <Suspense fallback={null}>
+                    <DesktopRuntimeSync />
+                    <DesktopUpdateHost />
+                  </Suspense>
+                ) : null}
                 <AppRoutes plane={plane} route={route} />
               </CommandRegistryProvider>
             </SessionProvider>
@@ -114,7 +119,6 @@ function SessionProfileSync() {
     if (!userId) return;
     if (userLocale && userLocale !== locale && available.includes(userLocale)) setLocale(userLocale);
     if (userTimeZone && userTimeZone !== timeZone) setTimeZone(userTimeZone);
-    // React only to account field changes; local switches flow back after the preferences page writes them server-side.
   }, [userId, userLocale, userTimeZone]);
 
   return null;
@@ -144,7 +148,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
   }, [serverFailed, plane.meta.loading, plane.meta.meta, session.status]);
 
   // Signed-in users skip public landing and auth pages and enter the workspace directly.
-  // Exception: an oauth callback with a CLI pairing intent is sent back to `#/cli-login` by that page.
   useEffect(() => {
     if (session.status !== "authenticated") return;
     if (route.name === "oauth" && peekCliPairingIntent()) return;
@@ -158,7 +161,7 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     }
   }, [session.status, route.name]);
 
-  // A section the role cannot read is not rendered: the address falls back to a menu entry it can open.
+  // A section the role cannot read falls back to an accessible menu entry.
   const required = requiredPointForRoute(route);
   useEffect(() => {
     if (session.status !== "authenticated" || !required || session.can(required)) return;
@@ -167,8 +170,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     if (fallback) replaceHash(fallback);
   }, [session.status, session.can, required]);
 
-  // Public product website and documentation render immediately without waiting for session bootstrap.
-  // Signed-in users (and the desktop shell) enter the workspace instead of the marketing home page.
   if (route.name === "docs") {
     return <PageBoundary>{<DocsPage plane={plane} slug={route.slug} />}</PageBoundary>;
   }
@@ -197,7 +198,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     );
   }
 
-  // Wait for the control-plane probe on web auth entry routes before showing forms or contact fallback.
   if (
     !isDesktop &&
     plane.meta.meta === null &&
@@ -232,7 +232,6 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     return <PageBoundary>{<IntegrationBindPage provider={route.provider} token={route.token} />}</PageBoundary>;
   }
 
-  // CLI pairing is its own route: sign in interactively first when anonymous, then stay here to finish pairing.
   if (route.name === "cli-login") {
     return <PageBoundary>{<CliLoginPage plane={plane} route={route} />}</PageBoundary>;
   }
@@ -260,80 +259,27 @@ function AppRoutes({ plane, route }: { plane: Plane; route: Route }) {
     return <PageBoundary>{<LoginPage plane={plane} />}</PageBoundary>;
   }
 
-  // Signed in with no workspaces yet: create the first one before onboarding.
   if (session.workspaces.length === 0) return <PageBoundary>{<NewWorkspacePage />}</PageBoundary>;
 
-  // A page the role cannot read stays unmounted while the address falls back to an accessible entry.
   const blocked = Boolean(required && !session.can(required));
 
-  // Topic pages ship their own live list; other pages let the global notifier pull a waterline page (see UnreadProvider).
-  const onTopics = route.name === "topics" || route.name === "topic-plaza" || route.name === "run";
-  const currentTopicId = route.name === "topics" ? route.id : route.name === "run" ? route.topicId : null;
-
   return (
-    <NotificationProvider
-      config={session.config}
-      scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
-      enabled
-    >
-      <DesktopPermissionHost enabled />
-      <UnreadProvider
-        config={session.config}
-        scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
-        currentTopicId={currentTopicId}
-        stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
-        enabled={!onTopics}
+    <Suspense fallback={<BootScreen />}>
+      <SignedInShell
+        plane={plane}
+        route={route}
+        active={navKeyForRoute(route)}
+        crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
+        routeKey={routeKey(route)}
       >
-        <BotDockProvider
-          config={session.config}
-          scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
-          stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
-          enabled
-        >
-          <TopicDrawerProvider scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}>
-            <TriageProvider
-              config={session.config}
-              scope={`${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`}
-              stallTimeoutMs={eventStreamStallTimeoutMs(plane.meta.meta)}
-              enabled
-            >
-            <OnboardingProvider userId={session.user?.id ?? null} route={route}>
-              <AppFrame
-                active={navKeyForRoute(route)}
-                crumbs={crumbsForRoute(route, session.workspace?.name ?? t("app.name"), t)}
-                routeKey={routeKey(route)}
-                mobileHeader={
-                  route.name !== "topics" &&
-                  route.name !== "run" &&
-                  route.name !== "topic-plaza" &&
-                  route.name !== "bot"
-                }
-                desktopHeader={route.name !== "console"}
-                desktopDownloadUrl={plane.meta.meta?.desktop_download_url}
-              >
-                {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
-              </AppFrame>
-              <PageGuideOverlay />
-            </OnboardingProvider>
-            </TriageProvider>
-          </TopicDrawerProvider>
-        </BotDockProvider>
-      </UnreadProvider>
-    </NotificationProvider>
+        {blocked ? <PageLoading /> : <PageBoundary>{renderPage(route, plane)}</PageBoundary>}
+      </SignedInShell>
+    </Suspense>
   );
 }
 
-/**
- * Pages are code-split: the shell paints immediately and the route's own chunk arrives after it.
- * The fallback fills the page area (or the viewport, before the shell exists) with the same loader the
- * boot screen uses, so a slow chunk reads as loading rather than as a blank page.
- */
 function PageBoundary({ children }: { children: ReactNode }) {
-  return (
-    <Suspense fallback={<PageLoading />}>
-      {children}
-    </Suspense>
-  );
+  return <Suspense fallback={<PageLoading />}>{children}</Suspense>;
 }
 
 function PageLoading() {
@@ -345,7 +291,6 @@ function PageLoading() {
   );
 }
 
-/** Post-login page content: `AppFrame` provides the shell; pages render only their own area. */
 function renderPage(route: Route, plane: Plane): ReactNode {
   switch (route.name) {
     case "welcome":
@@ -417,7 +362,6 @@ function renderPage(route: Route, plane: Plane): ReactNode {
   }
 }
 
-/** Global nav highlight: derived from the route only, not per page. */
 function navKeyForRoute(route: Route): string {
   switch (route.name) {
     case "console":
@@ -453,7 +397,6 @@ function navKeyForRoute(route: Route): string {
   }
 }
 
-/** Point required before a page renders; pages outside the product menu carry no guard. */
 function requiredPointForRoute(route: Route): string | undefined {
   switch (route.name) {
     case "topics":
@@ -481,7 +424,6 @@ function routeKey(route: Route): string {
   return "id" in route && route.id ? `${route.name}:${route.id}` : route.name;
 }
 
-/** Top-bar breadcrumb workspace/section segments; pages add entity names via `usePageCrumb`. */
 function crumbsForRoute(route: Route, workspaceName: string, t: (key: string) => string): string[] {
   switch (route.name) {
     case "console":

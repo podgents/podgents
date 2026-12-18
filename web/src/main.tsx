@@ -16,12 +16,20 @@ import "./styles/automationFlow.css";
 import "./styles/ops.css";
 
 import { App } from "./App";
+import { resolveInitialLocale } from "./lib/i18n";
+import { loadLocaleMessages } from "./lib/messages";
 
 const container = document.getElementById("root");
 if (!container) throw new Error("#root is missing");
 
-createRoot(container).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+// Preload only the active locale chunk before mounting so `t()` stays synchronous with zero flash.
+const initialLocale = resolveInitialLocale();
+void loadLocaleMessages(initialLocale)
+  .catch(() => undefined)
+  .finally(() => {
+    createRoot(container).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  });
