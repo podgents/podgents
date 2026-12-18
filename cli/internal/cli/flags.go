@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// FlagKind is the flag type. Command definitions declare it explicitly, and the
-// parser uses it to decide whether to consume the next argument, rather than
-// treating every `-`-prefixed argument as a value flag and swallowing the next
-// positional.
 type FlagKind int
 
 const (
@@ -20,41 +16,70 @@ const (
 	FlagDuration
 )
 
-// FlagDef describes a command flag. Required only affects help output and docs,
-// not parsing: the command still validates required flags before any network
-// request (error code cli.usage).
+// FlagDef describes one command flag for parsing and help generation.
 type FlagDef struct {
-	Name     string
-	Kind     FlagKind
-	Default  string
-	Summary  string
-	Required bool
-	// Secret marks a flag that carries a secret (path/source only, never
-	// plaintext). Used for help and validation.
-	Secret bool
+	Name, Default, Summary string
+	Kind                   FlagKind
+	Required, Secret       bool
 }
 
-// FlagSet holds the result of one parse. Values are read by name; unset
-// booleans are false and strings take their default.
+// FlagSchema holds an immutable, pre-indexed set of flag definitions shared across invocations.
+type FlagSchema struct {
+	defs       []FlagDef
+	index      map[string]int
+	repeatable []bool
+}
+
+// NewFlagSchema compiles base and command-specific flag definitions into a reusable schema.
+func NewFlagSchema(base, extra []FlagDef, repeatable []string) *FlagSchema {
+	total := len(base) + len(extra)
+	schema := &FlagSchema{defs: make([]FlagDef, 0, total), index: make(map[string]int, total)}
+	add := func(list []FlagDef) {
+		for _, def := range list {
+			if idx, exists := schema.index[def.Name]; exists {
+				schema.defs[idx] = def
+			} else {
+				schema.index[def.Name] = len(schema.defs)
+				schema.defs = append(schema.defs, def)
+			}
+		}
+	}
+	add(base)
+	add(extra)
+	if len(repeatable) > 0 {
+		schema.repeatable = make([]bool, len(schema.defs))
+		for _, name := range repeatable {
+			if idx, ok := schema.index[name]; ok {
+				schema.repeatable[idx] = true
+			}
+		}
+	}
+	return schema
+}
+
+func (s *FlagSchema) NewSet() *FlagSet { return &FlagSet{schema: s, slots: make([]flagSlot, len(s.defs))} }
+
+type flagSlot struct {
+	val           string
+	multi         []string
+	bval, changed bool
+}
+
+// FlagSet holds parsed flag values and positional arguments for one command invocation.
 type FlagSet struct {
-	defs        map[string]FlagDef
-	order       []string
-	values      map[string]string
-	multi       map[string][]string
-	bools       map[string]bool
-	changed     map[string]bool
-	repeatable  map[string]bool
+	schema      *FlagSchema
+	slots       []flagSlot
+	extraRepeat map[int]bool
 	positionals []string
 	help        bool
 }
 
-// HelpRequested reports whether the user asked for help (`-h`/`--help`).
-func (f *FlagSet) HelpRequested() bool { return f.help }
+func NewFlagSet(defs ...FlagDef) *FlagSet  { return NewFlagSchema(defs, nil, nil).NewSet() }
+func (f *FlagSet) HelpRequested() bool     { return f.help }
+func (f *FlagSet) Positionals() []string   { return f.positionals }
+func (f *FlagSet) Int(name string) int     { v, _ := strconv.Atoi(f.String(name)); return v }
+func (f *FlagSet) Duration(name string) time.Duration { v, _ := time.ParseDuration(f.String(name)); return v }
 
-// Positionals returns the non-flag arguments (everything after the command path).
-func (f *FlagSet) Positionals() []string { return f.positionals }
-
-// Args returns the positionals after the first n.
 func (f *FlagSet) Args(n int) []string {
 	if len(f.positionals) <= n {
 		return nil
@@ -62,86 +87,74 @@ func (f *FlagSet) Args(n int) []string {
 	return f.positionals[n:]
 }
 
-// NewFlagSet builds a parser from the command's flag definitions.
-func NewFlagSet(defs ...FlagDef) *FlagSet {
-	set := &FlagSet{
-		defs: map[string]FlagDef{}, values: map[string]string{}, multi: map[string][]string{},
-		bools:      map[string]bool{},
-		changed:    map[string]bool{},
-		repeatable: map[string]bool{},
-	}
-	for _, def := range defs {
-		set.defs[def.Name] = def
-		set.order = append(set.order, def.Name)
-	}
-	return set
-}
-
-// Defs returns the flag definitions in declaration order for help output.
 func (f *FlagSet) Defs() []FlagDef {
-	out := make([]FlagDef, 0, len(f.order))
-	for _, name := range f.order {
-		out = append(out, f.defs[name])
-	}
+	out := make([]FlagDef, len(f.schema.defs))
+	copy(out, f.schema.defs)
 	return out
 }
 
-// String reads a string flag.
-func (f *FlagSet) String(name string) string { return f.values[name] }
-
-// Strings returns all values of a repeatable flag in command-line order.
-// Single-value flags also use this, so commands can handle `--x a --x b`
-// uniformly.
-func (f *FlagSet) Strings(name string) []string {
-	if values, ok := f.multi[name]; ok && len(values) > 0 {
-		return values
+func (f *FlagSet) String(name string) string {
+	if idx, ok := f.schema.index[name]; ok {
+		return f.slots[idx].val
 	}
-	if value, ok := f.values[name]; ok && value != "" {
-		return []string{value}
+	return ""
+}
+
+func (f *FlagSet) Strings(name string) []string {
+	idx, ok := f.schema.index[name]
+	if !ok {
+		return nil
+	}
+	slot := &f.slots[idx]
+	if len(slot.multi) > 0 {
+		return slot.multi
+	}
+	if slot.val != "" {
+		return []string{slot.val}
 	}
 	return nil
 }
 
-// Repeatable marks a string flag as repeatable and keeps all its values.
 func (f *FlagSet) Repeatable(name string) {
-	f.repeatable[name] = true
+	if idx, ok := f.schema.index[name]; ok {
+		if f.extraRepeat == nil {
+			f.extraRepeat = make(map[int]bool, 4)
+		}
+		f.extraRepeat[idx] = true
+	}
 }
 
-// Bool reads a boolean flag.
-func (f *FlagSet) Bool(name string) bool { return f.bools[name] }
-
-// Int reads an integer flag (validated during Parse).
-func (f *FlagSet) Int(name string) int {
-	value, _ := strconv.Atoi(f.values[name])
-	return value
+func (f *FlagSet) isRepeatable(idx int) bool {
+	return (idx < len(f.schema.repeatable) && f.schema.repeatable[idx]) || f.extraRepeat[idx]
 }
 
-// Duration reads a duration flag (validated during Parse).
-func (f *FlagSet) Duration(name string) time.Duration {
-	value, _ := time.ParseDuration(f.values[name])
-	return value
+func (f *FlagSet) Bool(name string) bool {
+	if idx, ok := f.schema.index[name]; ok {
+		return f.slots[idx].bval
+	}
+	return false
 }
 
-// SetInt overrides an integer flag; used when a command converts page sizes
-// internally (e.g. the --latest window).
 func (f *FlagSet) SetInt(name string, value int) {
-	f.values[name] = strconv.Itoa(value)
-	f.changed[name] = true
+	if idx, ok := f.schema.index[name]; ok {
+		f.slots[idx].val, f.slots[idx].changed = strconv.Itoa(value), true
+	}
 }
 
-// Changed reports whether the flag appeared on the command line, distinguishing
-// "not provided" from "explicitly empty".
-func (f *FlagSet) Changed(name string) bool { return f.changed[name] }
+func (f *FlagSet) Changed(name string) bool {
+	if idx, ok := f.schema.index[name]; ok {
+		return f.slots[idx].changed
+	}
+	return false
+}
 
-// Parse parses the arguments. Boolean flags may appear anywhere and never
-// consume the next argument; a value flag takes the next argument only when it
-// is not a known flag, otherwise it reports a missing value.
+// Parse parses command-line arguments against the registered flag definitions.
 func (f *FlagSet) Parse(args []string) error {
-	for index := 0; index < len(args); index++ {
-		arg := args[index]
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch {
 		case arg == "--":
-			f.positionals = append(f.positionals, args[index+1:]...)
+			f.positionals = append(f.positionals, args[i+1:]...)
 			return nil
 		case arg == "-h" || arg == "--help":
 			f.help = true
@@ -151,68 +164,57 @@ func (f *FlagSet) Parse(args []string) error {
 			f.positionals = append(f.positionals, arg)
 			continue
 		}
-		name, inline, hasInline := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-		def, known := f.defs[name]
+		name, inline, hasInline := strings.Cut(arg[2:], "=")
+		idx, known := f.schema.index[name]
 		if !known {
 			return usageError("cli.usage", "unknown_flag", map[string]any{"flag": "--" + name})
 		}
-		f.changed[name] = true
+		def, slot := f.schema.defs[idx], &f.slots[idx]
+		slot.changed = true
 		if def.Kind == FlagBool {
 			if !hasInline {
-				f.bools[name] = true
+				slot.bval = true
 				continue
 			}
 			parsed, err := strconv.ParseBool(inline)
 			if err != nil {
 				return usageError("cli.usage", "invalid_flag_value", map[string]any{"flag": "--" + name})
 			}
-			f.bools[name] = parsed
+			slot.bval = parsed
 			continue
 		}
 		value := inline
 		if !hasInline {
-			if index+1 >= len(args) || f.isKnownFlag(args[index+1]) {
+			if i+1 >= len(args) || f.isKnownFlag(args[i+1]) {
 				return usageError("cli.usage", "missing_flag_value", map[string]any{"flag": "--" + name})
 			}
-			value = args[index+1]
-			index++
+			i++
+			value = args[i]
 		}
-		switch def.Kind {
-		case FlagInt:
-			if _, err := strconv.Atoi(value); err != nil {
-				return usageError("cli.usage", "invalid_flag_value", map[string]any{"flag": "--" + name})
-			}
-		case FlagDuration:
-			if _, err := time.ParseDuration(value); err != nil {
-				return usageError("cli.usage", "invalid_flag_value", map[string]any{"flag": "--" + name})
-			}
+		if (def.Kind == FlagInt && invalidInt(value)) || (def.Kind == FlagDuration && invalidDur(value)) {
+			return usageError("cli.usage", "invalid_flag_value", map[string]any{"flag": "--" + name})
 		}
-		f.values[name] = value
-		if f.repeatable[name] {
-			f.multi[name] = append(f.multi[name], value)
+		slot.val = value
+		if f.isRepeatable(idx) {
+			slot.multi = append(slot.multi, value)
 		}
 	}
-	// Fill in defaults for flags not explicitly provided.
-	for name, def := range f.defs {
-		if f.changed[name] {
+	for idx, def := range f.schema.defs {
+		if f.slots[idx].changed || def.Default == "" {
 			continue
 		}
-		switch def.Kind {
-		case FlagBool:
-			f.bools[name] = def.Default == "true"
-		case FlagString:
-			f.values[name] = def.Default
-		case FlagInt, FlagDuration:
-			f.values[name] = def.Default
+		if def.Kind == FlagBool {
+			f.slots[idx].bval = def.Default == "true"
+		} else {
+			f.slots[idx].val = def.Default
 		}
 	}
 	return nil
 }
 
-// isKnownFlag reports whether the next argument is a known flag of this
-// command, so `--other` is not taken as the previous flag's value (a real
-// missing-value error is easier to diagnose than silently swallowing an
-// argument).
+func invalidInt(s string) bool { _, err := strconv.Atoi(s); return err != nil }
+func invalidDur(s string) bool { _, err := time.ParseDuration(s); return err != nil }
+
 func (f *FlagSet) isKnownFlag(arg string) bool {
 	if arg == "--" {
 		return true
@@ -220,18 +222,15 @@ func (f *FlagSet) isKnownFlag(arg string) bool {
 	if !strings.HasPrefix(arg, "--") {
 		return false
 	}
-	name, _, _ := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
-	_, known := f.defs[name]
+	name, _, _ := strings.Cut(arg[2:], "=")
+	_, known := f.schema.index[name]
 	return known
 }
 
-// UsageError is a usage error: a stable code (cli.*) plus details, used for
-// JSON output and exit code 2.
+// UsageError represents a local CLI usage or validation failure (exit code 2).
 type UsageError struct {
-	Code    string
-	Reason  string
-	Details map[string]any
-	Message string
+	Code, Reason, Message string
+	Details               map[string]any
 }
 
 func (e *UsageError) Error() string {
