@@ -131,11 +131,26 @@ func mapDBErr(err error, code v1.ErrorCode) error {
 }
 
 func (d deps) withTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
-	return mapDBErr(sqlkit.WithTx(ctx, d.pool, fn), v1.ErrUnavailable)
+	ran := false
+	err := sqlkit.WithTx(ctx, d.pool, func(tx pgx.Tx) error {
+		ran = true
+		return fn(tx)
+	})
+	if ran {
+		return mapDBErr(err, v1.ErrInternal)
+	}
+	return mapDBErr(err, v1.ErrUnavailable)
 }
 
 func withTxValue[T any](ctx context.Context, d deps, fn func(tx pgx.Tx) (T, error)) (T, error) {
-	val, err := sqlkit.WithTxValue(ctx, d.pool, fn)
+	ran := false
+	val, err := sqlkit.WithTxValue(ctx, d.pool, func(tx pgx.Tx) (T, error) {
+		ran = true
+		return fn(tx)
+	})
+	if ran {
+		return val, mapDBErr(err, v1.ErrInternal)
+	}
 	return val, mapDBErr(err, v1.ErrUnavailable)
 }
 

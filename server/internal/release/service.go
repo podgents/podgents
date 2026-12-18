@@ -250,14 +250,13 @@ func isUUID(value string) bool {
 }
 
 func uniqueUUIDs(values []string) []string {
-	unique := sqlkit.UniqueNonEmpty(values)
-	out := make([]string, 0, len(unique))
-	for _, value := range unique {
-		if isUUID(value) {
-			out = append(out, value)
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if canon, ok := sqlkit.CanonicalUUID(value); ok {
+			out = append(out, canon)
 		}
 	}
-	return out
+	return sqlkit.UniqueNonEmpty(out)
 }
 
 func marshaled(value any) []byte {

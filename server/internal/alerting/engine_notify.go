@@ -88,7 +88,9 @@ func (e *Engine) dispatchEventNotification(ctx context.Context, rule Rule, ev Ev
 				rule.WorkspaceID, ev.ID, ch.ID, ch.ChannelType, optionalUUID(uid), status, errText, now)
 		}
 	}
-	_ = sqlkit.ExecBatch(ctx, e.pool, &deliveryBatch)
+	if err := sqlkit.ExecBatchBestEffort(ctx, e.pool, &deliveryBatch); err != nil {
+		e.logger.Warn("alert_delivery_record_failed", "workspace_id", rule.WorkspaceID, "event_id", ev.ID, "error", err)
+	}
 
 	if dispatchedAny && !resolved {
 		_, _ = e.pool.Exec(ctx, `

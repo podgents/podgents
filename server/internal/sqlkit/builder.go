@@ -3,6 +3,8 @@ package sqlkit
 import (
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // UpdateBuilder constructs parameterized PostgreSQL UPDATE statements with automatic $N argument numbering.
@@ -161,6 +163,15 @@ func (w *WhereBuilder) Conds() string {
 // Args returns the bound argument slice.
 func (w *WhereBuilder) Args() []any {
 	return w.args
+}
+
+// CanonicalUUID parses s and returns its canonical lowercase hyphenated UUID string.
+func CanonicalUUID(s string) (string, bool) {
+	parsed, err := uuid.Parse(strings.TrimSpace(s))
+	if err != nil {
+		return "", false
+	}
+	return parsed.String(), true
 }
 
 // UniqueNonEmpty trims and deduplicates strings while preserving first-seen order for batch ANY($1) queries.

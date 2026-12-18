@@ -109,15 +109,8 @@ func (s *Service) queueBuiltinRuleInserts(batch *pgx.Batch, workspaceID, scopeKi
 }
 
 func (s *Service) execProvisionBatch(ctx context.Context, batch *pgx.Batch, workspaceID, scopeKind, scopeID string) {
-	if batch.Len() == 0 {
-		return
-	}
-	br := s.pool.SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
-	for range batch.Len() {
-		if _, err := br.Exec(); err != nil {
-			s.logger.Debug("alert_provision_builtin_failed", "workspace_id", workspaceID, "scope_kind", scopeKind, "scope_id", scopeID, "error", err)
-		}
+	if err := sqlkit.ExecBatchBestEffort(ctx, s.pool, batch); err != nil {
+		s.logger.Warn("alert_provision_builtin_failed", "workspace_id", workspaceID, "scope_kind", scopeKind, "scope_id", scopeID, "error", err)
 	}
 }
 

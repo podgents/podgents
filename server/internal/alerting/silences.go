@@ -159,7 +159,7 @@ func (s *Service) CreateSilence(ctx context.Context, workspaceID, actorKind, act
 	}
 	matchersJSON := sqlkit.MarshalJSONOr(sanitizeMatchers(in.Matchers), []byte("[]"))
 
-	created, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Silence, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Silence, error) {
 		var sl Silence
 		var rawM []byte
 		err := tx.QueryRow(ctx, `
@@ -202,7 +202,6 @@ func (s *Service) CreateSilence(ctx context.Context, workspaceID, actorKind, act
 		})
 		return sl, nil
 	})
-	return created, mapAPIError(err, v1.ErrInternal)
 }
 
 // ExpireSilence immediately ends an active silence.
@@ -211,7 +210,7 @@ func (s *Service) ExpireSilence(ctx context.Context, workspaceID, silenceID, act
 		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "silence_id"})
 	}
 	now := s.now()
-	return mapAPIError(sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.withTx(ctx, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
 			UPDATE alert_silences SET expired_early_at = coalesce(expired_early_at, $3), updated_at = $3
 			WHERE workspace_id = $1 AND id = $2`, workspaceID, silenceID, now)
@@ -227,7 +226,7 @@ func (s *Service) ExpireSilence(ctx context.Context, workspaceID, silenceID, act
 			RequestID: meta.RequestID, TraceID: meta.TraceID,
 		})
 		return nil
-	}), v1.ErrInternal)
+	})
 }
 
 func silenceStatus(sl Silence, now time.Time) string {

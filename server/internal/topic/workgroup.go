@@ -77,11 +77,11 @@ func (s *GroupService) loadGroup(ctx context.Context, q sqlkit.Querier, workspac
 	if err != nil {
 		return Group{}, mapDBErr(err, v1.ErrUnavailable)
 	}
-	membersByGroup, err := loadGroupMembers(ctx, q, workspaceID, []string{groupID}, viewerID)
+	membersByGroup, err := loadGroupMembers(ctx, q, workspaceID, []string{item.ID}, viewerID)
 	if err != nil {
 		return Group{}, err
 	}
-	item.Members = membersByGroup[groupID]
+	item.Members = membersByGroup[item.ID]
 	if item.Members == nil {
 		item.Members = []GroupMember{}
 	}

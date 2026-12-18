@@ -309,6 +309,12 @@ func (s *Service) selectSlotForMachineCachedTx(ctx context.Context, tx pgx.Tx, m
 			WHERE workspace_id = $1 AND id = $2`, m.WorkspaceID, agentID); err != nil {
 			return "", false, v1.NewAPIError(v1.ErrInternal, nil)
 		}
+		if cache != nil {
+			if entry, ok := cache.Pools[agentID]; ok {
+				entry.RRCursor++
+				cache.Pools[agentID] = entry
+			}
+		}
 	}
 	return chosen.Slot.ID, true, nil
 }

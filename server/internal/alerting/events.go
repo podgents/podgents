@@ -224,7 +224,7 @@ func (s *Service) TransitionEvent(ctx context.Context, workspaceID, eventID, act
 	actorName := s.lookupUserName(ctx, actorID)
 	now := s.now()
 
-	err := sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
 		var currentState, ruleID, fingerprint string
 		err := tx.QueryRow(ctx, `
 			SELECT state, coalesce(rule_id::text, ''), fingerprint
@@ -312,7 +312,7 @@ func (s *Service) TransitionEvent(ctx context.Context, workspaceID, eventID, act
 		return nil
 	})
 	if err != nil {
-		return EventDetail{}, mapAPIError(err, v1.ErrInternal)
+		return EventDetail{}, err
 	}
 	return s.GetEventDetail(ctx, workspaceID, eventID)
 }

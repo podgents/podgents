@@ -332,7 +332,12 @@ func (s *Service) clusterEndpointReasons(ctx context.Context, workspaceID string
 		return reasons
 	}
 	for _, id := range clusterIDs {
-		reason, ok := found[id]
+		canon, ok := sqlkit.CanonicalUUID(id)
+		if !ok {
+			reasons[id] = "target_not_found"
+			continue
+		}
+		reason, ok := found[canon]
 		if !ok {
 			reasons[id] = "target_not_found"
 			continue

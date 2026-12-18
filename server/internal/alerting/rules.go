@@ -123,7 +123,7 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, actorKind, actorI
 	labelsJSON := sqlkit.MarshalJSONOr(norm.Labels, []byte("{}"))
 	annJSON := sqlkit.MarshalJSONOr(norm.Annotations, []byte("{}"))
 
-	created, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Rule, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Rule, error) {
 		r, err := sqlkit.QueryOne(ctx, tx, `
 			INSERT INTO alert_rules (
 				workspace_id, name, description, scope_kind, scope_id, is_builtin, builtin_key, preset_id,
@@ -155,7 +155,6 @@ func (s *Service) CreateRule(ctx context.Context, workspaceID, actorKind, actorI
 		}
 		return r, nil
 	})
-	return created, mapAPIError(err, v1.ErrInternal)
 }
 
 // UpdateRule updates an existing custom or built-in alert rule. Built-in rules keep their scope binding and built-in status.
@@ -179,7 +178,7 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, ruleID, actorKind
 	labelsJSON := sqlkit.MarshalJSONOr(norm.Labels, []byte("{}"))
 	annJSON := sqlkit.MarshalJSONOr(norm.Annotations, []byte("{}"))
 
-	updated, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Rule, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Rule, error) {
 		r, err := sqlkit.QueryOneOrNotFound(ctx, tx, v1.NewAPIError(v1.ErrNotFound, nil), `
 			UPDATE alert_rules
 			SET name = $3, description = $4, scope_kind = $5, scope_id = $6,
@@ -218,7 +217,6 @@ func (s *Service) UpdateRule(ctx context.Context, workspaceID, ruleID, actorKind
 		}
 		return r, nil
 	})
-	return updated, mapAPIError(err, v1.ErrInternal)
 }
 
 // ToggleRule enables or disables a rule without rewriting other fields.
@@ -226,7 +224,7 @@ func (s *Service) ToggleRule(ctx context.Context, workspaceID, ruleID, actorKind
 	if _, err := uuid.Parse(ruleID); err != nil {
 		return Rule{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "rule_id"})
 	}
-	updated, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Rule, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Rule, error) {
 		r, err := sqlkit.QueryOneOrNotFound(ctx, tx, v1.NewAPIError(v1.ErrNotFound, nil), `
 			UPDATE alert_rules
 			SET enabled = $3, updated_by = $4, updated_at = now()
@@ -251,7 +249,6 @@ func (s *Service) ToggleRule(ctx context.Context, workspaceID, ruleID, actorKind
 		})
 		return r, nil
 	})
-	return updated, mapAPIError(err, v1.ErrInternal)
 }
 
 // ResetBuiltinRule restores a built-in rule's threshold, severity, and evaluation parameters to its catalog defaults.
@@ -302,7 +299,7 @@ func (s *Service) DeleteRule(ctx context.Context, workspaceID, ruleID, actorKind
 	if _, err := uuid.Parse(ruleID); err != nil {
 		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "rule_id"})
 	}
-	return mapAPIError(sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.withTx(ctx, func(tx pgx.Tx) error {
 		isBuiltin, err := sqlkit.QueryScalar[bool](ctx, tx,
 			`SELECT is_builtin FROM alert_rules WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
 			workspaceID, ruleID)
@@ -326,7 +323,7 @@ func (s *Service) DeleteRule(ctx context.Context, workspaceID, ruleID, actorKind
 			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		return nil
-	}), v1.ErrInternal)
+	})
 }
 
 // resolveRuleActiveEventsTx resolves any active alert events and clears pending states when a rule is disabled or deleted.

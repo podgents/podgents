@@ -157,12 +157,16 @@ func (s *Service) SetBuildTarget(ctx context.Context, workspaceID, actorID strin
 	if err != nil {
 		return BuildTarget{}, err
 	}
-	ids := sqlkit.UniqueNonEmpty(in.MachineIDs)
-	for _, id := range ids {
-		if _, err := uuid.Parse(id); err != nil {
+	rawIDs := sqlkit.UniqueNonEmpty(in.MachineIDs)
+	ids := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
 			return BuildTarget{}, errInvalid("machine_id", "invalid_uuid")
 		}
+		ids = append(ids, parsed.String())
 	}
+	ids = sqlkit.UniqueNonEmpty(ids)
 	if err := s.runTx(ctx, func(tx pgx.Tx) error {
 		if len(ids) > 0 {
 			found, err := sqlkit.QueryMap(ctx, tx, `

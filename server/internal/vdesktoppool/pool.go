@@ -250,5 +250,7 @@ func (s *Service) reconcileReportedInstances(ctx context.Context, workspaceID, m
 			WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND state = 'running'`,
 			workspaceID, staleRunningIDs, v1.VirtualDesktopStateSleeping, now)
 	}
-	_ = sqlkit.ExecBatch(ctx, s.pool, batch)
+	if err := sqlkit.ExecBatchBestEffort(ctx, s.pool, batch); err != nil {
+		s.logger.Warn("vdesktop_pool_reconcile_batch_failed", "workspace_id", workspaceID, "machine_id", machineID, "error", err.Error())
+	}
 }

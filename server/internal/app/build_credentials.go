@@ -87,11 +87,18 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 	if len(ids) == 0 {
 		return out, nil
 	}
+	canonByRaw := make(map[string]string, len(ids))
+	canonIDs := make([]string, 0, len(ids))
 	for _, connectionID := range ids {
-		if _, err := uuid.Parse(connectionID); err != nil {
+		parsed, err := uuid.Parse(connectionID)
+		if err != nil {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "registry_connection_id", "reason": "invalid_uuid"})
 		}
+		canon := parsed.String()
+		canonByRaw[connectionID] = canon
+		canonIDs = append(canonIDs, canon)
 	}
+	canonIDs = sqlkit.UniqueNonEmpty(canonIDs)
 	conns, err := sqlkit.QueryMap(ctx, s.pool, `
 		SELECT id::text, endpoint, config, secret_id::text FROM connections
 		WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND kind = 'registry' AND deleted_at IS NULL`,
@@ -100,7 +107,7 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 			var r connectionRow
 			err := row.Scan(&id, &r.endpoint, &r.config, &r.secretID)
 			return id, r, err
-		}, workspaceID, ids)
+		}, workspaceID, canonIDs)
 	if err != nil {
 		return nil, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
 			"reason": "registry_credential_unavailable", "connection_id": ids[0], "detail": err.Error(),
@@ -117,8 +124,9 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 		cleared    *time.Time
 	}
 	secrets := map[string]secretCipher{}
+	var secretLoadErr error
 	if uniqueSecretIDs := sqlkit.UniqueNonEmpty(secretIDs); len(uniqueSecretIDs) > 0 && s.vault != nil {
-		if loaded, sErr := sqlkit.QueryMap(ctx, s.pool, `
+		loaded, sErr := sqlkit.QueryMap(ctx, s.pool, `
 			SELECT id::text, ciphertext, cleared_at FROM secrets
 			WHERE workspace_id = $1 AND id = ANY($2::uuid[])`,
 			func(row sqlkit.Scanner) (string, secretCipher, error) {
@@ -126,7 +134,10 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 				var sc secretCipher
 				err := row.Scan(&id, &sc.ciphertext, &sc.cleared)
 				return id, sc, err
-			}, workspaceID, uniqueSecretIDs); sErr == nil {
+			}, workspaceID, uniqueSecretIDs)
+		if sErr != nil {
+			secretLoadErr = sErr
+		} else {
 			secrets = loaded
 		}
 	}
@@ -136,7 +147,7 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 		})
 	}
 	for _, connectionID := range ids {
-		r, ok := conns[connectionID]
+		r, ok := conns[canonByRaw[connectionID]]
 		if !ok {
 			return nil, credErr(connectionID, "registry connection is not available")
 		}
@@ -150,6 +161,9 @@ func (s *Service) RegistryPullAuths(ctx context.Context, workspaceID string, con
 		}
 		if s.vault == nil {
 			return nil, credErr(connectionID, "secret key not configured")
+		}
+		if secretLoadErr != nil {
+			return nil, credErr(connectionID, secretLoadErr.Error())
 		}
 		sc, ok := secrets[*r.secretID]
 		if !ok {

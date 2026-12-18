@@ -214,6 +214,7 @@ func (e *Engine) EvaluateDueRules(ctx context.Context, now time.Time) {
 		ORDER BY r.last_eval_at NULLS FIRST
 		LIMIT 500`, scanRule, now)
 	if err != nil {
+		e.logger.Warn("alert_due_rules_query_failed", "error", err)
 		return
 	}
 

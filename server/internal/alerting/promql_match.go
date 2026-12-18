@@ -3,6 +3,7 @@ package alerting
 import (
 	"math"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"sync"
@@ -247,6 +248,9 @@ func compileAnchoredRegex(pattern string) (*regexp.Regexp, error) {
 	matchRegexCacheMu.RUnlock()
 	if ok {
 		return cached, nil
+	}
+	if _, err := syntax.Parse(pattern, syntax.Perl); err != nil {
+		return nil, err
 	}
 	re, err := regexp.Compile("^(?:" + pattern + ")$")
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -42,15 +41,20 @@ func normalizeGroupWrite(in *GroupWrite) error {
 		return routing.APIError(err)
 	}
 	in.RoutingRules = rules
-	for _, agentID := range in.Members {
-		if _, err := uuid.Parse(agentID); err != nil {
+	for i, agentID := range in.Members {
+		parsed, ok := sqlkit.CanonicalUUID(agentID)
+		if !ok {
 			return invalid("members", "invalid_agent_id")
 		}
+		in.Members[i] = parsed
 	}
+	in.Members = dedupeStrings(in.Members)
 	if in.FirstHandlerAgentID != "" {
-		if _, err := uuid.Parse(in.FirstHandlerAgentID); err != nil {
+		parsed, ok := sqlkit.CanonicalUUID(in.FirstHandlerAgentID)
+		if !ok {
 			return invalid("members", "invalid_agent_id")
 		}
+		in.FirstHandlerAgentID = parsed
 	}
 	value, err := avatar.Parse(avatar.KindGroup, in.Avatar)
 	if err != nil {
@@ -104,11 +108,21 @@ func (s *GroupService) validateGroupAutomations(ctx context.Context, tx pgx.Tx, 
 	rawIDs := make([]string, 0)
 	for _, rule := range rules {
 		if rule.Then.Action == routing.ActionAutomation {
-			rawIDs = append(rawIDs, rule.Then.AutomationID)
+			if canon, ok := sqlkit.CanonicalUUID(rule.Then.AutomationID); ok {
+				rawIDs = append(rawIDs, canon)
+			}
 		}
 	}
 	ids := sqlkit.UniqueNonEmpty(rawIDs)
 	if len(ids) == 0 {
+		for _, rule := range rules {
+			if rule.Then.Action == routing.ActionAutomation {
+				return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
+					"field": "routing_rules", "reason": "automation_unavailable",
+					"automation_id": rule.Then.AutomationID,
+				})
+			}
+		}
 		return nil
 	}
 	validIDs, err := sqlkit.QueryScalars[string](ctx, tx, `
@@ -128,7 +142,11 @@ func (s *GroupService) validateGroupAutomations(ctx context.Context, tx pgx.Tx, 
 		valid[id] = true
 	}
 	for _, rule := range rules {
-		if rule.Then.Action == routing.ActionAutomation && !valid[rule.Then.AutomationID] {
+		if rule.Then.Action != routing.ActionAutomation {
+			continue
+		}
+		canon, ok := sqlkit.CanonicalUUID(rule.Then.AutomationID)
+		if !ok || !valid[canon] {
 			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 				"field": "routing_rules", "reason": "automation_unavailable",
 				"automation_id": rule.Then.AutomationID,

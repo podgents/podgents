@@ -49,6 +49,12 @@ func WithTxValue[T any](ctx context.Context, b Beginner, fn func(tx pgx.Tx) (T, 
 	return value, nil
 }
 
+// BatchQuerier combines Querier and BatchSender for best-effort batch execution with per-statement fallback.
+type BatchQuerier interface {
+	Querier
+	BatchSender
+}
+
 // ExecBatch sends a pgx.Batch and executes every queued statement, returning the first error encountered.
 func ExecBatch(ctx context.Context, s BatchSender, batch *pgx.Batch) error {
 	if batch == nil || batch.Len() == 0 {
@@ -63,4 +69,26 @@ func ExecBatch(ctx context.Context, s BatchSender, batch *pgx.Batch) error {
 		}
 	}
 	return br.Close()
+}
+
+// ExecBatchBestEffort runs a batch in one round-trip and, on error, replays each statement independently
+// so a single failing row does not roll back unrelated statements in pgx's implicit batch transaction.
+func ExecBatchBestEffort(ctx context.Context, q BatchQuerier, batch *pgx.Batch) error {
+	if batch == nil || batch.Len() == 0 {
+		return nil
+	}
+	batchErr := ExecBatch(ctx, q, batch)
+	if batchErr == nil {
+		return nil
+	}
+	var firstErr error
+	for _, qq := range batch.QueuedQueries {
+		if _, err := q.Exec(ctx, qq.SQL, qq.Arguments...); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return batchErr
 }

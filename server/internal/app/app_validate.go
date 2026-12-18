@@ -237,12 +237,14 @@ func normalizeProjectIDs(ids []string) ([]string, error) {
 		if id == "" {
 			continue
 		}
-		if _, err := uuid.Parse(id); err != nil {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
 			return nil, errInvalid("project_ids", "invalid_uuid")
 		}
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
+		canon := parsed.String()
+		if !seen[canon] {
+			seen[canon] = true
+			out = append(out, canon)
 		}
 	}
 	return out, nil
@@ -327,11 +329,15 @@ func validateConnectionsBatchTx(ctx context.Context, q sqlkit.Querier, workspace
 	if len(ids) == 0 {
 		return nil
 	}
+	canonIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if _, err := uuid.Parse(id); err != nil {
+		parsed, err := uuid.Parse(id)
+		if err != nil {
 			return errInvalid(field, "invalid_uuid")
 		}
+		canonIDs = append(canonIDs, parsed.String())
 	}
+	canonIDs = sqlkit.UniqueNonEmpty(canonIDs)
 	found, err := sqlkit.QueryMap(ctx, q, `
 		SELECT id::text, kind FROM connections
 		WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND deleted_at IS NULL`,
@@ -339,11 +345,11 @@ func validateConnectionsBatchTx(ctx context.Context, q sqlkit.Querier, workspace
 			var id, foundKind string
 			err := s.Scan(&id, &foundKind)
 			return id, foundKind, err
-		}, workspaceID, ids)
+		}, workspaceID, canonIDs)
 	if err != nil {
 		return errUnavailable("")
 	}
-	for _, id := range ids {
+	for _, id := range canonIDs {
 		foundKind, ok := found[id]
 		if !ok {
 			return errInvalid(field, "connection_not_found")

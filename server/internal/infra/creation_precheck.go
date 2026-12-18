@@ -210,8 +210,8 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 	// Batch-load all candidate machines in a single query to avoid N+1 per-machine lookups.
 	validMachineIDs := make([]string, 0, len(in.Machines))
 	for _, machine := range in.Machines {
-		if isUUID(machine.MachineID) {
-			validMachineIDs = append(validMachineIDs, machine.MachineID)
+		if canon, ok := sqlkit.CanonicalUUID(machine.MachineID); ok {
+			validMachineIDs = append(validMachineIDs, canon)
 		}
 	}
 	machineMap := map[string]precheckMachineRow{}
@@ -237,13 +237,14 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 	steps := make([]stepSpec, 0, len(in.Machines))
 	targetMachines := make([]map[string]any, 0, len(in.Machines))
 	for index, machine := range in.Machines {
-		if !isUUID(machine.MachineID) {
+		canonID, ok := sqlkit.CanonicalUUID(machine.MachineID)
+		if !ok {
 			return PrecheckResult{}, errInvalid(fmt.Sprintf("machines[%d].machine_id", index), "invalid_uuid")
 		}
-		if seen[machine.MachineID] {
+		if seen[canonID] {
 			return PrecheckResult{}, errInvalid("machines", "duplicate_machine")
 		}
-		seen[machine.MachineID] = true
+		seen[canonID] = true
 		role := strings.TrimSpace(machine.Role)
 		if role == "" {
 			role = "worker"
@@ -254,7 +255,7 @@ func (s *Service) PrecheckClusterCreation(ctx context.Context, workspaceID, acto
 		if role == "control_plane" {
 			controlPlanes++
 		}
-		row, exists := machineMap[machine.MachineID]
+		row, exists := machineMap[canonID]
 		if !exists {
 			return PrecheckResult{}, v1.NewAPIError(v1.ErrPrecheckFailed, map[string]any{
 				"reason": "machine_not_found", "machine_id": machine.MachineID,

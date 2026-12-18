@@ -312,12 +312,15 @@ func (s *Service) validateMentions(ctx context.Context, tx pgx.Tx, topic topicRo
 	if len(mentions) == 0 {
 		return nil
 	}
-	for _, mention := range mentions {
-		if _, err := uuid.Parse(mention); err != nil {
+	canonical := make([]string, len(mentions))
+	for i, mention := range mentions {
+		parsed, ok := sqlkit.CanonicalUUID(mention)
+		if !ok {
 			return invalid("mentions", "invalid_mention_id")
 		}
+		canonical[i] = parsed
 	}
-	unique := sqlkit.UniqueNonEmpty(mentions)
+	unique := sqlkit.UniqueNonEmpty(canonical)
 	foundAgents, err := sqlkit.QueryScalars[string](ctx, tx, `
 		SELECT id::text FROM agents
 		WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND deleted_at IS NULL`,
@@ -355,14 +358,15 @@ func (s *Service) validateMentions(ctx context.Context, tx pgx.Tx, topic topicRo
 	if err != nil {
 		return err
 	}
-	for _, mention := range mentions {
-		if agentSet[mention] {
-			if !agentParticipants[mention] {
+	for i, mention := range mentions {
+		canon := canonical[i]
+		if agentSet[canon] {
+			if !agentParticipants[canon] {
 				return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 					"field": "mentions", "reason": "agent_not_participant", "agent_id": mention,
 				})
 			}
-		} else if !activeUsers[mention] {
+		} else if !activeUsers[canon] {
 			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 				"field": "mentions", "reason": "mention_not_member", "user_id": mention,
 			})

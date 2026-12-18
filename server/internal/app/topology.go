@@ -285,11 +285,14 @@ func (s *Service) validateServiceLinks(ctx context.Context, q sqlkit.Querier, wo
 	seen := make(map[string]bool, len(links))
 	targetIDs := make([]string, 0, len(links))
 	for _, item := range links {
-		targetID := strings.TrimSpace(item.AppID)
-		if _, err := uuid.Parse(targetID); err != nil {
+		parsed, err := uuid.Parse(strings.TrimSpace(item.AppID))
+		if err != nil {
 			return nil, errInvalid("service_links.app_id", "invalid_uuid")
 		}
-		if targetID == appID {
+		targetID := parsed.String()
+		if canonAppID, ok := sqlkit.CanonicalUUID(appID); ok && targetID == canonAppID {
+			return nil, errInvalid("service_links.app_id", "cannot_link_self")
+		} else if targetID == appID {
 			return nil, errInvalid("service_links.app_id", "cannot_link_self")
 		}
 		comp := strings.ToLower(strings.TrimSpace(item.ComponentName))

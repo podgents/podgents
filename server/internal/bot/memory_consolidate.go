@@ -164,7 +164,9 @@ func (s *Service) maintainDecayedMemories(ctx context.Context) error {
 				err := sc.Scan(&p[0], &p[1])
 				return p, err
 			}, wsIDs, agIDs, entryIDs, now)
-		if aErr == nil {
+		if aErr != nil {
+			s.logger.Warn("bot_memory_decay_archive_failed", "count", len(entryIDs), "error", aErr)
+		} else {
 			for _, bp := range archivedBots {
 				touchedBots[bp[0]+":"+bp[1]] = bp
 			}

@@ -195,7 +195,7 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 	}
 	cfgJSON := sqlkit.MarshalJSONOr(cfg, []byte("{}"))
 
-	ch, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Channel, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Channel, error) {
 		created, err := s.scanChannel(tx.QueryRow(ctx, `
 			INSERT INTO alert_channels (workspace_id, name, channel_type, enabled, is_default, config, secret_ciphertext, has_secrets, created_by)
 			VALUES ($1, $2, $3, $4, false, $5, $6, $7, $8)
@@ -214,7 +214,6 @@ func (s *Service) CreateChannel(ctx context.Context, workspaceID, actorKind, act
 		}
 		return created, nil
 	})
-	return ch, mapAPIError(err, v1.ErrInternal)
 }
 
 // UpdateChannel updates an alert notification channel's name, enabled flag, configuration, and encrypted secrets.
@@ -222,7 +221,7 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 	if _, err := uuid.Parse(channelID); err != nil {
 		return Channel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
 	}
-	ch, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (Channel, error) {
+	return withTxValue(ctx, s, func(tx pgx.Tx) (Channel, error) {
 		var existingType, existingName string
 		var existingEnabled bool
 		var existingRawCfg, existingCipher []byte
@@ -308,7 +307,6 @@ func (s *Service) UpdateChannel(ctx context.Context, workspaceID, channelID, act
 		}
 		return updated, nil
 	})
-	return ch, mapAPIError(err, v1.ErrInternal)
 }
 
 // DeleteChannel removes a non-built-in alert notification channel.
@@ -316,7 +314,7 @@ func (s *Service) DeleteChannel(ctx context.Context, workspaceID, channelID, act
 	if _, err := uuid.Parse(channelID); err != nil {
 		return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "channel_id"})
 	}
-	return mapAPIError(sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.withTx(ctx, func(tx pgx.Tx) error {
 		var channelType string
 		var isDefault bool
 		err := tx.QueryRow(ctx, `
@@ -340,7 +338,7 @@ func (s *Service) DeleteChannel(ctx context.Context, workspaceID, channelID, act
 			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
 		return nil
-	}), v1.ErrInternal)
+	})
 }
 
 // TestChannel delivers a synthetic test notification through a configured alert channel.

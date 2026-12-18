@@ -126,7 +126,9 @@ func (s *Service) ReapIdle(ctx context.Context) int {
 		toRemove = append(toRemove, c)
 	}
 	if touchBatch.Len() > 0 {
-		_ = sqlkit.ExecBatch(ctx, s.pool, touchBatch)
+		if err := sqlkit.ExecBatchBestEffort(ctx, s.pool, touchBatch); err != nil {
+			s.logger.Warn("vdesktop_pool_reap_touch_failed", "error", err.Error())
+		}
 	}
 
 	reaped := 0

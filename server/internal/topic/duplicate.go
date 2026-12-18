@@ -57,7 +57,9 @@ func (s *GroupService) duplicableRules(ctx context.Context, workspaceID, actorUs
 	rawIDs := make([]string, 0)
 	for _, rule := range rules {
 		if rule.Then.Action == routing.ActionAutomation {
-			rawIDs = append(rawIDs, rule.Then.AutomationID)
+			if canon, ok := sqlkit.CanonicalUUID(rule.Then.AutomationID); ok {
+				rawIDs = append(rawIDs, canon)
+			}
 		}
 	}
 	ids := sqlkit.UniqueNonEmpty(rawIDs)
@@ -79,7 +81,10 @@ func (s *GroupService) duplicableRules(ctx context.Context, workspaceID, actorUs
 			usable[id] = true
 		}
 	}
-	out, skipped := filterDuplicableRules(rules, func(id string) bool { return usable[id] })
+	out, skipped := filterDuplicableRules(rules, func(id string) bool {
+		canon, ok := sqlkit.CanonicalUUID(id)
+		return ok && usable[canon]
+	})
 	return out, skipped, nil
 }
 

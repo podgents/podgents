@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -316,6 +317,37 @@ func mapAPIError(err error, fallbackCode v1.ErrorCode) error {
 		return err
 	}
 	return v1.NewAPIError(fallbackCode, nil)
+}
+
+func (s *Service) withTx(ctx context.Context, fn func(tx pgx.Tx) error) error {
+	ran := false
+	err := sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		ran = true
+		return fn(tx)
+	})
+	if err == nil {
+		return nil
+	}
+	if ran {
+		return mapAPIError(err, v1.ErrInternal)
+	}
+	return mapAPIError(err, v1.ErrUnavailable)
+}
+
+func withTxValue[T any](ctx context.Context, s *Service, fn func(tx pgx.Tx) (T, error)) (T, error) {
+	ran := false
+	val, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) (T, error) {
+		ran = true
+		return fn(tx)
+	})
+	if err == nil {
+		return val, nil
+	}
+	var zero T
+	if ran {
+		return zero, mapAPIError(err, v1.ErrInternal)
+	}
+	return zero, mapAPIError(err, v1.ErrUnavailable)
 }
 
 func truncateRunes(s string, maxRunes int) string {

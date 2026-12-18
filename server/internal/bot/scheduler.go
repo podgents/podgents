@@ -59,7 +59,7 @@ func (s *Service) scanDueWakeups(ctx context.Context) error {
 		return err
 	}
 	if err := s.expireDueTakeovers(ctx); err != nil {
-		return err
+		s.logger.Warn("bot_takeover_expire_failed", "error", err)
 	}
 	if err := s.maintainDecayedMemories(ctx); err != nil {
 		s.logger.Warn("bot_memory_maintenance_failed", "error", err)

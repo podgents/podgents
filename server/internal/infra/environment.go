@@ -225,8 +225,8 @@ func (s *Service) CreateEnvironment(ctx context.Context, workspaceID, actorID st
 		// Batch-load cluster states to avoid N+1 validation queries.
 		validClusterIDs := make([]string, 0, len(in.Clusters))
 		for _, entry := range in.Clusters {
-			if isUUID(entry.ClusterID) {
-				validClusterIDs = append(validClusterIDs, entry.ClusterID)
+			if canon, ok := sqlkit.CanonicalUUID(entry.ClusterID); ok {
+				validClusterIDs = append(validClusterIDs, canon)
 			}
 		}
 		clusterStates := map[string]string{}
@@ -246,14 +246,15 @@ func (s *Service) CreateEnvironment(ctx context.Context, workspaceID, actorID st
 
 		seen := map[string]bool{}
 		for index, entry := range in.Clusters {
-			if !isUUID(entry.ClusterID) {
+			canonID, ok := sqlkit.CanonicalUUID(entry.ClusterID)
+			if !ok {
 				return errInvalid("clusters["+itoa(index)+"].cluster_id", "invalid_uuid")
 			}
-			if seen[entry.ClusterID] {
+			if seen[canonID] {
 				return errInvalid("clusters", "duplicate_cluster")
 			}
-			seen[entry.ClusterID] = true
-			if err := checkClusterDeployableState(entry.ClusterID, clusterStates); err != nil {
+			seen[canonID] = true
+			if err := checkClusterDeployableState(canonID, clusterStates); err != nil {
 				return err
 			}
 			namespace := strings.TrimSpace(entry.Namespace)

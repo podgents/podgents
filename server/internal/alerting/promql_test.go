@@ -50,6 +50,8 @@ func TestValidatePromQLAndPrimaryMetric(t *testing.T) {
 		"rate(cpu_usage_active[5x])",
 		"sum by (host (cpu_usage_active)",
 		"cpu_usage_active{host=~\"[invalid\"}",
+		`cpu_usage_active{host=~"foo)(bar"}`,
+		`cpu_usage_active{host=~"a)|^(b"}`,
 	}
 	for _, expr := range invalidCases {
 		if err := ValidatePromQL(expr); err == nil {
@@ -92,6 +94,9 @@ func TestMatchLabelsAndSilence(t *testing.T) {
 	}
 	if MatchLabels(labels, []LabelMatcher{{Key: "pod", Op: "!~", Value: "orders-.*"}}) {
 		t.Fatalf("expected negative regex to reject")
+	}
+	if MatchLabels(map[string]string{"pod": "axxx"}, []LabelMatcher{{Key: "pod", Op: "=~", Value: "a)|^(b"}}) {
+		t.Fatalf("expected unbalanced regex to fail anchored matching")
 	}
 
 	now := time.Now().UTC()
