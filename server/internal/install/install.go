@@ -199,11 +199,19 @@ func New(pool *pgxpool.Pool, opts Options) *Service {
 	return service
 }
 
+func resolveReleaseVersion(opts Options) string {
+	if tag := strings.TrimSpace(opts.ControlplaneVersion); tag != "" {
+		return tag
+	}
+	return strings.TrimSpace(opts.Version)
+}
+
 func newSource(opts Options) (artifactSource, []string) {
 	version := strings.TrimSpace(opts.Version)
 	if version == "" || strings.EqualFold(version, "latest") {
 		return nil, []string{"artifacts.version_missing_or_latest"}
 	}
+	releaseVersion := resolveReleaseVersion(opts)
 	var warnings []string
 	if dir := strings.TrimSpace(opts.LocalDir); dir != "" {
 		return &dirSource{dir: dir, version: version}, warnings
@@ -216,6 +224,7 @@ func newSource(opts Options) (artifactSource, []string) {
 		return &httpMirrorSource{
 			baseURL:        strings.TrimRight(rawBaseURL, "/"),
 			version:        version,
+			releaseVersion: releaseVersion,
 			client:         opts.HTTPClient,
 			downloadClient: opts.DownloadClient,
 			ttl:            60 * time.Second,
@@ -236,6 +245,7 @@ func newSource(opts Options) (artifactSource, []string) {
 			repo:           repo,
 			token:          token,
 			version:        version,
+			releaseVersion: releaseVersion,
 			client:         opts.HTTPClient,
 			downloadClient: opts.DownloadClient,
 			apiBase:        "https://api.github.com",

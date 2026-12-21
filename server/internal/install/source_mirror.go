@@ -14,10 +14,11 @@ import (
 )
 
 // httpMirrorSource reads release manifests and tarballs from a static HTTP(S) directory
-// ({base_url}/v{version}/ or flat {base_url}/) and caches verified binaries locally.
+// ({base_url}/v{releaseVersion}/, {base_url}/v{version}/, or flat {base_url}/) and caches verified binaries locally.
 type httpMirrorSource struct {
 	baseURL        string
 	version        string
+	releaseVersion string
 	client         *http.Client
 	downloadClient *http.Client
 	ttl            time.Duration
@@ -56,11 +57,21 @@ func (s *httpMirrorSource) candidateDirs() []string {
 	if base == "" {
 		return nil
 	}
-	versionSuffix := "/v" + url.PathEscape(s.version)
-	if strings.HasSuffix(base, versionSuffix) {
+	releaseVer := strings.TrimSpace(s.releaseVersion)
+	if releaseVer == "" {
+		releaseVer = strings.TrimSpace(s.version)
+	}
+	releaseSuffix := "/v" + url.PathEscape(releaseVer)
+	daemonVer := strings.TrimSpace(s.version)
+	daemonSuffix := "/v" + url.PathEscape(daemonVer)
+	if strings.HasSuffix(base, releaseSuffix) || (daemonVer != "" && strings.HasSuffix(base, daemonSuffix)) {
 		return []string{base}
 	}
-	return []string{base + versionSuffix, base}
+	dirs := []string{base + releaseSuffix}
+	if daemonVer != "" && daemonVer != releaseVer {
+		dirs = append(dirs, base+daemonSuffix)
+	}
+	return append(dirs, base)
 }
 
 func (s *httpMirrorSource) Manifest(ctx context.Context) (Manifest, error) {
@@ -92,6 +103,9 @@ func (s *httpMirrorSource) fetchManifest(ctx context.Context) (Manifest, string,
 		request.Header.Set("User-Agent", "podgents-controlplane")
 		response, err := client.Do(request)
 		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("install_mirror_manifest_failed", "endpoint", endpoint, "error", err.Error())
+			}
 			return Manifest{}, "", errUpstream
 		}
 		if response.StatusCode == http.StatusNotFound {
@@ -100,18 +114,30 @@ func (s *httpMirrorSource) fetchManifest(ctx context.Context) (Manifest, string,
 		}
 		if response.StatusCode != http.StatusOK {
 			_ = response.Body.Close()
+			if s.logger != nil {
+				s.logger.Warn("install_mirror_manifest_failed", "endpoint", endpoint, "status", response.StatusCode)
+			}
 			return Manifest{}, "", errUpstream
 		}
 		data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 		_ = response.Body.Close()
 		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("install_mirror_manifest_failed", "endpoint", endpoint, "error", err.Error())
+			}
 			return Manifest{}, "", errUpstream
 		}
 		manifest, err := ParseManifest(data)
 		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("install_mirror_manifest_invalid", "endpoint", endpoint, "error", err.Error())
+			}
 			return Manifest{}, "", errArtifactUnavailable()
 		}
 		return manifest, dir, nil
+	}
+	if s.logger != nil {
+		s.logger.Warn("install_mirror_manifest_not_found", "dirs", dirs)
 	}
 	return Manifest{}, "", errArtifactUnavailable()
 }
