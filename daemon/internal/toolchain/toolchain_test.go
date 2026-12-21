@@ -936,3 +936,48 @@ func TestRunnerInheritsUserShellPathUnderMinimalGUIEnv(t *testing.T) {
 		seen[entry] = true
 	}
 }
+
+func TestScanLinesDrainedContinuesAfterOversizedLine(t *testing.T) {
+	oversized := strings.Repeat("x", 128*1024)
+	input := "before\n" + oversized + "\n" + `{"type":"agent_settled","aborted":false}` + "\r\ntrailing"
+	type item struct {
+		line      string
+		truncated bool
+	}
+	var got []item
+	scanLinesDrained(strings.NewReader(input), 1024, func(line string, truncated bool) {
+		got = append(got, item{line: line, truncated: truncated})
+	})
+	if len(got) != 4 {
+		t.Fatalf("got %d lines, want 4: %+v", len(got), got)
+	}
+	if got[0].truncated || got[0].line != "before" {
+		t.Fatalf("line 0 = %+v", got[0])
+	}
+	if !got[1].truncated || len(got[1].line) != 1024 {
+		t.Fatalf("line 1 expected truncated len 1024, got truncated=%v len=%d", got[1].truncated, len(got[1].line))
+	}
+	if got[2].truncated || got[2].line != `{"type":"agent_settled","aborted":false}` {
+		t.Fatalf("line 2 = %+v", got[2])
+	}
+	if got[3].truncated || got[3].line != "trailing" {
+		t.Fatalf("line 3 = %+v", got[3])
+	}
+
+	// Verify Run.consume continues past an >16 MiB stdout line and still emits agent_settled completion.
+	bigAgentEnd := `{"type":"agent_end","messages":"` + strings.Repeat("a", maxStdoutLineBytes+1024) + `"}`
+	stream := bigAgentEnd + "\n" + `{"type":"agent_settled","aborted":false}` + "\n"
+	run := newTestRun()
+	run.queue = newEventQueue()
+	run.consume(strings.NewReader(stream), piAdapter{})
+	run.queue.close()
+	var sawCompleted bool
+	for ev := range run.queue.out {
+		if ev.Kind == EventTurnCompleted && ev.RawType == "agent_settled" {
+			sawCompleted = true
+		}
+	}
+	if !sawCompleted {
+		t.Fatal("expected EventTurnCompleted from agent_settled after draining oversized agent_end line")
+	}
+}
