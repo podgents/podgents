@@ -61,6 +61,10 @@ func newSPAHandler(dir string) *spaHandler {
 
 func (h *spaHandler) buildIndex() {
 	cleanDir := filepath.Clean(h.dir)
+	// Resolve symlinks on the root directory because filepath.WalkDir does not follow them.
+	if resolved, err := filepath.EvalSymlinks(cleanDir); err == nil {
+		cleanDir = resolved
+	}
 	var allFiles []string
 	fileSet := make(map[string]struct{})
 	_ = filepath.WalkDir(cleanDir, func(full string, d fs.DirEntry, err error) error {
