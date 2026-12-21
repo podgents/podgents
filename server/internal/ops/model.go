@@ -3,7 +3,7 @@
 package ops
 
 import (
-	"strings"
+	"slices"
 	"time"
 )
 
@@ -44,12 +44,7 @@ func (s ReadScope) Allows(kind, objectID string) bool {
 		if objectID == "" {
 			return len(s.AllowedAppIDs) > 0
 		}
-		for _, id := range s.AllowedAppIDs {
-			if id == objectID {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(s.AllowedAppIDs, objectID)
 	default:
 		return s.AllowInfra
 	}
@@ -75,6 +70,8 @@ const (
 	IncidentFailed           = "failed"
 	IncidentCancelled        = "cancelled"
 )
+
+const activeIncidentStatesSQL = "('queued', 'investigating', 'acting', 'awaiting_approval')"
 
 // isActiveIncidentState reports whether an incident still collects its actions into one outcome.
 func isActiveIncidentState(state string) bool {
@@ -250,29 +247,6 @@ type ActionRecord struct {
 	CreatedAt       time.Time      `json:"created_at"`
 }
 
-// Ops actions cover infrastructure and application operations, plus management of a guarded
-// project. The Go check and the SQL filter both read these lists so they can never diverge.
-var (
-	opsPermissionPrefixes = []string{"infra.", "app."}
-	opsPermissionPoints   = []string{"collab.project.manage"}
-)
-
-// IsOpsPermissionPoint reports whether a permission point operates a guarded object, so the
-// action belongs to the autonomous ops record rather than collaboration.
-func IsOpsPermissionPoint(point string) bool {
-	for _, prefix := range opsPermissionPrefixes {
-		if strings.HasPrefix(point, prefix) {
-			return true
-		}
-	}
-	for _, allowed := range opsPermissionPoints {
-		if point == allowed {
-			return true
-		}
-	}
-	return false
-}
-
 // ActionFilter narrows listed ops action records.
 type ActionFilter struct {
 	AgentID    string
@@ -358,73 +332,4 @@ type ObjectDetailPayload struct {
 	RelevantPoints  []string           `json:"relevant_permissions"`
 	RecentIncidents []Incident         `json:"recent_incidents"`
 	RecentActions   []ActionRecord     `json:"recent_actions"`
-}
-
-// IsValidObjectKind reports whether kind is a supported assignable object kind.
-func IsValidObjectKind(kind string) bool {
-	switch kind {
-	case ObjectMachine, ObjectCluster, ObjectEnvironment, ObjectApp, ObjectProject:
-		return true
-	default:
-		return false
-	}
-}
-
-// RelevantPermissionsForKind returns the curated permission points that govern
-// autonomous maintenance on a given object kind.
-func RelevantPermissionsForKind(kind string) []string {
-	switch kind {
-	case ObjectMachine:
-		return []string{
-			"infra.read",
-			"infra.alert.respond",
-			"infra.machine.collector.configure",
-			"infra.machine.update",
-			"infra.machine.shell",
-			"infra.machine.rename",
-		}
-	case ObjectCluster:
-		return []string{
-			"infra.read",
-			"infra.alert.respond",
-			"infra.node.manage",
-			"infra.cluster.pod_exec",
-			"infra.cluster.adopt",
-			"infra.cluster.create",
-		}
-	case ObjectEnvironment:
-		return []string{
-			"infra.read",
-			"infra.alert.respond",
-			"infra.environment.manage",
-			"infra.ingress.manage",
-			"infra.cert.manage",
-		}
-	case ObjectApp:
-		return []string{
-			"app.read",
-			"app.logs.read",
-			"app.metrics.read",
-			"infra.alert.respond",
-			"app.instance.restart",
-			"app.instance.scale",
-			"app.config.save",
-			"app.release.deploy",
-			"app.release.rollback",
-			"app.release.retry_failed",
-		}
-	case ObjectProject:
-		return []string{
-			"collab.project.read",
-			"collab.project.manage",
-			"infra.alert.respond",
-			"app.read",
-			"app.logs.read",
-			"app.instance.restart",
-			"app.instance.scale",
-			"app.release.rollback",
-		}
-	default:
-		return nil
-	}
 }

@@ -1,33 +1,11 @@
-/*
- * Small motion for the catalog pages: card entrance and work-group handoff lines.
- * Keyframes and parameters match the shared stylesheets,
- * and reduced motion turns them off globally.
- */
+/* Catalog card motion, work-group handoff lines, and module cards/lists. */
 
-.card-stagger > * {
-  animation: rise 0.3s var(--ease) both;
-}
-.card-stagger > *:nth-child(2) {
-  animation-delay: 0.05s;
-}
-.card-stagger > *:nth-child(3) {
-  animation-delay: 0.1s;
-}
-.card-stagger > *:nth-child(4) {
-  animation-delay: 0.15s;
-}
-.card-stagger > *:nth-child(5) {
-  animation-delay: 0.2s;
-}
-.card-stagger > *:nth-child(6) {
-  animation-delay: 0.25s;
-}
-
-@keyframes t08-dash {
-  to {
-    stroke-dashoffset: -24;
-  }
-}
+.card-stagger > * { animation: rise 0.3s var(--ease) both; }
+.card-stagger > *:nth-child(2) { animation-delay: 0.05s; }
+.card-stagger > *:nth-child(3) { animation-delay: 0.1s; }
+.card-stagger > *:nth-child(4) { animation-delay: 0.15s; }
+.card-stagger > *:nth-child(5) { animation-delay: 0.2s; }
+.card-stagger > *:nth-child(6) { animation-delay: 0.25s; }
 
 .flow-canvas {
   position: relative;
@@ -51,86 +29,47 @@
   stroke: var(--sage-300);
   stroke-width: 2;
   stroke-dasharray: 6 6;
-  animation: t08-dash 1.2s linear infinite;
+  animation: dash 1.2s linear infinite;
 }
+.flow-links path.hot { stroke: var(--terra); }
 
-.flow-links path.hot {
-  stroke: var(--terra);
+/* Module cards and create cells share lift and border transitions */
+.module-card,
+.module-create {
+  transition: transform 0.24s var(--spring), border-color 0.2s var(--ease), box-shadow 0.24s var(--ease), background-color 0.2s var(--ease);
 }
+.module-card:hover,
+.module-create:hover { transform: translateY(-2px); border-color: var(--sage-300); }
+.module-create:hover { background-color: var(--surface); box-shadow: 0 8px 22px -12px rgba(20, 32, 27, 0.08); }
+[data-theme="dark"] :is(.module-card, .module-create):hover { border-color: var(--line); }
+[data-theme="dark"] .module-create:hover { background-color: var(--surface-2); }
+.module-card:active,
+.module-create:active { transform: translateY(0); }
 
-/*
- * Module cards (agents, projects, apps, groups, automations, infra):
- * unified with the Console widget surface, lifting smoothly on hover while keeping
- * nested interactive controls independently clickable.
- */
-.module-card {
-  transition:
-    transform 0.24s var(--spring),
-    border-color 0.18s var(--ease),
-    box-shadow 0.24s var(--ease),
-    background-color 0.18s var(--ease);
-}
-.module-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--sage-300);
-}
-[data-theme="dark"] .module-card:hover {
-  border-color: var(--line);
-}
-.module-card:active {
-  transform: translateY(0);
-}
-
-/* Overlay mode: card body passes background clicks through to the z-10 card anchor while elevating inner interactive controls. */
-.module-card-overlay-body {
-  pointer-events: none;
-  position: relative;
-  z-index: 20;
-}
+/* Overlay mode: pass background clicks through to card anchor while keeping controls clickable */
+.module-card-overlay-body { pointer-events: none; position: relative; z-index: 20; }
 .module-card-overlay-body :is(a, button, input, select, textarea, label, summary, [role], [tabindex]:not([tabindex="-1"]), [contenteditable="true"]) {
   pointer-events: auto;
   position: relative;
   z-index: 30;
 }
 
-/* The dashed cell that closes a module grid answers to the same lift as the console cards around it. */
-.module-create {
-  transition:
-    transform 0.24s var(--spring),
-    border-color 0.2s var(--ease),
-    background-color 0.2s var(--ease),
-    box-shadow 0.24s var(--ease);
-}
-.module-create:hover {
-  transform: translateY(-2px);
-  border-color: var(--sage-300);
-  background-color: var(--surface);
-  box-shadow: 0 8px 22px -12px rgba(20, 32, 27, 0.08);
-}
-[data-theme="dark"] .module-create:hover {
-  background-color: var(--surface-2);
-  border-color: var(--line);
-}
-.module-create:active {
-  transform: translateY(0);
-}
-
-/*
- * Module list: Console-matched matte surface with crisp dividers, inset telemetry chips and inline action pills.
- */
+/* Module list rows */
 .module-list {
   background-color: var(--surface);
   border: 1px solid var(--line);
   box-shadow: 0 1px 2px rgba(20, 32, 27, 0.03);
 }
-[data-theme="dark"] .module-list {
-  background-color: var(--surface-2);
-  border: 1px solid var(--line-soft);
-  box-shadow: none;
-}
-.module-list > * + * {
-  border-top: 1px solid var(--line-soft);
-}
+[data-theme="dark"] .module-list { background-color: var(--surface-2); border: 1px solid var(--line-soft); box-shadow: none; }
+.module-list > * + * { border-top: 1px solid var(--line-soft); }
+
+.module-row { transition: background-color 0.16s var(--ease); }
+.module-row:hover { background-color: color-mix(in srgb, var(--surface-2) 85%, var(--surface)); }
+[data-theme="dark"] .module-row:hover { background-color: color-mix(in srgb, var(--surface-3) 70%, var(--surface-2)); }
+.module-row:active { background-color: var(--surface-3); }
+.module-row:hover .module-row-media { transform: scale(1.04); }
+.module-row-footer > .flex-1 { flex: 0 1 auto; }
+
 .module-row-media {
   display: flex;
   width: 40px;
@@ -141,30 +80,8 @@
   border-radius: 12px;
   transition: transform 0.2s var(--spring);
 }
-.module-row:hover .module-row-media {
-  transform: scale(1.04);
-}
-.module-row-media > * {
-  flex: none;
-  transform: scale(0.86);
-}
-.module-row-footer > .flex-1 {
-  flex: 0 1 auto;
-}
-.module-row {
-  transition: background-color 0.16s var(--ease);
-}
-.module-row:hover {
-  background-color: color-mix(in srgb, var(--surface-2) 85%, var(--surface));
-}
-[data-theme="dark"] .module-row:hover {
-  background-color: color-mix(in srgb, var(--surface-3) 70%, var(--surface-2));
-}
-.module-row:active {
-  background-color: var(--surface-3);
-}
+.module-row-media > * { flex: none; transform: scale(0.86); }
 
-/* Identity wash of a detail header: sage from the top, terracotta at the far corner; both swap with the theme. */
 .hero-wash {
   background:
     radial-gradient(90% 150% at 100% 0%, var(--sage-100) 0%, transparent 52%),
@@ -172,35 +89,7 @@
   opacity: 0.7;
 }
 
-/*
- * Editor sheets are narrower than the page: form grids inside them follow the sheet's
- * width, so the same form keeps its two-column rhythm at any window size.
- */
-.sheet-form {
-  container-type: inline-size;
-}
-
+.sheet-form { container-type: inline-size; }
 @container (min-width: 520px) {
-  .sheet-pair {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-/* Dense numeric groups (CPU, memory, probe timings): two columns in a narrow sheet, four in a wide one. */
-@container (min-width: 480px) {
-  .sheet-quad {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 760px) {
-  .sheet-quad {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 560px) {
-  .sheet-split {
-    grid-template-columns: minmax(0, 240px) minmax(0, 1fr);
-  }
+  .sheet-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

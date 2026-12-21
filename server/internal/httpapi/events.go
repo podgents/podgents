@@ -1,146 +1,18 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/events"
 )
 
-// supportsStreaming walks the Unwrap chain to determine whether the underlying
-// ResponseWriter supports per-frame flushing. Middleware wrappers do not
-// implement http.Flusher (otherwise every transport would appear to support
-// streaming), so the real underlying implementation must be inspected.
-func supportsStreaming(w http.ResponseWriter) bool {
-	for {
-		if _, ok := w.(http.Flusher); ok {
-			return true
-		}
-		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
-		if !ok {
-			return false
-		}
-		next := unwrapper.Unwrap()
-		if next == nil || next == w {
-			return false
-		}
-		w = next
-	}
-}
-
-// parseCursor parses the after_sequence query parameter or the SSE
-// Last-Event-ID, defaulting to 0 (replay from the start).
-func parseCursor(r *http.Request) (int64, bool) {
-	raw := r.URL.Query().Get("after_sequence")
-	if raw == "" {
-		raw = r.Header.Get("Last-Event-ID")
-	}
-	if raw == "" {
-		return 0, true
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || value < 0 {
-		return 0, false
-	}
-	return value, true
-}
-
-func parseLimit(r *http.Request, max int) (int, bool) {
-	raw := r.URL.Query().Get("limit")
-	if raw == "" {
-		return 50, true
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 || value > max {
-		return 0, false
-	}
-	return value, true
-}
-
-func (s *Server) topicVisibility() TopicVisibility {
-	if s.TopicVisibility != nil {
-		return s.TopicVisibility
-	}
-	if s.Topics != nil {
-		return s.Topics
-	}
-	return nil
-}
-
-// eventAppID extracts the app identifier associated with an event envelope.
-func eventAppID(envelope v1.EventEnvelope) string {
-	if envelope.Subject.AppID != "" {
-		return envelope.Subject.AppID
-	}
-	if envelope.Type == v1.EventReleaseCreated && len(envelope.Payload) > 0 {
-		var payload struct {
-			AppID string `json:"app_id"`
-		}
-		if json.Unmarshal(envelope.Payload, &payload) == nil {
-			return payload.AppID
-		}
-	}
-	return ""
-}
-
-// isAppScopedEvent reports whether an event type belongs to an app or release resource.
-func isAppScopedEvent(eventType v1.EventType) bool {
-	name := string(eventType)
-	return strings.HasPrefix(name, "app.") || strings.HasPrefix(name, "release.")
-}
-
-// canViewEvent checks whether the caller is authorized to receive an event based on
-// app permissions and private topic membership. When topicCache is non-nil, topic visibility
-// lookups are memoized for one replay or one queued live batch.
-func (s *Server) canViewEvent(ctx context.Context, r *http.Request, workspaceID, viewerID string,
-	envelope v1.EventEnvelope, topicCache map[string]bool) bool {
-	if appID := eventAppID(envelope); appID != "" {
-		if !s.can(r, v1.PermAppRead, appID) {
-			return false
-		}
-	} else if isAppScopedEvent(envelope.Type) {
-		return false
-	}
-
-	vis := s.topicVisibility()
-	if vis == nil {
-		return true
-	}
-	topicID := envelope.Subject.TopicID
-	if topicID == "" && envelope.Subject.RunID != "" && s.Runs != nil {
-		resolved, ok, err := s.Runs.TopicForRun(ctx, workspaceID, envelope.Subject.RunID)
-		if err != nil || !ok {
-			return false
-		}
-		topicID = resolved
-	}
-	if topicID == "" {
-		return true
-	}
-	if topicCache != nil {
-		if cached, ok := topicCache[topicID]; ok {
-			return cached
-		}
-	}
-	visible, err := vis.CanViewTopic(ctx, workspaceID, topicID, viewerID)
-	if err != nil {
-		visible = false
-	}
-	if topicCache != nil {
-		topicCache[topicID] = visible
-	}
-	return visible
-}
-
-// handleListEvents replays events by cursor. It uses the same cursor semantics
-// as the live stream so clients can realign after reconnecting.
+// handleListEvents replays events by cursor with the same semantics as the live SSE stream.
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	if err := s.authorize(r, v1.PermEventRead, ""); err != nil {
 		s.failErr(w, r, err)
@@ -176,19 +48,11 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	items := make([]v1.EventEnvelope, 0, limit)
 	lastScanned := after
 	totalScanned := 0
-	scanBudget := replayMax
-	if scanBudget < limit {
-		scanBudget = limit
-	}
-	topicCache := map[string]bool{}
+	scanBudget := max(replayMax, limit)
+	visCache := newStreamVisibilityCache(0)
 	for len(items) < limit && lastScanned < latest && totalScanned < scanBudget {
-		batchSize := limit - len(items)
-		if batchSize < 50 {
-			batchSize = 50
-		}
-		if remaining := scanBudget - totalScanned; batchSize > remaining {
-			batchSize = remaining
-		}
+		batchSize := max(limit-len(items), 50)
+		batchSize = min(batchSize, scanBudget-totalScanned)
 		raw, err := s.Journal.EventsAfter(r.Context(), workspaceID, lastScanned, batchSize)
 		if err != nil {
 			s.Logger.Error("list_events_failed", "request_id", requestID(r.Context()), "workspace_id", workspaceID)
@@ -201,7 +65,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		for _, envelope := range raw {
 			lastScanned = envelope.Sequence
 			totalScanned++
-			if s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, topicCache) {
+			if s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, visCache) {
 				items = append(items, envelope)
 				if len(items) >= limit {
 					break
@@ -209,8 +73,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{
+	s.respondJSON(w, r, http.StatusOK, map[string]any{
 		"items": items,
 		"cursor": map[string]any{
 			"after_sequence": lastScanned,
@@ -219,13 +82,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleStreamEvents serves SSE: subscribe first, then replay by cursor, then
-// switch to live.
-//
-// Subscribing before replaying leaves no gap between replay and live;
-// duplicate events are deduplicated by sequence. When the cursor is invalid or
-// the subscription overflows, stream.reset is sent and the client must rebuild
-// the whole page rather than append.
+// handleStreamEvents serves SSE: subscribe first, replay by cursor, then switch to live pre-encoded frames.
 func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	if err := s.authorize(r, v1.PermEventRead, ""); err != nil {
 		s.failErr(w, r, err)
@@ -243,9 +100,6 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !supportsStreaming(w) {
-		// A transport/proxy that does not support streaming is an environment
-		// capability issue: the contract only requires operation_id, so no fake
-		// "not implemented" phase is emitted.
 		s.fail(w, r, codeUnsupported, map[string]any{
 			"reason":       v1.DetailsReasonStreamingUnsupported,
 			"operation_id": operationID(r),
@@ -254,10 +108,8 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	controller := http.NewResponseController(w)
 
-	// Events committed while the journal snapshot is taken are now queued, even
-	// when the snapshot itself is empty and there is nothing to replay.
-	subscription := s.Hub.Subscribe(workspaceID)
-	defer s.Hub.Unsubscribe(subscription)
+	subscription := s.Hub.SubscribeFrames(workspaceID)
+	defer s.Hub.UnsubscribeFrames(subscription)
 
 	latest, err := s.Journal.LatestSequence(r.Context(), workspaceID)
 	if err != nil {
@@ -277,6 +129,13 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	setCorrelationHeaders(w, r)
 	w.WriteHeader(http.StatusOK)
 
+	writeRawFrame := func(raw []byte) error {
+		if _, err := w.Write(raw); err != nil {
+			return err
+		}
+		return controller.Flush()
+	}
+
 	writeFrame := func(frame, id string, payload any) error {
 		data, err := json.Marshal(payload)
 		if err != nil {
@@ -291,10 +150,7 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := controller.Flush(); err != nil {
-			return err
-		}
-		return nil
+		return controller.Flush()
 	}
 
 	reset := func(reason string) error {
@@ -304,8 +160,6 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// When the cursor is out of range (e.g. server data was purged) or too far
-	// behind, require the client to rebuild before going live.
 	if after > latest {
 		if err := reset("cursor_ahead"); err != nil {
 			return
@@ -319,21 +173,25 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	lastScanned := after
-	topicCache := map[string]bool{}
-	send := func(envelope v1.EventEnvelope) error {
+	visCache := newStreamVisibilityCache(s.EventVisibilityCacheTTL)
+	send := func(envelope v1.EventEnvelope, preEncoded []byte) error {
 		if envelope.Sequence <= lastScanned {
 			return nil
 		}
-		// Hidden events also advance the cursor, but never reach the client.
 		lastScanned = envelope.Sequence
-		if !s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, topicCache) {
+		if !s.canViewEvent(r.Context(), r, workspaceID, principal.UserID, envelope, visCache) {
 			return nil
 		}
-		return writeFrame("event", strconv.FormatInt(envelope.Sequence, 10), envelope)
+		if len(preEncoded) > 0 {
+			return writeRawFrame(preEncoded)
+		}
+		encoded, err := events.EncodeSSEFrame(envelope)
+		if err != nil {
+			return err
+		}
+		return writeRawFrame(encoded)
 	}
 
-	// The store may cap a page below the configured replay limit. Stop at the
-	// snapshot rather than chasing new writes that are already on the hub.
 	catchUp := func(through int64) bool {
 		for lastScanned < through {
 			batch, err := s.Journal.EventsAfter(r.Context(), workspaceID, lastScanned, int(through-lastScanned))
@@ -347,7 +205,7 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 					_ = reset("replay_failed")
 					return false
 				}
-				if err := send(envelope); err != nil {
+				if err := send(envelope, nil); err != nil {
 					return false
 				}
 			}
@@ -358,10 +216,7 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Shares the same effective interval as event_stream_heartbeat_seconds in
-	// /api/v1/meta.
-	heartbeat := s.Config.EffectiveEventStreamHeartbeat()
-	ticker := time.NewTicker(heartbeat)
+	ticker := time.NewTicker(s.Config.EffectiveEventStreamHeartbeat())
 	defer ticker.Stop()
 
 	queued := 0
@@ -373,20 +228,17 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case envelope, open := <-subscription.Events:
+		case broadcast, open := <-subscription.Frames:
 			if !open {
 				return
 			}
-			// Only this consumer drains the channel. Share visibility checks with
-			// the already queued burst, never with events published afterwards.
+			envelope := broadcast.Envelope
 			if queued == 0 {
-				clear(topicCache)
-				queued = 1 + len(subscription.Events)
+				visCache.resetBurst()
+				queued = 1 + len(subscription.Frames)
 			}
 			queued--
 			latest = max(latest, envelope.Sequence)
-			// Concurrent publishers may broadcast in a different order than they
-			// committed. Fill the gap before advancing past an unseen event.
 			if envelope.Sequence-lastScanned > 1 {
 				if envelope.Sequence-lastScanned > int64(replayMax) {
 					_ = reset("cursor_expired")
@@ -396,7 +248,7 @@ func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			if err := send(envelope); err != nil {
+			if err := send(envelope, broadcast.SSE); err != nil {
 				return
 			}
 		case <-ticker.C:

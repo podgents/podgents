@@ -1,12 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { ChevronDown, Crown, SendHorizontal } from "lucide-react";
+import { ChevronDown, SendHorizontal } from "lucide-react";
 
-import { AgentAvatarStack, AgentMark } from "@/components/agents/AgentMark";
-import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
 import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
 import { TopicCard } from "@/components/topics/TopicCard";
-import { EntityLink } from "@/components/ui/entity-link";
 import { Input } from "@/components/ui/input";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
@@ -14,13 +11,22 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import type { ConsoleThread } from "@/hooks/useConsole";
 import { cn } from "@/lib/cn";
 import type { WidgetSize } from "@/lib/console";
-import { postMessage, updateTopic, type Message, type Topic, type TopicOwner, type TopicStatus } from "@/lib/conversation";
+import { postMessage, updateTopic, type Message, type Topic, type TopicStatus } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 import { useFormat } from "@/lib/useFormat";
 import { useUnread } from "@/providers/unread";
+import {
+  OwnerMark,
+  RunningMarks,
+  TOPIC_STATUSES,
+  runningAgentsOf,
+  type RunningAgent,
+} from "./topicWidgetMarks";
+
+export { OwnerMark, RunningMarks, TOPIC_STATUSES, runningAgentsOf, type RunningAgent };
 
 const EMPTY_STREAM = {
   events: [],
@@ -29,44 +35,6 @@ const EMPTY_STREAM = {
   attempts: 0,
   resetReason: null,
 };
-
-export const TOPIC_STATUSES: { status: TopicStatus; color: string }[] = [
-  { status: "todo", color: "var(--ink-4)" },
-  { status: "in_progress", color: "var(--terra)" },
-  { status: "awaiting_feedback", color: "var(--amber)" },
-  { status: "done", color: "var(--ok)" },
-  { status: "cancelled", color: "var(--ink-4)" },
-];
-
-export interface RunningAgent {
-  id: string;
-  name: string;
-  avatar?: string;
-}
-
-export function runningAgentsOf(topic: Topic, fallback: string): RunningAgent[] {
-  const names = new Map<string, string>();
-  const avatars = new Map<string, string>();
-  for (const participant of topic.participants) {
-    if (participant.kind !== "agent") continue;
-    if (participant.name) names.set(participant.id, participant.name);
-    if (participant.avatar) avatars.set(participant.id, participant.avatar);
-  }
-  if (topic.owner.kind === "agent") {
-    if (topic.owner.name) names.set(topic.owner.id, topic.owner.name);
-    if (topic.owner.avatar) avatars.set(topic.owner.id, topic.owner.avatar);
-  }
-  return Array.from(new Set(topic.running_agents ?? [])).map((id) => ({
-    id,
-    name: names.get(id) ?? fallback,
-    avatar: avatars.get(id),
-  }));
-}
-
-function joinNames(names: string[], locale: string): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return names.join(locale === "zh-CN" ? "、" : ", ");
-}
 
 /**
  * Single-topic desktop widget across compact mini-tiles (1x1, 2x1) and the full
@@ -410,63 +378,6 @@ export function InlineTopicReply({ topic, onSent }: { topic: Topic; onSent: () =
 export function UnreadDot() {
   const { t } = useI18n();
   return <span className="size-1.5 flex-none rounded-full bg-brand-500" aria-label={t("console.topics.unread")} />;
-}
-
-export function OwnerMark({ owner, compact = false }: { owner: TopicOwner; compact?: boolean }) {
-  const { t } = useI18n();
-  const session = useSession();
-  const name =
-    owner.kind === "user" && owner.id === session.user?.id
-      ? session.user?.display_name ?? owner.name ?? "—"
-      : owner.name ?? (owner.kind === "agent" ? t("nav.agents") : "—");
-  const size = compact ? 20 : 22;
-  const current = owner.kind === "user" && owner.id === session.user?.id;
-  const label = t("console.topics.owner", { name });
-
-  if (owner.kind === "agent") {
-    return (
-      <EntityLink
-        kind="agent"
-        id={owner.id}
-        name={name}
-        title={label}
-        variant="avatar"
-        className="relative inline-flex flex-none"
-      >
-        <AgentMark agentId={owner.id} name={name} avatar={owner.avatar} size={size} />
-        <span className="absolute -bottom-0.5 -right-0.5 grid size-3 place-items-center rounded-full bg-surface">
-          <Crown className="h-2 w-2 text-amber" aria-hidden="true" />
-        </span>
-      </EntityLink>
-    );
-  }
-
-  return (
-    <span role="img" aria-label={label} title={label} className="relative inline-flex flex-none">
-      <UserAvatar
-        name={name}
-        avatar={current ? session.user?.avatar : undefined}
-        color={current ? session.user?.avatar_color : undefined}
-        size={size}
-      />
-      <span className="absolute -bottom-0.5 -right-0.5 grid size-3 place-items-center rounded-full bg-surface">
-        <Crown className="h-2 w-2 text-amber" aria-hidden="true" />
-      </span>
-    </span>
-  );
-}
-
-export function RunningMarks({ agents, compact = false }: { agents: RunningAgent[]; compact?: boolean }) {
-  const { t, locale } = useI18n();
-  const names = agents.map((agent) => agent.name).filter(Boolean);
-  const label = joinNames(names, locale);
-  const title = t("console.topics.runningAgents", { names: label || t("console.topics.running") });
-
-  return (
-    <span title={title} className="pointer-events-auto relative z-20 inline-flex flex-none items-center">
-      <AgentAvatarStack interactive agents={agents.map((agent) => ({ ...agent, running: true }))} size={compact ? 20 : 22} />
-    </span>
-  );
 }
 
 function latestExcerpt(topic: Topic, thread: ConsoleThread | undefined, t: (key: "console.topics.attachmentOnly" | "console.topics.noMessage") => string): string {

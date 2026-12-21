@@ -1,3 +1,4 @@
+import { memo, useCallback, useMemo } from "react";
 import { BotActivityTab } from "@/components/bot/BotActivityTab";
 import { BotDesktopTab, type BotStageSurface } from "@/components/bot/BotDesktopTab";
 import { BotMemoryTab, isBotMemoryDraftDirty, type BotMemoryDraftSession } from "@/components/bot/BotMemoryTab";
@@ -94,11 +95,10 @@ export interface BotPanelProps {
 }
 
 /**
- * Collapsible right-hand Bot inspector hosting four compact tabs:
- * Routines (+ recent wakeup timeline), To-dos (+ follow-ups), Memory, and Desktop.
+ * Collapsible right-hand Bot inspector hosting compact tabs for Routines, To-dos, Memory, Desktop, and Activity.
  * Numeric counts appear on a tab only when greater than zero.
  */
-export function BotPanel({
+export const BotPanel = memo(function BotPanel({
   tab,
   onTabChange,
   config,
@@ -165,32 +165,61 @@ export function BotPanel({
   className,
 }: BotPanelProps) {
   const { t } = useI18n();
-  const openTodoCount = todos.filter((item) => item.status === "open").length;
-  const todoTabCount =
-    todosLoading && todos.length === 0
+  const todoTabCount = useMemo(() => {
+    const openTodoCount = todos.filter((item) => item.status === "open").length;
+    return todosLoading && todos.length === 0
       ? bot.status.open_todo_count + bot.status.pending_followup_count
-      : openTodoCount + (followupsLoading && followups.length === 0 ? bot.status.pending_followup_count : followups.length);
-  const routineTabCount =
-    (routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length) +
-    (watchersLoading && watchers.length === 0 ? (bot.status.watcher_count ?? 0) : watchers.length) +
-    (webhooksLoading && webhooks.length === 0 ? (bot.status.webhook_count ?? 0) : webhooks.length);
-  const desktopTabCount = liveStage.supported
-    ? (liveStage.status?.sessionCount ?? 0)
-    : pendingTakeoverCount;
+      : openTodoCount +
+          (followupsLoading && followups.length === 0 ? bot.status.pending_followup_count : followups.length);
+  }, [bot.status.open_todo_count, bot.status.pending_followup_count, followups, followupsLoading, todos, todosLoading]);
+
+  const routineTabCount = useMemo(
+    () =>
+      (routinesLoading && routines.length === 0 ? bot.status.routine_count : routines.length) +
+      (watchersLoading && watchers.length === 0 ? (bot.status.watcher_count ?? 0) : watchers.length) +
+      (webhooksLoading && webhooks.length === 0 ? (bot.status.webhook_count ?? 0) : webhooks.length),
+    [
+      bot.status.routine_count,
+      bot.status.watcher_count,
+      bot.status.webhook_count,
+      routines.length,
+      routinesLoading,
+      watchers.length,
+      watchersLoading,
+      webhooks.length,
+      webhooksLoading,
+    ],
+  );
+
+  const desktopTabCount = liveStage.supported ? (liveStage.status?.sessionCount ?? 0) : pendingTakeoverCount;
   const desktopAlert = Boolean(
     pendingTakeoverCount > 0 || remoteStage?.youAreController || remoteStage?.controller,
   );
   const memoryDirty = isBotMemoryDraftDirty(memoryDraft ?? null, agent.id);
-  const activeMemoryEntryCount = memoryEntries.filter((item) => item.status === "active").length;
-  const memoryTabCount =
-    memoryEntriesLoading && memoryEntries.length === 0
+  const memoryTabCount = useMemo(() => {
+    const activeMemoryEntryCount = memoryEntries.filter((item) => item.status === "active").length;
+    return memoryEntriesLoading && memoryEntries.length === 0
       ? (bot.status.memory_entry_count ?? 0)
       : activeMemoryEntryCount;
+  }, [bot.status.memory_entry_count, memoryEntries, memoryEntriesLoading]);
+
+  const handleTabChange = useCallback((value: string) => onTabChange(value as BotPanelTab), [onTabChange]);
+  const handleMemoryUpdated = useCallback(
+    (next: BotMemory) => {
+      onMemoryUpdated(next);
+      onBotMutated();
+    },
+    [onBotMutated, onMemoryUpdated],
+  );
+  const handleActivityOpenRun = useCallback(
+    (run: { id: string; topic_id?: string }) => onOpenRun?.(run.id, run.topic_id),
+    [onOpenRun],
+  );
 
   return (
     <Tabs
       value={tab}
-      onValueChange={(value) => onTabChange(value as BotPanelTab)}
+      onValueChange={handleTabChange}
       className={cn("flex h-full min-h-0 flex-col bg-surface-2/60", className)}
     >
       <TabsList
@@ -278,10 +307,7 @@ export function BotPanel({
             onDraftSessionChange={onMemoryDraftChange}
             onReload={onReloadMemory}
             onReloadEntries={onReloadMemoryEntries}
-            onUpdated={(next) => {
-              onMemoryUpdated(next);
-              onBotMutated();
-            }}
+            onUpdated={handleMemoryUpdated}
             onMutated={onBotMutated}
           />
         </TabsContent>
@@ -318,14 +344,14 @@ export function BotPanel({
           <BotActivityTab
             config={config}
             agentId={agent.id}
-            onOpenRun={(run) => onOpenRun?.(run.id, run.topic_id)}
+            onOpenRun={handleActivityOpenRun}
             onMutated={onBotMutated}
           />
         </TabsContent>
       </div>
     </Tabs>
   );
-}
+});
 
 function TabHeader({ value, label, count, dirty = false }: { value: BotPanelTab; label: string; count: number; dirty?: boolean }) {
   return (

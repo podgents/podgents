@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -10,11 +9,8 @@ import (
 	"github.com/podgents/podgents/server/internal/naming"
 )
 
-// Duplicate copies an Agent's current configuration into a new Agent owned by the actor.
-//
-// Sensitive variable values are not carried over: their keys stay in the copy as unset, so a copy
-// never inherits credentials from the source Agent. The copy starts unarchived and keeps the
-// source visibility, runtime and extensions.
+// Duplicate copies an agent's current configuration into a new agent owned by the actor.
+// Sensitive variable values are not carried over; their keys remain unset in the copy.
 func (s *Service) Duplicate(ctx context.Context, workspaceID, actorID, agentID string, managesAny bool, meta RequestMeta) (Agent, error) {
 	if _, err := uuid.Parse(agentID); err != nil {
 		return Agent{}, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -67,7 +63,6 @@ func (s *Service) Duplicate(ctx context.Context, workspaceID, actorID, agentID s
 	}
 	for _, variable := range cfg.Variables {
 		item := VariableWrite{Key: variable.Key, Secret: variable.Secret, Operation: "clear"}
-		// Plain values are configuration and travel with the copy; secrets never do.
 		if !variable.Secret && variable.HasValue {
 			item.Operation = "set"
 			item.Value = variable.Value
@@ -77,30 +72,13 @@ func (s *Service) Duplicate(ctx context.Context, workspaceID, actorID, agentID s
 	return s.Create(ctx, workspaceID, actorID, in, meta)
 }
 
-// copyName picks the first unused "<name> (n)" within the agent name limit.
-// The agent name index only covers live rows, so soft-deleted and archived names are free.
+// copyName picks the first unused "<name> (n)" among live agents in the workspace.
 func (s *Service) copyName(ctx context.Context, workspaceID, base string) (string, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT name FROM agents
-		WHERE workspace_id = $1 AND deleted_at IS NULL AND archived_at IS NULL`, workspaceID)
+	taken, err := s.liveNameTaken(ctx, s.pool, workspaceID, "")
 	if err != nil {
-		return "", v1.NewAPIError(v1.ErrUnavailable, nil)
+		return "", err
 	}
-	defer rows.Close()
-	used := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return "", v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		used[strings.ToLower(name)] = true
-	}
-	if rows.Err() != nil {
-		return "", v1.NewAPIError(v1.ErrUnavailable, nil)
-	}
-	name, ok := naming.Copy(base, 80, func(candidate string) bool {
-		return used[strings.ToLower(candidate)]
-	})
+	name, ok := naming.Copy(base, 80, taken)
 	if !ok {
 		return "", v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "agent_name_exists"})
 	}

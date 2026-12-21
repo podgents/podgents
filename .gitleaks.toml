@@ -9,11 +9,15 @@ useDefault = true
 description = "Redaction fixtures and the documented development-only encryption key"
 paths = [
   '''daemon/internal/executor/redact_test\.go''',
+  '''daemon/internal/executor/classify_bench_test\.go''',
   '''web/src/test/conversation-run-items\.test\.tsx''',
+  '''web/src/test/suite-rail-stream\.test\.tsx''',
 ]
 regexes = [
   # Sample key in the example config and in the config package; validation rejects it outside dev.
   '''cG9kZ2VudHMtZGV2LW9ubHktc2VjcmV0LWtleS0zMmI=''',
-  # Error identifier that matches the generic API key heuristic.
+  # Error and i18n identifiers that match the generic API key heuristic when adjacent to "secrets"/"keys".
   '''v1\.ErrNotFound''',
+  '''infra\.k8s\.kind\.pvcs''',
+  '''infra\.k8s\.col\.capacity''',
 ]

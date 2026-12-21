@@ -2,31 +2,82 @@ package httpapi
 
 import (
 	"compress/gzip"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // JSON compression for the API.
 //
-// Why: catalog reads are large JSON documents (a machine list carrying hundreds of probed
-// runtime skills, a topic's run history with attempt traces). They are highly repetitive, so
-// gzip shrinks them by roughly 5–14x. Without it the browser pays for bytes that the proxy may
-// or may not compress: `gzip_types` in a reverse proxy usually omits `application/json`, which
-// silently ships a multi-hundred-kilobyte page over a home uplink.
-//
-// The control plane therefore compresses its own JSON instead of relying on the site config.
-// It is deliberately narrow:
-//   - only `application/json` (never `text/event-stream`: buffering a stream would freeze the UI),
-//   - never a response that already carries `Content-Encoding` (pre-compressed artifacts),
-//   - never a protocol upgrade (the shell WebSocket owns the connection),
-//   - small bodies are held back, so 4xx/5xx error envelopes do not grow by a gzip header+trailer.
-//
-// Writers are wrapped lazily: the response is buffered up to `compressMinBytes`, and only then
-// is `Content-Encoding` committed and the gzip stream started.
+// Only application/json responses above compressMinBytes are compressed; streams, pre-encoded
+// bodies, protocol upgrades, and small error envelopes pass through unchanged. Both gzip.Writer
+// instances and wrapper structs are pooled to avoid per-request ~800 KB flate window allocations.
 
-// compressMinBytes is the payload below which a gzip header and trailer cost more than they save.
-const compressMinBytes = 1024
+const (
+	// compressMinBytes is the payload below which a gzip header and trailer cost more than they save.
+	compressMinBytes = 1024
+	// maxPooledPendingBytes caps the buffered slice returned to gzipWriterPool.
+	maxPooledPendingBytes = 4 * compressMinBytes
+)
+
+var gzipEncoderPool = sync.Pool{
+	New: func() any {
+		w, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		if err != nil {
+			return gzip.NewWriter(io.Discard)
+		}
+		return w
+	},
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return &gzipWriter{pending: make([]byte, 0, compressMinBytes)}
+	},
+}
+
+func acquireGzipEncoder(dst io.Writer) *gzip.Writer {
+	gz := gzipEncoderPool.Get().(*gzip.Writer)
+	gz.Reset(dst)
+	return gz
+}
+
+func releaseGzipEncoder(gz *gzip.Writer) {
+	if gz == nil {
+		return
+	}
+	gz.Reset(io.Discard)
+	gzipEncoderPool.Put(gz)
+}
+
+func acquireGzipWriter(w http.ResponseWriter) *gzipWriter {
+	gw := gzipWriterPool.Get().(*gzipWriter)
+	gw.ResponseWriter = w
+	gw.status = http.StatusOK
+	gw.headerSent = false
+	gw.decided = false
+	gw.compressing = false
+	gw.pending = gw.pending[:0]
+	gw.gzip = nil
+	return gw
+}
+
+func releaseGzipWriter(gw *gzipWriter) {
+	if gw.gzip != nil {
+		// Reached only when the handler aborted after commit; detach without flushing a trailer.
+		releaseGzipEncoder(gw.gzip)
+		gw.gzip = nil
+	}
+	gw.ResponseWriter = nil
+	if cap(gw.pending) > maxPooledPendingBytes {
+		gw.pending = nil
+	} else {
+		gw.pending = gw.pending[:0]
+	}
+	gzipWriterPool.Put(gw)
+}
 
 // compressJSON negotiates gzip per request and wraps the writer. It sits inside logRequests so
 // the access log records encoded wire bytes, and outside recoverPanic so handler panics produce a
@@ -37,28 +88,74 @@ func (s *Server) compressJSON(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !acceptsGzip(r.Header.Get("Accept-Encoding")) || r.Header.Get("Upgrade") != "" {
+		if !acceptsEncoding(r.Header.Get("Accept-Encoding"), "gzip") || r.Header.Get("Upgrade") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Advertise the negotiation even when this particular body ends up uncompressed (it may be
-		// an error envelope); caches must not hand a compressed body to a client that cannot read it.
-		w.Header().Add("Vary", "Accept-Encoding")
-		writer := &gzipWriter{ResponseWriter: w, status: http.StatusOK}
+		addVaryAcceptEncoding(w.Header())
+		writer := acquireGzipWriter(w)
+		defer releaseGzipWriter(writer)
 		next.ServeHTTP(writer, r)
 		writer.Close()
 	})
 }
 
+// addVaryAcceptEncoding adds Accept-Encoding to Vary without creating duplicate entries.
+func addVaryAcceptEncoding(h http.Header) {
+	for _, existing := range h.Values("Vary") {
+		if strings.EqualFold(strings.TrimSpace(existing), "Accept-Encoding") {
+			return
+		}
+	}
+	h.Add("Vary", "Accept-Encoding")
+}
+
 // acceptsGzip reports whether the client accepts gzip; `gzip;q=0` is an explicit refusal.
 func acceptsGzip(header string) bool {
-	for _, part := range strings.Split(header, ",") {
-		fields := strings.Split(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(fields[0]), "gzip") {
+	return acceptsEncoding(header, "gzip")
+}
+
+// acceptsEncoding reports whether an Accept-Encoding header accepts target with non-zero quality.
+// It parses without heap allocations on the common path.
+func acceptsEncoding(header, target string) bool {
+	if header == "" {
+		return false
+	}
+	for rest := header; rest != ""; {
+		var part string
+		if idx := strings.IndexByte(rest, ','); idx >= 0 {
+			part = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			part = rest
+			rest = ""
+		}
+		part = strings.TrimSpace(part)
+		if part == "" {
 			continue
 		}
-		for _, parameter := range fields[1:] {
-			name, value, found := strings.Cut(strings.TrimSpace(parameter), "=")
+		token := part
+		params := ""
+		if semi := strings.IndexByte(part, ';'); semi >= 0 {
+			token = strings.TrimSpace(part[:semi])
+			params = part[semi+1:]
+		}
+		if !strings.EqualFold(token, target) {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		for pRest := params; pRest != ""; {
+			var param string
+			if idx := strings.IndexByte(pRest, ';'); idx >= 0 {
+				param = pRest[:idx]
+				pRest = pRest[idx+1:]
+			} else {
+				param = pRest
+				pRest = ""
+			}
+			name, value, found := strings.Cut(strings.TrimSpace(param), "=")
 			if !found || !strings.EqualFold(strings.TrimSpace(name), "q") {
 				continue
 			}
@@ -72,8 +169,7 @@ func acceptsGzip(header string) bool {
 }
 
 // gzipWriter buffers the first bytes, then either starts a gzip stream or writes the body as-is.
-// It exposes Unwrap (not Flush) so `snapshotStreaming`/`http.ResponseController` still reach the
-// real writer underneath, exactly like the other middleware in this package.
+// It exposes Unwrap (not Flush) so supportsStreaming and http.ResponseController reach the real writer.
 type gzipWriter struct {
 	http.ResponseWriter
 	status      int
@@ -91,6 +187,7 @@ func (w *gzipWriter) WriteHeader(status int) {
 	w.headerSent = true
 	w.status = status
 }
+
 func (w *gzipWriter) Header() http.Header { return w.ResponseWriter.Header() }
 
 func (w *gzipWriter) Write(body []byte) (int, error) {
@@ -99,10 +196,13 @@ func (w *gzipWriter) Write(body []byte) (int, error) {
 	}
 	if !w.decided {
 		if !w.compressible() {
-			// Not a compressible response (event stream, file, upgrade): pass it through immediately.
-			// Buffering here would hold back every frame of a stream until the threshold is reached.
 			w.start(false)
 			return w.ResponseWriter.Write(body)
+		}
+		// Fast path: a single write already above threshold skips copying into the pending buffer.
+		if len(w.pending) == 0 && len(body) >= compressMinBytes {
+			w.start(true)
+			return w.gzip.Write(body)
 		}
 		w.pending = append(w.pending, body...)
 		if len(w.pending) < compressMinBytes {
@@ -117,32 +217,33 @@ func (w *gzipWriter) Write(body []byte) (int, error) {
 	return w.gzip.Write(body)
 }
 
-// Close commits whatever decision is still open. A body smaller than compressMinBytes is sent
-// uncompressed: error envelopes and empty lists stay byte-for-byte as before.
+// Close commits whatever decision is still open and returns any pooled gzip.Writer.
 func (w *gzipWriter) Close() {
 	if !w.decided {
 		w.start(false)
 		return
 	}
-	if w.compressing {
+	if w.compressing && w.gzip != nil {
 		_ = w.gzip.Close()
+		releaseGzipEncoder(w.gzip)
+		w.gzip = nil
 	}
 }
 
-// start commits the response headers and, when asked and allowed, opens the gzip stream.
+// start commits the response headers and, when asked and allowed, opens the pooled gzip stream.
 func (w *gzipWriter) start(wantCompress bool) {
 	w.decided = true
 	w.compressing = wantCompress && w.compressible()
 	if w.compressing {
 		w.Header().Set("Content-Encoding", "gzip")
-		// The encoded body length is not known before the stream ends. Only the compressing path may
-		// touch it: a pass-through response keeps the length the handler declared, so static files,
-		// HEAD responses and 206 ranges stay byte-accurate.
 		w.Header().Del("Content-Length")
+		if etag := w.Header().Get("ETag"); strings.HasPrefix(etag, `"`) {
+			w.Header().Set("ETag", "W/"+etag)
+		}
 	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.compressing {
-		w.gzip = gzip.NewWriter(w.ResponseWriter)
+		w.gzip = acquireGzipEncoder(w.ResponseWriter)
 	}
 	if len(w.pending) > 0 {
 		if w.compressing {
@@ -150,7 +251,7 @@ func (w *gzipWriter) start(wantCompress bool) {
 		} else {
 			_, _ = w.ResponseWriter.Write(w.pending)
 		}
-		w.pending = nil
+		w.pending = w.pending[:0]
 	}
 }
 
@@ -159,12 +260,10 @@ func (w *gzipWriter) compressible() bool {
 	if w.status == http.StatusNoContent || w.status == http.StatusNotModified {
 		return false
 	}
-	// Already-encoded bodies (pre-compressed artifacts) must not be encoded twice.
 	if w.Header().Get("Content-Encoding") != "" {
 		return false
 	}
 	contentType := w.Header().Get("Content-Type")
-	// Event streams are consumed frame by frame; buffering them would stall live updates.
 	if strings.HasPrefix(contentType, "text/event-stream") {
 		return false
 	}
@@ -175,7 +274,7 @@ func (w *gzipWriter) compressible() bool {
 func (w *gzipWriter) reset() {
 	w.status = http.StatusOK
 	w.headerSent = false
-	w.pending = nil
+	w.pending = w.pending[:0]
 	w.Header().Del("Content-Encoding")
 	w.Header().Del("Content-Length")
 }

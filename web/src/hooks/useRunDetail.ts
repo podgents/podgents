@@ -1,81 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import type { ClientConfig } from "@/lib/api";
-import { ApiFailure } from "@/lib/errors";
 import { getRun, type Run } from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
 import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
+import { isCatalogReady, useEventRefresh } from "./useAsyncResource";
 
-/** Skip the request without a workspace or token, matching the topic page guard. */
-function isReady(config: ClientConfig): boolean {
-  return Boolean(config.workspaceId && config.token);
-}
-
-interface TopicRunView {
-  run: Run | null;
-  loading: boolean;
-  failure: ApiFailure | null;
-  /** Kept separate from network failures so the page can distinguish a missing run (pruned or not in this topic). */
-  missing: boolean;
-  reload: () => Promise<void>;
-}
-
-/**
- * Load a run by ID (not limited to the recent list window) and refresh on topic events.
- */
-export function useTopicRun(config: ClientConfig, topicId: string, runId: string): TopicRunView {
-  const metaState = useMeta(config);
-  const stream = useEventStream(config, Boolean(config.workspaceId && config.token), {
-    stallTimeoutMs: eventStreamStallTimeoutMs(metaState.meta),
-  });
-  const [run, setRun] = useState<Run | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const [missing, setMissing] = useState(false);
-  const seenCursorRef = useRef(0);
-  const requestRef = useRef<AbortController | null>(null);
-
+export function useTopicRun(config: ClientConfig, topicId: string, runId: string) {
+  const ready = isCatalogReady(config), stream = useEventStream(config, ready, { stallTimeoutMs: eventStreamStallTimeoutMs(useMeta(config).meta) });
+  const [st, setSt] = useState<{ run: Run | null; loading: boolean; failure: ApiFailure | null; missing: boolean }>({ run: null, loading: true, failure: null, missing: false });
+  const reqRef = useRef<AbortController | null>(null);
   const reload = useCallback(async () => {
-    if (!isReady(config)) return;
-    requestRef.current?.abort();
-    const controller = new AbortController();
-    requestRef.current = controller;
-    setLoading(true);
-    try {
-      const detail = await getRun(config, runId, controller.signal);
-      if (controller.signal.aborted) return;
-      const found = detail.topic_id === topicId ? detail : null;
-      setRun(found);
-      setMissing(found === null);
-      setFailure(null);
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      const notFound = error instanceof ApiFailure && error.code === "not_found";
-      if (notFound) setRun(null);
-      setMissing(notFound);
-      setFailure(error as ApiFailure);
-    } finally {
-      if (!controller.signal.aborted) setLoading(false);
-    }
+    if (!isCatalogReady(config)) return;
+    reqRef.current?.abort(); const ctrl = new AbortController(); reqRef.current = ctrl; setSt((p) => ({ ...p, loading: true }));
+    try { const d = await getRun(config, runId, ctrl.signal); if (!ctrl.signal.aborted) setSt({ run: d.topic_id === topicId ? d : null, loading: false, failure: null, missing: d.topic_id !== topicId }); }
+    catch (err) { if (!ctrl.signal.aborted) { const nf = err instanceof ApiFailure && err.code === "not_found"; setSt((p) => ({ run: nf ? null : p.run, loading: false, failure: err as ApiFailure, missing: nf })); } }
   }, [config, topicId, runId]);
-
-  useEffect(() => {
-    setRun(null);
-    setMissing(false);
-    void reload();
-    return () => requestRef.current?.abort();
-  }, [reload]);
-
-  // Event-driven refresh: only topic events count; coalesce bursts within 300ms into one fetch.
-  useEffect(() => {
-    if (stream.cursor <= seenCursorRef.current) return;
-    const fresh = stream.events.filter((event) => event.sequence > seenCursorRef.current);
-    seenCursorRef.current = stream.cursor;
-    if (!fresh.some((event) => event.subject?.topic_id === topicId)) return;
-    const timer = window.setTimeout(() => void reload(), 300);
-    return () => window.clearTimeout(timer);
-  }, [stream.cursor, stream.events, topicId, reload]);
-
-  return { run, loading, failure, missing, reload };
+  useEffect(() => { setSt({ run: null, loading: true, failure: null, missing: false }); void reload(); return () => reqRef.current?.abort(); }, [reload]);
+  useEventRefresh(stream, ready, (e) => e.subject?.topic_id === topicId, () => void reload(), { debounceMs: 300 });
+  return { ...st, reload };
 }
-

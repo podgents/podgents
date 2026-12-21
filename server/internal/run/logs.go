@@ -2,7 +2,6 @@ package run
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/google/uuid"
@@ -10,6 +9,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/machine"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Run log streams.
@@ -50,12 +50,12 @@ func (s *Service) AppendLogs(ctx context.Context, m machine.Credential, runID st
 	// The attempt must belong to this run: logs may not be written to another run. "Current attempt"
 	// is not required, since the last flush before settling and cleanup after an abort may both
 	// arrive after the status has settled.
-	var ownsAttempt bool
-	if err := s.pool.QueryRow(ctx, `
+	ownsAttempt, err := sqlkit.QueryScalar[bool](ctx, s.pool, `
 		SELECT EXISTS (
 			SELECT 1 FROM run_attempts
 			WHERE workspace_id = $1 AND run_id = $2 AND id = $3)`,
-		m.WorkspaceID, run.ID, req.AttemptID).Scan(&ownsAttempt); err != nil {
+		m.WorkspaceID, run.ID, req.AttemptID)
+	if err != nil {
 		return 0, unavailable()
 	}
 	if !ownsAttempt {
@@ -108,7 +108,7 @@ func (s *Service) AppendLogs(ctx context.Context, m machine.Credential, runID st
 		if err != nil {
 			// A duplicate chunk deduped by the unique constraint returns no row: it is visible to retries,
 			// but is not a write failure.
-			if errors.Is(err, pgx.ErrNoRows) {
+			if sqlkit.IsNotFound(err) {
 				continue
 			}
 			_ = results.Close()
@@ -170,18 +170,14 @@ func (s *Service) Logs(ctx context.Context, workspaceID, runID, viewerID string,
 		limit = 200
 	}
 	if tail {
-		rows, err := s.pool.Query(ctx, `
+		items, err := sqlkit.QueryAllCap(ctx, s.pool, 64, `
 			SELECT id, attempt_id::text, stream, content, created_at FROM (
 				SELECT id, attempt_id, stream, content, created_at FROM run_log_chunks
 				WHERE workspace_id = $1 AND run_id = $2
 				ORDER BY id DESC LIMIT $3
-			) recent ORDER BY id`, workspaceID, run.ID, limit)
+			) recent ORDER BY id`, scanLogChunk, workspaceID, run.ID, limit)
 		if err != nil {
 			return v1.RunLogPage{}, unavailable()
-		}
-		items, err := scanLogChunks(rows)
-		if err != nil {
-			return v1.RunLogPage{}, err
 		}
 		page := v1.RunLogPage{Items: items}
 		if len(items) > 0 {
@@ -189,44 +185,28 @@ func (s *Service) Logs(ctx context.Context, workspaceID, runID, viewerID string,
 		}
 		return page, nil
 	}
-	rows, err := s.pool.Query(ctx, `
+	items, err := sqlkit.QueryAllCap(ctx, s.pool, 64, `
 		SELECT id, attempt_id::text, stream, content, created_at FROM run_log_chunks
 		WHERE workspace_id = $1 AND run_id = $2 AND id > $3
-		ORDER BY id LIMIT $4`, workspaceID, run.ID, after, limit+1)
+		ORDER BY id LIMIT $4`, scanLogChunk, workspaceID, run.ID, after, limit+1)
 	if err != nil {
 		return v1.RunLogPage{}, unavailable()
 	}
-	items, err := scanLogChunks(rows)
-	if err != nil {
-		return v1.RunLogPage{}, err
-	}
-	page := v1.RunLogPage{}
-	if len(items) > limit {
-		page.HasMore = true
-		items = items[:limit]
-	}
-	page.Items = items
-	if len(items) > 0 {
-		page.LastID = items[len(items)-1].ID
+	trimmed, hasMore := sqlkit.TrimPage(items, limit)
+	page := v1.RunLogPage{Items: trimmed, HasMore: hasMore}
+	if len(trimmed) > 0 {
+		page.LastID = trimmed[len(trimmed)-1].ID
 	}
 	return page, nil
 }
 
-func scanLogChunks(rows pgx.Rows) ([]v1.RunLogChunk, error) {
-	defer rows.Close()
-	out := make([]v1.RunLogChunk, 0, 64)
-	for rows.Next() {
-		var item v1.RunLogChunk
-		if err := rows.Scan(&item.ID, &item.AttemptID, &item.Stream, &item.Content, &item.CreatedAt); err != nil {
-			return nil, unavailable()
-		}
-		item.CreatedAt = item.CreatedAt.UTC()
-		out = append(out, item)
+func scanLogChunk(sc sqlkit.Scanner) (v1.RunLogChunk, error) {
+	var item v1.RunLogChunk
+	if err := sc.Scan(&item.ID, &item.AttemptID, &item.Stream, &item.Content, &item.CreatedAt); err != nil {
+		return v1.RunLogChunk{}, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, unavailable()
-	}
-	return out, nil
+	item.CreatedAt = item.CreatedAt.UTC()
+	return item, nil
 }
 
 // normalizeLogContent cleans a chunk: strips control characters (keeping newlines and tabs) and

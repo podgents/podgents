@@ -3,6 +3,12 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
 import { clearFileCache } from "@/lib/fileCache";
+import { registerLocaleMessages } from "@/lib/messages";
+import { en } from "virtual:podgents-locale/en";
+import { zhCN } from "virtual:podgents-locale/zh-CN";
+
+registerLocaleMessages("zh-CN", zhCN);
+registerLocaleMessages("en", en);
 
 /**
  * jsdom has no matchMedia, so tests use this to simulate system theme and reduced motion.

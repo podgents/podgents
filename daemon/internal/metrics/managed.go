@@ -7,8 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/prometheus/prometheus/prompb"
-
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
@@ -21,7 +19,7 @@ type workspaceSlot struct {
 	status    v1.CollectorStatus
 	writerKey string
 	writer    *controlPlaneWriter
-	writeFn   func(context.Context, []prompb.TimeSeries) error
+	writeFn   func(context.Context, []TimeSeries) error
 	stop      func()
 }
 

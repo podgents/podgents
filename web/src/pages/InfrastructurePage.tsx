@@ -1,24 +1,24 @@
-import { useState, type ReactNode } from "react";
-import { FileKey, Layers, Plug, Plus, Server, Target } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, Boxes, FileKey, HardDrive, Layers, Plug, Plus, Server, Target } from "lucide-react";
 
+import { DeployDialog } from "@/components/apps/DeployDialog";
+import { EnvironmentCard } from "@/components/console/widgets/InfraWidgets";
 import { BackLink, ModuleCreateCard, ModulePage } from "@/components/shell/ModulePage";
 import { PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
 import { Button } from "@/components/ui/button";
+import { StatusDot } from "@/components/ui/pill";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Segmented } from "@/components/ui/segmented";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useAgents, useMachines } from "@/hooks/useCatalog";
 import { useApps } from "@/hooks/useDelivery";
 import { useVisiblePolling } from "@/hooks/usePolling";
 import {
-  useAllNodes,
-  useCertificates,
-  useClusters,
-  useEnvironmentIngresses,
-  useEnvironmentScopes,
-  useEnvironmentTargets,
-  useEnvironments,
-  useSupportMatrix,
+  useAllNodes, useCertificates, useClusters, useEnvironmentIngresses,
+  useEnvironmentScopes, useEnvironmentTargets, useEnvironments, useSupportMatrix,
 } from "@/hooks/useInfra";
+import type { App } from "@/lib/delivery";
+import type { Environment } from "@/lib/infra";
 import { useI18n } from "@/lib/i18n";
 import { navigate, type InfraTab } from "@/lib/router";
 import { useSession } from "@/lib/session";
@@ -29,585 +29,188 @@ import { ClusterList } from "@/components/infra/ClusterList";
 import { ConnectMachineDialog } from "@/components/infra/ConnectMachineDialog";
 import { EnvironmentFormDialog, WorkspaceCertificatesDialog } from "@/components/infra/EnvironmentDialogs";
 import { EnvironmentDetailPage } from "@/components/infra/EnvironmentDetail";
-import { EnvironmentList } from "@/components/infra/EnvironmentList";
-import { FleetStatus } from "@/components/infra/FleetStatus";
 import { InfraError } from "@/components/infra/shared";
 import { MachineDetailPage } from "@/components/infra/MachineDetail";
 import { MachineTable } from "@/components/infra/MachineTable";
 import { useUpdateTarget } from "@/components/infra/DaemonUpdate";
 
-const TAB_ICONS: Record<InfraTab, typeof Server> = {
-  machines: Server,
-  clusters: Layers,
-  environments: Target,
+type DialogKind = null | "connect" | "adopt" | "createCluster" | "createEnv" | "certs";
+const TAB_META: Record<InfraTab, { Icon: typeof Server; sortKey: string; prop: "plug" | "cloud" | "box"; expr: "happy" | "idle" }> = {
+  machines: { Icon: Server, sortKey: "status", prop: "plug", expr: "happy" },
+  clusters: { Icon: Layers, sortKey: "readiness", prop: "cloud", expr: "idle" },
+  environments: { Icon: Target, sortKey: "scopes", prop: "box", expr: "idle" },
 };
+const FLEET_ROWS = [{ key: "machines", to: "infra/machines", Icon: HardDrive }, { key: "nodes", to: "infra/clusters", Icon: Boxes }, { key: "clusters", to: "infra/clusters", Icon: Layers }] as const;
+const newestFirst = (l?: string, r?: string) => (Date.parse(r ?? "") || 0) - (Date.parse(l ?? "") || 0);
+const machineRank = (s: string) => (s === "offline" ? 0 : s === "online" ? 2 : 1);
 
-/** Newest timestamp first; records without one sort last. */
-const newestFirst = (left?: string, right?: string) =>
-  (Date.parse(right ?? "") || 0) - (Date.parse(left ?? "") || 0);
+function FleetStatusPopover({ facts }: { facts: { attention: number; machines: { ready: number; total: number }; nodes: { ready: number; total: number }; clusters: { ready: number; total: number } } }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const show = () => { window.clearTimeout(timer.current); setOpen(true); };
+  const hide = () => { timer.current = window.setTimeout(() => setOpen(false), 120); };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const degraded = facts.attention > 0;
 
-/**
- * Infrastructure as one collection surface: machines, clusters and environments share the module
- * toolbar and card grid; each record opens its own detail, and the environment rail keeps the
- * selected environment next to its clusters, scopes, ingress and certificates.
- */
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label={t("infra.overview.status")} title={t("infra.overview.status")} onMouseEnter={show} onMouseLeave={hide} onClick={() => { window.clearTimeout(timer.current); setOpen((v) => !v); }} className={cn("grid size-[30px] flex-none place-items-center rounded-sm border border-line bg-surface transition-colors duration-150 hover:border-line-2 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring", degraded ? "text-warn" : "text-ink-3 hover:text-ink")}>
+          <Activity className="h-4 w-4" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={6} className="w-[196px] p-1.5" onMouseEnter={show} onMouseLeave={hide} onOpenAutoFocus={(e) => e.preventDefault()}>
+        {degraded ? <div className="flex items-center gap-1.5 rounded-lg bg-warn-bg px-2 py-1.5 text-mini font-semibold text-warn"><StatusDot tone="warn" /><span>{t("infra.overview.attention", { count: facts.attention })}</span></div> : null}
+        <div className={cn("flex flex-col", degraded && "mt-1")}>
+          {FLEET_ROWS.map(({ key, to, Icon }) => {
+            const { ready, total } = facts[key], behind = ready < total;
+            return (
+              <button key={key} type="button" onClick={() => { setOpen(false); navigate(to); }} className="flex h-8 items-center gap-2 rounded-lg px-2 text-mini text-ink-2 transition-colors duration-150 hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring">
+                <Icon className={cn("h-3.5 w-3.5 flex-none", behind ? "text-warn" : "text-ink-4")} aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-left">{t(`infra.tab.${key}`)}</span>
+                <span className={cn("flex-none font-mono text-tiny tabular-nums", behind ? "font-semibold text-warn" : "text-ink-3")}>{ready}/{total}</span>
+              </button>
+            );
+          })}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Unified infrastructure surface for machines, clusters, and environments. */
 export function InfrastructurePage({ tab, id }: { tab: InfraTab; id: string | null }) {
   const { t, locale } = useI18n();
   const session = useSession();
-  const machinesState = useMachines(session.config);
-  const agentsState = useAgents(session.config);
+  const machinesState = useMachines(session.config), agentsState = useAgents(session.config);
   const appsState = useApps(session.config, tab === "environments");
-  const clustersState = useClusters(session.config);
-  const environmentsState = useEnvironments(session.config);
-  const certificatesState = useCertificates(session.config);
-  const supportState = useSupportMatrix(session.config);
+  const clustersState = useClusters(session.config), envsState = useEnvironments(session.config);
+  const certsState = useCertificates(session.config), supportState = useSupportMatrix(session.config);
   const updateTarget = useUpdateTarget(session.config.workspaceId ?? null);
-  const clusters = clustersState.data ?? [];
-  const environments = environmentsState.data ?? [];
-  const nodesState = useAllNodes(session.config, clusters);
+
+  const machines = machinesState.data ?? [], agents = agentsState.data ?? [], clusters = clustersState.data ?? [], environments = envsState.data ?? [];
+  const nodesState = useAllNodes(session.config, clusters), nodes = nodesState.data?.nodes ?? [];
+
   const [query, setQuery] = useState("");
-  const [sortByTab, setSortByTab] = useState<Record<InfraTab, string>>({
-    machines: "name",
-    clusters: "name",
-    environments: "name",
-  });
-  const [connectOpen, setConnectOpen] = useState(false);
-  const [adoptOpen, setAdoptOpen] = useState(false);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createEnvironmentOpen, setCreateEnvironmentOpen] = useState(false);
-  const [certsOpen, setCertsOpen] = useState(false);
-  const [showRevokedMachines, setShowRevokedMachines] = useState(false);
-  const [showArchivedClusters, setShowArchivedClusters] = useState(false);
+  const [sortByTab, setSortByTab] = useState<Record<InfraTab, string>>({ machines: "name", clusters: "name", environments: "name" });
+  const [dialog, setDialog] = useState<DialogKind>(null);
+  const [editingEnv, setEditingEnv] = useState<Environment | null>(null);
+  const [deployTarget, setDeployTarget] = useState<{ app: App; environment: Environment } | null>(null);
+  const [showRevoked, setShowRevoked] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
-  const machines = machinesState.data ?? [];
-  const activeMachines = machines.filter(
-    (machine) => !machine.registrations?.some((registration) => registration.state === "revoked"),
-  );
-  const agents = agentsState.data ?? [];
-  const nodes = nodesState.data?.nodes ?? [];
-  const activeNodes = nodes.filter((node) => node.state !== "removed");
-  const activeClusters = clusters.filter((cluster) => cluster.state !== "detached" && cluster.state !== "destroyed");
-  const onlineMachines = activeMachines.filter((machine) => machine.daemon_state === "online");
-  const readyNodes = activeNodes.filter((node) => node.ready);
-  const readyClusters = activeClusters.filter((cluster) => cluster.state === "ready").length;
-  const unhealthyClusters = activeClusters.filter(
-    (cluster) => cluster.state === "degraded" || cluster.state === "unreachable" || cluster.state === "failed",
-  ).length;
-  const attention =
-    activeMachines.length - onlineMachines.length + (activeNodes.length - readyNodes.length) + unhealthyClusters;
-
-  // Each action follows its own point: a role without it gets no entry instead of a disabled one.
-  const canConnect = session.can("infra.machine.connect");
-  const canAdopt = session.can("infra.cluster.adopt");
-  const canCreateCluster = session.can("infra.cluster.create");
-  const canManageEnv = session.can("infra.environment.manage");
-  // Machine presence is external, so refresh every 10s while visible and stop when hidden.
+  const canConnect = session.can("infra.machine.connect"), canAdopt = session.can("infra.cluster.adopt");
+  const canCreateCluster = session.can("infra.cluster.create"), canManageEnv = session.can("infra.environment.manage");
+  const canDeploy = session.can("app.release.deploy") || session.can("app.config.save");
   useVisiblePolling(machinesState.reload, tab === "machines", 10_000);
 
-  const keyword = query.trim().toLowerCase();
-  const searching = keyword.length > 0;
-  const matchesName = (values: (string | undefined)[]) =>
-    values.some((value) => (value ?? "").toLowerCase().includes(keyword));
-  const machineRecords = showRevokedMachines ? machines : activeMachines;
-  const shownMachines = machineRecords.filter(
-    (machine) => !searching || matchesName([machine.name, machine.hostname, machine.os, machine.arch]),
-  );
-  const clusterRecords = showArchivedClusters ? clusters : activeClusters;
-  const shownClusters = clusterRecords.filter(
-    (cluster) =>
-      !searching || matchesName([cluster.name, cluster.api_server, cluster.kubernetes_version, cluster.distribution]),
-  );
-  const shownEnvironments = environments.filter(
-    (environment) =>
-      !searching || matchesName([environment.name, environment.description, environment.namespace]),
-  );
+  const activeMachines = useMemo(() => machines.filter((m) => !m.registrations?.some((r) => r.state === "revoked")), [machines]);
+  const activeNodes = useMemo(() => nodes.filter((n) => n.state !== "removed"), [nodes]);
+  const activeClusters = useMemo(() => clusters.filter((c) => c.state !== "detached" && c.state !== "destroyed"), [clusters]);
+  const onlineMachines = activeMachines.filter((m) => m.daemon_state === "online").length;
+  const readyNodes = activeNodes.filter((n) => n.ready).length;
+  const readyClusters = activeClusters.filter((c) => c.state === "ready").length;
+  const attention = activeMachines.length - onlineMachines + (activeNodes.length - readyNodes) + activeClusters.filter((c) => c.state === "degraded" || c.state === "unreachable" || c.state === "failed").length;
 
-  const sort = sortByTab[tab];
-  const byName = (left: string, right: string) => left.localeCompare(right, locale);
-  const machineRank = (state: string) => (state === "offline" ? 0 : state === "online" ? 2 : 1);
-  const readyRatio = (nodeCount?: number, readyCount?: number) =>
-    nodeCount ? (readyCount ?? 0) / nodeCount : 0;
-  const preparedMachines = [...shownMachines].sort((left, right) => {
-    if (sort === "updated") return newestFirst(left.last_seen_at, right.last_seen_at);
-    if (sort === "status")
-      return machineRank(left.daemon_state) - machineRank(right.daemon_state) || byName(left.name, right.name);
-    return byName(left.name, right.name);
-  });
-  const preparedClusters = [...shownClusters].sort((left, right) => {
-    if (sort === "updated") return newestFirst(left.updated_at, right.updated_at);
-    if (sort === "readiness")
-      return (
-        readyRatio(left.node_count, left.ready_node_count) - readyRatio(right.node_count, right.ready_node_count) ||
-        byName(left.name, right.name)
-      );
-    return byName(left.name, right.name);
-  });
-  const preparedEnvironments = [...shownEnvironments].sort((left, right) => {
-    if (sort === "updated") return newestFirst(left.updated_at, right.updated_at);
-    if (sort === "scopes")
-      return (right.app_scope_count ?? 0) - (left.app_scope_count ?? 0) || byName(left.name, right.name);
-    return byName(left.name, right.name);
-  });
-  const sortOptions = (() => {
-    const shared = [
-      { value: "name", label: t("module.sort.name") },
-      { value: "updated", label: t("module.sort.updated") },
-    ];
-    if (tab === "machines") return [...shared, { value: "status", label: t("module.sort.status") }];
-    if (tab === "clusters") return [...shared, { value: "readiness", label: t("module.sort.readiness") }];
-    if (tab === "environments") return [...shared, { value: "scopes", label: t("module.sort.scopes") }];
-    return shared;
-  })();
-  const selectedEnvironment =
-    tab === "environments" && id ? (environments.find((environment) => environment.id === id) ?? null) : null;
-  const scopesState = useEnvironmentScopes(session.config, selectedEnvironment?.id ?? null);
-  const ingressesState = useEnvironmentIngresses(session.config, selectedEnvironment?.id ?? null);
-  const targetsState = useEnvironmentTargets(session.config, selectedEnvironment?.id ?? null);
+  const kw = query.trim().toLowerCase(), sort = sortByTab[tab];
+  const match = (vals: (string | undefined)[]) => !kw || vals.some((v) => (v ?? "").toLowerCase().includes(kw));
+  const byName = (a: string, b: string) => a.localeCompare(b, locale);
+  const machineRecords = showRevoked ? machines : activeMachines, clusterRecords = showArchived ? clusters : activeClusters;
 
-  const selectedMachine = tab === "machines" && id ? (machines.find((machine) => machine.id === id) ?? null) : null;
-  const selectedCluster = tab === "clusters" && id ? (clusters.find((cluster) => cluster.id === id) ?? null) : null;
-  const crumb =
-    tab === "machines"
-      ? selectedMachine?.name
-      : tab === "clusters"
-        ? selectedCluster?.name
-        : tab === "environments"
-          ? selectedEnvironment?.name
-          : null;
+  const preparedMachines = useMemo(() => machineRecords.filter((m) => match([m.name, m.hostname, m.os, m.arch])).sort((a, b) => sort === "updated" ? newestFirst(a.last_seen_at, b.last_seen_at) : sort === "status" ? machineRank(a.daemon_state) - machineRank(b.daemon_state) || byName(a.name, b.name) : byName(a.name, b.name)), [machineRecords, kw, sort, locale]);
+  const preparedClusters = useMemo(() => clusterRecords.filter((c) => match([c.name, c.api_server, c.kubernetes_version, c.distribution])).sort((a, b) => sort === "updated" ? newestFirst(a.updated_at, b.updated_at) : sort === "readiness" ? ((a.node_count ? (a.ready_node_count ?? 0) / a.node_count : 0) - (b.node_count ? (b.ready_node_count ?? 0) / b.node_count : 0)) || byName(a.name, b.name) : byName(a.name, b.name)), [clusterRecords, kw, sort, locale]);
+  const preparedEnvs = useMemo(() => environments.filter((e) => match([e.name, e.description, e.namespace])).sort((a, b) => sort === "updated" ? newestFirst(a.updated_at, b.updated_at) : sort === "scopes" ? (b.app_scope_count ?? 0) - (a.app_scope_count ?? 0) || byName(a.name, b.name) : byName(a.name, b.name)), [environments, kw, sort, locale]);
+
+  const selectedMachine = tab === "machines" && id ? (machines.find((m) => m.id === id) ?? null) : null;
+  const selectedCluster = tab === "clusters" && id ? (clusters.find((c) => c.id === id) ?? null) : null;
+  const selectedEnv = tab === "environments" && id ? (environments.find((e) => e.id === id) ?? null) : null;
+  const scopesState = useEnvironmentScopes(session.config, selectedEnv?.id ?? null);
+  const ingressesState = useEnvironmentIngresses(session.config, selectedEnv?.id ?? null);
+  const targetsState = useEnvironmentTargets(session.config, selectedEnv?.id ?? null);
+
+  const crumb = selectedMachine?.name ?? selectedCluster?.name ?? selectedEnv?.name ?? null;
   usePageCrumb(crumb ? [crumb] : null);
 
-  const counts: Record<InfraTab, number> = {
-    machines: machineRecords.length,
-    clusters: clusterRecords.length,
-    environments: environments.length,
-  };
-  const totals: Record<InfraTab, number> = {
-    machines: machineRecords.length,
-    clusters: clusterRecords.length,
-    environments: environments.length,
-  };
-  const visibleCounts: Record<InfraTab, number> = {
-    machines: shownMachines.length,
-    clusters: shownClusters.length,
-    environments: shownEnvironments.length,
-  };
-  const loadingByTab: Record<InfraTab, boolean> = {
-    machines: machinesState.loading,
-    clusters: clustersState.loading,
-    environments: environmentsState.loading,
-  };
+  const refreshInfra = () => [clustersState, envsState, certsState, nodesState, scopesState, ingressesState, targetsState].forEach((s) => s.reload());
+  const refreshAll = () => { machinesState.reload(); supportState.reload(); refreshInfra(); };
+  const failure = tab === "machines" ? machinesState.failure ?? agentsState.failure ?? nodesState.failure
+    : tab === "clusters" ? clustersState.failure
+      : selectedEnv ? envsState.failure ?? certsState.failure ?? scopesState.failure ?? ingressesState.failure ?? targetsState.failure : envsState.failure;
 
-  const refreshAll = () => {
-    machinesState.reload();
-    clustersState.reload();
-    environmentsState.reload();
-    certificatesState.reload();
-    supportState.reload();
-    nodesState.reload();
-    scopesState.reload();
-    ingressesState.reload();
-    targetsState.reload();
-  };
+  const loadingByTab: Record<InfraTab, boolean> = { machines: machinesState.loading, clusters: clustersState.loading, environments: envsState.loading };
+  const totals: Record<InfraTab, number> = { machines: machineRecords.length, clusters: clusterRecords.length, environments: environments.length };
+  const visible: Record<InfraTab, number> = { machines: preparedMachines.length, clusters: preparedClusters.length, environments: preparedEnvs.length };
+  const envNames = useMemo(() => new Map(environments.map((e) => [e.id, e.name])), [environments]);
+  const clusterNames = useMemo(() => new Map(clusters.map((c) => [c.id, c.name])), [clusters]);
 
-  const refreshInfra = () => {
-    clustersState.reload();
-    environmentsState.reload();
-    certificatesState.reload();
-    nodesState.reload();
-    scopesState.reload();
-    ingressesState.reload();
-    targetsState.reload();
-  };
-
-  const failure =
-    tab === "machines"
-      ? machinesState.failure ?? agentsState.failure ?? nodesState.failure
-      : tab === "clusters"
-          ? clustersState.failure
-          : selectedEnvironment
-            ? environmentsState.failure ??
-              certificatesState.failure ??
-              scopesState.failure ??
-              ingressesState.failure ??
-              targetsState.failure
-            : environmentsState.failure;
-  const failureView = failure ? <InfraError failure={failure} onRetry={refreshAll} /> : undefined;
-
-  const tabOptions = (Object.keys(TAB_ICONS) as InfraTab[]).map((value) => {
-    const Icon = TAB_ICONS[value];
-    return {
-      value,
-      label: (
-        <span className="inline-flex items-center gap-1.5">
-          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-          {t(`infra.tab.${value}`)}
-          <span className="font-mono text-[10px] tabular-nums text-ink-4">{counts[value]}</span>
-        </span>
-      ),
-    };
-  });
-
-  // Machine, node and cluster readiness fold into one toolbar icon; the panel opens on hover.
-  const fleetStatus =
-    activeMachines.length > 0 || activeClusters.length > 0 ? (
-      <FleetStatus
-        facts={{
-          attention,
-          machines: { ready: onlineMachines.length, total: activeMachines.length },
-          nodes: { ready: readyNodes.length, total: activeNodes.length },
-          clusters: { ready: readyClusters, total: activeClusters.length },
-        }}
-      />
-    ) : null;
-
-  const emptyByTab: Record<InfraTab, { title: string; body?: string; action?: ReactNode }> = {
-    machines: {
-      title: t("infra.machine.empty"),
-      action: canConnect ? (
-        <Button variant="primary" size="sm" onClick={() => setConnectOpen(true)}>
-          <Plug className="ic" aria-hidden="true" />
-          {t("infra.connect.title")}
-        </Button>
-      ) : undefined,
-    },
-    clusters: {
-      title: t("infra.cluster.noClusters"),
-      action:
-        canAdopt || canCreateCluster ? (
-          <>
-            {canAdopt ? (
-              <Button size="sm" onClick={() => setAdoptOpen(true)}>
-                <Layers className="ic" aria-hidden="true" />
-                {t("infra.cluster.adopt")}
-              </Button>
-            ) : null}
-            {canCreateCluster ? (
-              <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-                <Plus className="ic" aria-hidden="true" />
-                {t("infra.cluster.create")}
-              </Button>
-            ) : null}
-          </>
-        ) : undefined,
-    },
-    environments: {
-      title: t("infra.env.empty"),
-      action: canManageEnv ? (
-        <Button variant="primary" size="sm" onClick={() => setCreateEnvironmentOpen(true)}>
-          <Plus className="ic" aria-hidden="true" />
-          {t("infra.env.create")}
-        </Button>
-      ) : undefined,
-    },
-  };
-
-  const createByTab: Record<InfraTab, ReactNode> = {
-    machines:
-      canConnect && !searching && !showRevokedMachines ? (
-        <ModuleCreateCard
-          title={t("infra.machine.newCard.title")}
-          body={t("infra.machine.newCard.body")}
-          action={t("infra.connect.title")}
-          onClick={() => setConnectOpen(true)}
-        />
-      ) : null,
-    clusters:
-      canCreateCluster && !searching && !showArchivedClusters ? (
-        <ModuleCreateCard
-          title={t("infra.cluster.newCard.title")}
-          body={t("infra.cluster.newCard.body")}
-          action={t("infra.cluster.create")}
-          onClick={() => setCreateOpen(true)}
-        />
-      ) : null,
-    environments:
-      canManageEnv && !searching ? (
-        <ModuleCreateCard
-          title={t("infra.env.newCard.title")}
-          body={t("infra.env.newCard.body")}
-          action={t("infra.env.create")}
-          onClick={() => setCreateEnvironmentOpen(true)}
-        />
-      ) : null,
-  };
-
-  const filters = (
-    <div className="flex flex-nowrap shrink-0 items-center gap-2 desk:flex-1 desk:flex-wrap">
-      <div data-guide="infra-tabs" className="inline-flex">
-        <Segmented<InfraTab>
-          value={tab}
-          onValueChange={(next) => navigate(`infra/${next}`)}
-          label={t("infra.view.label")}
-          options={tabOptions}
-        />
-      </div>
-      {tab === "clusters" && (showArchivedClusters || clusters.length > activeClusters.length) ? (
-        <button
-          type="button"
-          onClick={() => setShowArchivedClusters((value) => !value)}
-          aria-pressed={showArchivedClusters}
-          className={cn(
-            "h-8 flex-none rounded-sm border px-2.5 text-tiny transition-colors duration-150",
-            showArchivedClusters
-              ? "border-brand bg-brand-solid text-on-brand"
-              : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink",
-          )}
-        >
-          {t("infra.cluster.showArchived")}
-          <span className="ml-1 font-mono text-micro">{clusters.length - activeClusters.length}</span>
-        </button>
-      ) : null}
-      {tab === "machines" && (showRevokedMachines || machines.length > activeMachines.length) ? (
-        <button
-          type="button"
-          onClick={() => setShowRevokedMachines((value) => !value)}
-          aria-pressed={showRevokedMachines}
-          className={cn(
-            "h-8 flex-none rounded-sm border px-2.5 text-tiny transition-colors duration-150",
-            showRevokedMachines
-              ? "border-brand bg-brand-solid text-on-brand"
-              : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink",
-          )}
-        >
-          {t("infra.machine.showRevoked")}
-          <span className="ml-1 font-mono text-micro">{machines.length - activeMachines.length}</span>
-        </button>
-      ) : null}
-      {fleetStatus ? <div className="flex-none desk:ml-auto">{fleetStatus}</div> : null}
-    </div>
-  );
-
-  const actions =
-    tab === "machines" && canConnect ? (
-      <Button variant="primary" onClick={() => setConnectOpen(true)}>
-        <Plug className="ic" aria-hidden="true" />
-        {t("infra.connect.title")}
-      </Button>
-    ) : tab === "clusters" && (canAdopt || canCreateCluster) ? (
-      <>
-        {canAdopt ? (
-          <Button onClick={() => setAdoptOpen(true)}>
-            <Layers className="ic" aria-hidden="true" />
-            {t("infra.cluster.adopt")}
-          </Button>
-        ) : null}
-        {canCreateCluster ? (
-          <Button variant="primary" onClick={() => setCreateOpen(true)}>
-            <Plus className="ic" aria-hidden="true" />
-            {t("infra.cluster.create")}
-          </Button>
-        ) : null}
-      </>
-    ) : tab === "environments" ? (
-      <>
-        <Button onClick={() => setCertsOpen(true)}>
-          <FileKey className="ic" aria-hidden="true" />
-          {t("infra.env.certificates")}
-          <span className="font-mono text-micro text-ink-4">{(certificatesState.data ?? []).length}</span>
-        </Button>
-        {canManageEnv ? (
-          <Button variant="primary" onClick={() => setCreateEnvironmentOpen(true)}>
-            <Plus className="ic" aria-hidden="true" />
-            {t("infra.env.create")}
-          </Button>
-        ) : null}
-      </>
-    ) : null;
-
-  if (selectedMachine) {
+  if (selectedMachine) return <MachineDetailPage machine={selectedMachine} agents={agents} nodes={nodes} clusters={clusters} updateTarget={updateTarget} onBack={() => navigate("infra/machines")} onChanged={refreshAll} />;
+  if (selectedCluster) return <ClusterDetailPage cluster={selectedCluster} clusters={clusters} machines={machines} environments={environments.map((e) => ({ id: e.id, name: e.name }))} onBack={() => navigate("infra/clusters")} onChanged={refreshAll} />;
+  if (selectedEnv) return <EnvironmentDetailPage environment={selectedEnv} clusters={clusters} certificates={certsState.data ?? []} scopes={scopesState.data ?? []} ingresses={ingressesState.data ?? []} targets={targetsState.data ?? []} loading={envsState.loading || scopesState.loading || ingressesState.loading || targetsState.loading} failure={failure} onBack={() => navigate("infra/environments")} onRefresh={refreshAll} onOpenCertificatesChanged={refreshAll} />;
+  if (id) {
     return (
-      <MachineDetailPage
-        machine={selectedMachine}
-        agents={agents}
-        nodes={nodes}
-        clusters={clusters}
-        updateTarget={updateTarget}
-        onBack={() => navigate("infra/machines")}
-        onChanged={refreshAll}
-      />
-    );
-  }
-  if (selectedCluster) {
-    return (
-      <ClusterDetailPage
-        cluster={selectedCluster}
-        clusters={clusters}
-        machines={machines}
-        environments={environments.map((environment) => ({ id: environment.id, name: environment.name }))}
-        onBack={() => navigate("infra/clusters")}
-        onChanged={refreshAll}
-      />
-    );
-  }
-  if (selectedEnvironment) {
-    return (
-      <EnvironmentDetailPage
-        environment={selectedEnvironment}
-        clusters={clusters}
-        certificates={certificatesState.data ?? []}
-        scopes={scopesState.data ?? []}
-        ingresses={ingressesState.data ?? []}
-        targets={targetsState.data ?? []}
-        loading={
-          environmentsState.loading || scopesState.loading || ingressesState.loading || targetsState.loading
-        }
-        failure={failure}
-        onBack={() => navigate("infra/environments")}
-        onRefresh={refreshAll}
-        onOpenCertificatesChanged={refreshAll}
-      />
-    );
-  }
-  if ((tab === "machines" && id) || (tab === "clusters" && id) || (tab === "environments" && id)) {
-    return (
-      <PageScaffold
-        wide
-        header={
-          <div className="mb-3">
-            <BackLink label={t(`infra.${tab}.back`)} onClick={() => navigate(`infra/${tab}`)} />
-          </div>
-        }
-      >
-        {loadingByTab[tab] ? (
-          <StatePanel kind="loading" title={t("common.loading")} />
-        ) : failure ? (
-          <InfraError failure={failure} onRetry={refreshAll} />
-        ) : (
-          <StatePanel kind="notFound" title={t("state.notFound.title")} body={t("state.notFound.body")} />
-        )}
+      <PageScaffold wide header={<div className="mb-3"><BackLink label={t(`infra.${tab}.back`)} onClick={() => navigate(`infra/${tab}`)} /></div>}>
+        {loadingByTab[tab] ? <StatePanel kind="loading" title={t("common.loading")} /> : failure ? <InfraError failure={failure} onRetry={refreshAll} /> : <StatePanel kind="notFound" title={t("state.notFound.title")} body={t("state.notFound.body")} />}
       </PageScaffold>
     );
   }
+
+  const toggleBtn = (active: boolean, onToggle: () => void, label: string, count: number) => (
+    <button type="button" onClick={onToggle} aria-pressed={active} className={cn("h-8 flex-none rounded-sm border px-2.5 text-tiny transition-colors duration-150", active ? "border-brand bg-brand-solid text-on-brand" : "border-line bg-surface text-ink-2 hover:border-line-2 hover:text-ink")}>
+      {label}<span className="ml-1 font-mono text-micro">{count}</span>
+    </button>
+  );
+
+  const tabBtns = (size?: "sm"): Record<InfraTab, ReactNode> => ({
+    machines: canConnect ? <Button variant="primary" size={size} onClick={() => setDialog("connect")}><Plug className="ic" aria-hidden="true" />{t("infra.connect.title")}</Button> : null,
+    clusters: canAdopt || canCreateCluster ? <>{canAdopt ? <Button size={size} onClick={() => setDialog("adopt")}><Layers className="ic" aria-hidden="true" />{t("infra.cluster.adopt")}</Button> : null}{canCreateCluster ? <Button size={size} variant="primary" onClick={() => setDialog("createCluster")}><Plus className="ic" aria-hidden="true" />{t("infra.cluster.create")}</Button> : null}</> : null,
+    environments: canManageEnv ? <Button variant="primary" size={size} onClick={() => setDialog("createEnv")}><Plus className="ic" aria-hidden="true" />{t("infra.env.create")}</Button> : null,
+  });
+
+  const emptyTitles: Record<InfraTab, string> = { machines: t("infra.machine.empty"), clusters: t("infra.cluster.noClusters"), environments: t("infra.env.empty") };
+  const createCard = !kw && (
+    (tab === "machines" && canConnect && !showRevoked && <ModuleCreateCard title={t("infra.machine.newCard.title")} body={t("infra.machine.newCard.body")} action={t("infra.connect.title")} onClick={() => setDialog("connect")} />) ||
+    (tab === "clusters" && canCreateCluster && !showArchived && <ModuleCreateCard title={t("infra.cluster.newCard.title")} body={t("infra.cluster.newCard.body")} action={t("infra.cluster.create")} onClick={() => setDialog("createCluster")} />) ||
+    (tab === "environments" && canManageEnv && <ModuleCreateCard title={t("infra.env.newCard.title")} body={t("infra.env.newCard.body")} action={t("infra.env.create")} onClick={() => setDialog("createEnv")} />) || null
+  );
+
+  const actions = tab === "environments" ? (
+    <><Button onClick={() => setDialog("certs")}><FileKey className="ic" aria-hidden="true" />{t("infra.env.certificates")}<span className="font-mono text-micro text-ink-4">{(certsState.data ?? []).length}</span></Button>{tabBtns().environments}</>
+  ) : tabBtns()[tab];
 
   return (
     <>
       <ModulePage
         search={{ value: query, onChange: setQuery, placeholder: t("infra.search") }}
-        sort={{
-          value: sort,
-          onChange: (next) => setSortByTab((current) => ({ ...current, [tab]: next })),
-          label: t("module.sort.label"),
-          options: sortOptions,
-        }}
+        sort={{ value: sort, onChange: (n) => setSortByTab((c) => ({ ...c, [tab]: n })), label: t("module.sort.label"), options: [{ value: "name", label: t("module.sort.name") }, { value: "updated", label: t("module.sort.updated") }, { value: TAB_META[tab].sortKey, label: t(`module.sort.${TAB_META[tab].sortKey}`) }] }}
         moduleKey={`infra-${tab}`}
-        filters={filters}
-        actions={actions}
-        failure={failure}
-        failureView={failureView}
-        onRetry={refreshAll}
-        loading={loadingByTab[tab]}
-        total={totals[tab]}
-        visible={visibleCounts[tab]}
-        empty={{
-          ...emptyByTab[tab],
-          prop: tab === "machines" ? "plug" : tab === "clusters" ? "cloud" : "box",
-          expression: tab === "machines" ? "happy" : "idle",
-        }}
-        noMatch={{
-          title: t("infra.noMatch.title"),
-          action: (
-            <Button
-              size="sm"
-              onClick={() => {
-                setQuery("");
-                setShowRevokedMachines(false);
-                setShowArchivedClusters(false);
-              }}
-            >
-              {t("infra.noMatch.clear")}
-            </Button>
-          ),
-        }}
-        create={createByTab[tab]}
-        resetKey={tab}
+        filters={
+          <div className="flex flex-nowrap shrink-0 items-center gap-2 desk:flex-1 desk:flex-wrap">
+            <div data-guide="infra-tabs" className="inline-flex">
+              <Segmented<InfraTab> value={tab} onValueChange={(n) => navigate(`infra/${n}`)} label={t("infra.view.label")} options={(Object.keys(TAB_META) as InfraTab[]).map((v) => { const Icon = TAB_META[v].Icon; return { value: v, label: <span className="inline-flex items-center gap-1.5"><Icon className="h-3.5 w-3.5" aria-hidden="true" />{t(`infra.tab.${v}`)}<span className="font-mono text-[10px] tabular-nums text-ink-4">{totals[v]}</span></span> }; })} />
+            </div>
+            {tab === "clusters" && (showArchived || clusters.length > activeClusters.length) ? toggleBtn(showArchived, () => setShowArchived((v) => !v), t("infra.cluster.showArchived"), clusters.length - activeClusters.length) : null}
+            {tab === "machines" && (showRevoked || machines.length > activeMachines.length) ? toggleBtn(showRevoked, () => setShowRevoked((v) => !v), t("infra.machine.showRevoked"), machines.length - activeMachines.length) : null}
+            {activeMachines.length > 0 || activeClusters.length > 0 ? <div className="flex-none desk:ml-auto"><FleetStatusPopover facts={{ attention, machines: { ready: onlineMachines, total: activeMachines.length }, nodes: { ready: readyNodes, total: activeNodes.length }, clusters: { ready: readyClusters, total: activeClusters.length } }} /></div> : null}
+          </div>
+        }
+        actions={actions} failure={failure} failureView={failure ? <InfraError failure={failure} onRetry={refreshAll} /> : undefined}
+        onRetry={refreshAll} loading={loadingByTab[tab]} total={totals[tab]} visible={visible[tab]}
+        empty={{ title: emptyTitles[tab], action: tabBtns("sm")[tab] ?? undefined, prop: TAB_META[tab].prop, expression: TAB_META[tab].expr }}
+        noMatch={{ title: t("infra.noMatch.title"), action: <Button size="sm" onClick={() => { setQuery(""); setShowRevoked(false); setShowArchived(false); }}>{t("infra.noMatch.clear")}</Button> }}
+        create={createCard} resetKey={tab}
       >
-        {tab === "machines" ? (
-          <MachineTable
-            machines={preparedMachines}
-            agents={agents}
-            nodes={nodes}
-            updateTarget={updateTarget}
-            onChanged={refreshAll}
-          />
-        ) : null}
-
-        {tab === "clusters" ? (
-          <ClusterList
-            clusters={preparedClusters}
-            environmentNames={new Map(environments.map((environment) => [environment.id, environment.name]))}
-            onChanged={refreshInfra}
-          />
-        ) : null}
-
-        {tab === "environments" ? (
-          <EnvironmentList
-            environments={preparedEnvironments}
-            clusters={clusters}
-            apps={appsState.data ?? []}
-            onChanged={refreshInfra}
-          />
-        ) : null}
+        {tab === "machines" ? <MachineTable machines={preparedMachines} agents={agents} nodes={nodes} updateTarget={updateTarget} onChanged={refreshAll} /> : null}
+        {tab === "clusters" ? <ClusterList clusters={preparedClusters} environmentNames={envNames} onChanged={refreshInfra} /> : null}
+        {tab === "environments" ? preparedEnvs.map((env) => <EnvironmentCard key={env.id} environment={env} clusters={clusters} apps={appsState.data ?? []} canManageEnv={canManageEnv} canDeploy={canDeploy} onEdit={() => setEditingEnv(env)} onDeploy={(app) => setDeployTarget({ app, environment: env })} />) : null}
       </ModulePage>
 
-      <ConnectMachineDialog
-        open={connectOpen}
-        onClose={() => setConnectOpen(false)}
-        onConnected={() => {
-          machinesState.reload();
-          clustersState.reload();
-        }}
-      />
-
-      <AdoptClusterDialog
-        open={adoptOpen}
-        onClose={() => setAdoptOpen(false)}
-        onDone={() => {
-          clustersState.reload();
-          environmentsState.reload();
-        }}
-      />
-
-      <CreateClusterDialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onStarted={() => {
-          clustersState.reload();
-          nodesState.reload();
-        }}
-        onDone={() => {
-          clustersState.reload();
-          nodesState.reload();
-          environmentsState.reload();
-          supportState.reload();
-        }}
-        onOpenCluster={(cluster) => {
-          setCreateOpen(false);
-          navigate(`infra/clusters/${cluster.id}`);
-        }}
-        machines={machines}
-        support={supportState.data}
-        supportFailure={supportState.failure}
-      />
-
-      <EnvironmentFormDialog
-        open={createEnvironmentOpen}
-        environment={null}
-        clusters={clusters}
-        onClose={() => setCreateEnvironmentOpen(false)}
-        onDone={() => {
-          environmentsState.reload();
-        }}
-      />
-
-      <WorkspaceCertificatesDialog
-        open={certsOpen}
-        certificates={certificatesState.data ?? []}
-        onClose={() => setCertsOpen(false)}
-        onChanged={() => {
-          certificatesState.reload();
-          ingressesState.reload();
-        }}
-      />
+      <ConnectMachineDialog open={dialog === "connect"} onClose={() => setDialog(null)} onConnected={() => { machinesState.reload(); clustersState.reload(); }} />
+      <AdoptClusterDialog open={dialog === "adopt"} onClose={() => setDialog(null)} onDone={() => { clustersState.reload(); envsState.reload(); }} />
+      <CreateClusterDialog open={dialog === "createCluster"} onClose={() => setDialog(null)} onStarted={() => { clustersState.reload(); nodesState.reload(); }} onDone={() => { clustersState.reload(); nodesState.reload(); envsState.reload(); supportState.reload(); }} onOpenCluster={(c) => { setDialog(null); navigate(`infra/clusters/${c.id}`); }} machines={machines} support={supportState.data} supportFailure={supportState.failure} />
+      <EnvironmentFormDialog open={dialog === "createEnv" || Boolean(editingEnv)} environment={editingEnv} clusters={clusters} onClose={() => { setDialog(null); setEditingEnv(null); }} onDone={() => { setEditingEnv(null); refreshInfra(); }} />
+      <WorkspaceCertificatesDialog open={dialog === "certs"} certificates={certsState.data ?? []} onClose={() => setDialog(null)} onChanged={() => { certsState.reload(); ingressesState.reload(); }} />
+      {deployTarget ? <DeployDialog open app={deployTarget.app} environment={deployTarget.environment} clusterNames={clusterNames} onClose={() => setDeployTarget(null)} onCreated={() => { setDeployTarget(null); refreshInfra(); }} /> : null}
     </>
   );
 }

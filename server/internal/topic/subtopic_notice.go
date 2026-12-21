@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 const (
@@ -248,7 +249,7 @@ func subtopicNoticeBody(child topicRow, reason string) string {
 
 // subtopicNoticeTarget picks the creator, then the parent owner, requiring the target to still
 // be able to see the parent and (for agents) to be usable by the child's originating user.
-func (s *Service) subtopicNoticeTarget(ctx context.Context, q rowQuerier, child, parent topicRow) (string, string, error) {
+func (s *Service) subtopicNoticeTarget(ctx context.Context, q sqlkit.Querier, child, parent topicRow) (string, string, error) {
 	candidates := []struct{ Kind, ID string }{
 		{child.CreatorKind, child.CreatorID},
 		{parent.OwnerKind, parent.OwnerID},
@@ -274,7 +275,7 @@ func (s *Service) subtopicNoticeTarget(ctx context.Context, q rowQuerier, child,
 	return "", "", nil
 }
 
-func (s *Service) noticeTargetVisible(ctx context.Context, q rowQuerier, child, parent topicRow, kind, id string) (bool, error) {
+func (s *Service) noticeTargetVisible(ctx context.Context, q sqlkit.Querier, child, parent topicRow, kind, id string) (bool, error) {
 	switch kind {
 	case "user":
 		role, err := memberRole(ctx, q, parent.WorkspaceID, id)

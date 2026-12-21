@@ -54,17 +54,18 @@ func (s *Service) PollFeishuQR(ctx context.Context, workspaceID, agentID string,
 		return QRPollResponse{Status: "approved"}, nil
 	}
 
+	bindOwner := func() {
+		if polled.UserOpenID != "" && actor.UserID != "" {
+			_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
+		}
+	}
+
 	// Return the existing integration idempotently when the same QR approval is polled more than once.
 	if existing, found, findErr := s.findByProviderAppID(ctx, workspaceID, agentID, ProviderFeishu, polled.ClientID, true); findErr != nil {
 		return QRPollResponse{}, findErr
 	} else if found {
-		if polled.UserOpenID != "" && actor.UserID != "" {
-			_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
-		}
-		return QRPollResponse{
-			Status:      "approved",
-			Integration: &existing,
-		}, nil
+		bindOwner()
+		return QRPollResponse{Status: "approved", Integration: &existing}, nil
 	}
 
 	cfg := map[string]any{
@@ -100,25 +101,13 @@ func (s *Service) PollFeishuQR(ctx context.Context, workspaceID, agentID string,
 		var apiErr *v1.APIError
 		if errors.As(err, &apiErr) && apiErr.Code == v1.ErrConflict && apiErr.Details["reason"] == "integration_app_already_exists" {
 			if existing, found, findErr := s.findByProviderAppID(ctx, workspaceID, agentID, ProviderFeishu, polled.ClientID, true); findErr == nil && found {
-				if polled.UserOpenID != "" && actor.UserID != "" {
-					_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
-				}
-				return QRPollResponse{
-					Status:      "approved",
-					Integration: &existing,
-				}, nil
+				bindOwner()
+				return QRPollResponse{Status: "approved", Integration: &existing}, nil
 			}
 		}
 		return QRPollResponse{}, err
 	}
 
-	// If Feishu returned the scanning user's open_id, bind their account automatically so DMs and approvals work immediately.
-	if polled.UserOpenID != "" && actor.UserID != "" {
-		_ = s.upsertExternalIdentity(ctx, workspaceID, actor.UserID, ProviderFeishu, polled.UserOpenID, "", "", "", "")
-	}
-
-	return QRPollResponse{
-		Status:      "approved",
-		Integration: &created,
-	}, nil
+	bindOwner()
+	return QRPollResponse{Status: "approved", Integration: &created}, nil
 }

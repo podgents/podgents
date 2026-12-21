@@ -1,317 +1,77 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useToast } from "@/components/ui/toast";
 import { useI18n } from "@/lib/i18n";
-import {
-  getPageGuide,
-  guideIdForRoute,
-  loadOnboardingState,
-  saveOnboardingState,
-  type GuidePageId,
-  type GuideStep,
-  type OnboardingState,
-} from "@/lib/onboarding";
+import { getPageGuide, guideIdForRoute, loadOnboardingState, saveOnboardingState, type GuidePageId, type GuideStep, type OnboardingState } from "@/lib/onboarding";
 import { navigate, type Route } from "@/lib/router";
 
-export interface ActiveGuideSession {
-  pageId: GuidePageId;
-  steps: GuideStep[];
-  stepIndex: number;
-  manual: boolean;
-}
+export interface ActiveGuideSession { pageId: GuidePageId; steps: GuideStep[]; stepIndex: number; manual: boolean; }
+export interface OnboardingContextValue { enabled: boolean; seenPages: GuidePageId[]; activeGuide: ActiveGuideSession | null; currentPageGuideId: GuidePageId | null; setEnabled: (e: boolean) => void; startGuide: (id: GuidePageId, o?: { navigateToPage?: boolean }) => void; nextStep: () => void; prevStep: () => void; dismissGuide: () => void; completeGuide: () => void; resetAll: () => void; }
+export interface OnboardingProviderProps { userId: string | null; route: Route; settleMs?: number; children: ReactNode; }
+const Ctx = createContext<OnboardingContextValue | null>(null);
 
-export interface OnboardingContextValue {
-  enabled: boolean;
-  seenPages: GuidePageId[];
-  activeGuide: ActiveGuideSession | null;
-  currentPageGuideId: GuidePageId | null;
-  setEnabled: (enabled: boolean) => void;
-  startGuide: (pageId: GuidePageId, options?: { navigateToPage?: boolean }) => void;
-  nextStep: () => void;
-  prevStep: () => void;
-  dismissGuide: () => void;
-  completeGuide: () => void;
-  resetAll: () => void;
-}
-
-const OnboardingContext = createContext<OnboardingContextValue | null>(null);
-
-/** Checks whether a CSS selector resolves to a rendered element in the viewport layout. */
 export function findVisibleGuideTarget(selector: string | undefined): HTMLElement | null {
   if (!selector || typeof document === "undefined") return null;
-  const candidates = document.querySelectorAll<HTMLElement>(selector);
-  for (const element of candidates) {
-    const style = window.getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") continue;
-    const rect = element.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) return element;
+  for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+    const s = window.getComputedStyle(el), r = el.getBoundingClientRect();
+    if (s.display !== "none" && s.visibility !== "hidden" && s.opacity !== "0" && r.width > 0 && r.height > 0) return el;
   }
   return null;
 }
 
-function resolveSteps(pageId: GuidePageId): GuideStep[] {
-  const def = getPageGuide(pageId);
-  if (!def) return [];
-  const filtered = def.steps.filter((step) => !step.optional || findVisibleGuideTarget(step.target) !== null);
-  return filtered.length > 0 ? filtered : def.steps.slice(0, 1);
-}
+const resolveSteps = (id: GuidePageId): GuideStep[] => { const d = getPageGuide(id); if (!d) return []; const f = d.steps.filter((s) => !s.optional || findVisibleGuideTarget(s.target) !== null); return f.length ? f : d.steps.slice(0, 1); };
+const matchesRoute = (id: GuidePageId, name: Route["name"], cur: GuidePageId | null) => (id === "settings" ? name === "settings" : cur === id);
 
-function isPageStillLoading(): boolean {
-  if (typeof document === "undefined") return false;
-  return Boolean(document.querySelector('[data-page-loading="true"]'));
-}
-
-function hasBlockingDialog(): boolean {
-  if (typeof document === "undefined") return false;
-  return Boolean(document.querySelector('[role="dialog"]:not([data-guide-overlay="true"])'));
-}
-
-export interface OnboardingProviderProps {
-  userId: string | null;
-  route: Route;
-  /** Delay before auto-launching a page guide so lazy page chunks finish mounting. */
-  settleMs?: number;
-  children: ReactNode;
-}
-
-/**
- * Manages per-user onboarding preferences, seen page guides, and the active spotlight tour.
- * Automatically triggers a page's guide on first visit when enabled, and supports manual replay from Settings or Command Palette.
- */
-export function OnboardingProvider({
-  userId,
-  route,
-  settleMs = 380,
-  children,
-}: OnboardingProviderProps) {
-  const { t } = useI18n();
-  const { toast } = useToast();
+export function OnboardingProvider({ userId, route, settleMs = 380, children }: OnboardingProviderProps) {
+  const { t } = useI18n(), { toast } = useToast();
   const [state, setState] = useState<OnboardingState>(() => loadOnboardingState(userId));
   const [activeGuide, setActiveGuide] = useState<ActiveGuideSession | null>(null);
   const [pendingManual, setPendingManual] = useState<GuidePageId | null>(null);
-  const skipToastShownRef = useRef(false);
-  const loadedUserRef = useRef<string | null>(userId);
-  const activeGuideRef = useRef<ActiveGuideSession | null>(null);
-  activeGuideRef.current = activeGuide;
+  const rt = useRef({ skipToast: false, loadedUser: userId, active: null as ActiveGuideSession | null });
+  rt.current.active = activeGuide;
 
-  // Reload state when switching accounts.
-  useEffect(() => {
-    if (loadedUserRef.current === userId) return;
-    loadedUserRef.current = userId;
-    setState(loadOnboardingState(userId));
-    setActiveGuide(null);
-    setPendingManual(null);
-  }, [userId]);
-
-  // Persist preference and progress changes after render instead of inside state updaters.
-  useEffect(() => {
-    if (loadedUserRef.current !== userId) return;
-    saveOnboardingState(userId, state);
-  }, [userId, state]);
+  useEffect(() => { if (rt.current.loadedUser !== userId) { rt.current.loadedUser = userId; setState(loadOnboardingState(userId)); setActiveGuide(null); setPendingManual(null); } }, [userId]);
+  useEffect(() => { if (rt.current.loadedUser === userId) saveOnboardingState(userId, state); }, [userId, state]);
 
   const currentPageGuideId = useMemo(() => guideIdForRoute(route), [route]);
+  const markSeen = useCallback((id: GuidePageId) => setState((c) => (c.seenPages.includes(id) ? c : { ...c, seenPages: [...c.seenPages, id] })), []);
+  useEffect(() => { if (activeGuide && !matchesRoute(activeGuide.pageId, route.name, currentPageGuideId)) setActiveGuide(null); }, [activeGuide, currentPageGuideId, route.name]);
 
-  const markSeen = useCallback((pageId: GuidePageId) => {
-    setState((current) => {
-      if (current.seenPages.includes(pageId)) return current;
-      return { ...current, seenPages: [...current.seenPages, pageId] };
-    });
-  }, []);
-
-  // Close an open guide when the user navigates to a different page.
   useEffect(() => {
-    if (!activeGuide) return;
-    const matchesSettings = activeGuide.pageId === "settings" && route.name === "settings";
-    if (!matchesSettings && currentPageGuideId !== activeGuide.pageId) {
-      setActiveGuide(null);
-    }
-  }, [activeGuide, currentPageGuideId, route.name]);
-
-  // Trigger pending manual replay once its target route is active.
-  useEffect(() => {
-    if (!pendingManual) return;
-    const matchesTarget =
-      pendingManual === "settings" ? route.name === "settings" : currentPageGuideId === pendingManual;
-    if (!matchesTarget) return;
-
-    const delay = Math.min(settleMs, 220);
-    let timer: number | null = null;
-    let attempts = 0;
-
+    const manual = Boolean(pendingManual), targetId = manual ? pendingManual : (!activeGuide && state.enabled && currentPageGuideId && !state.seenPages.includes(currentPageGuideId) ? currentPageGuideId : null);
+    if (!targetId || !matchesRoute(targetId, route.name, currentPageGuideId)) return;
+    const delay = manual ? Math.min(settleMs, 220) : settleMs;
+    let timer: number | null = null, attempts = 0;
     const launch = () => {
-      if (delay > 0 && isPageStillLoading() && attempts < 20) {
-        attempts += 1;
-        timer = window.setTimeout(launch, 120);
-        return;
-      }
-      const steps = resolveSteps(pendingManual);
-      if (steps.length > 0) {
-        setActiveGuide({ pageId: pendingManual, steps, stepIndex: 0, manual: true });
-      }
-      setPendingManual(null);
+      if (delay > 0 && typeof document !== "undefined" && document.querySelector('[data-page-loading="true"]') && attempts < 20) { attempts += 1; timer = window.setTimeout(launch, 120); return; }
+      if (!manual && typeof document !== "undefined" && document.querySelector('[role="dialog"]:not([data-guide-overlay="true"])')) return;
+      const steps = resolveSteps(targetId);
+      if (steps.length) setActiveGuide({ pageId: targetId, steps, stepIndex: 0, manual });
+      if (manual) setPendingManual(null);
     };
-
-    if (delay <= 0) {
-      launch();
-      return;
-    }
+    if (delay <= 0) { launch(); return; }
     timer = window.setTimeout(launch, delay);
-    return () => {
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [pendingManual, currentPageGuideId, route.name, settleMs]);
+    return () => { if (timer !== null) window.clearTimeout(timer); };
+  }, [pendingManual, activeGuide, currentPageGuideId, route.name, settleMs, state.enabled, state.seenPages]);
 
-  // Auto-launch the page guide on the first visit to an unseen page.
-  useEffect(() => {
-    if (pendingManual || activeGuide) return;
-    if (!state.enabled || !currentPageGuideId) return;
-    if (state.seenPages.includes(currentPageGuideId)) return;
-
-    let timer: number | null = null;
-    let attempts = 0;
-
-    const launch = () => {
-      if (settleMs > 0 && isPageStillLoading() && attempts < 20) {
-        attempts += 1;
-        timer = window.setTimeout(launch, 120);
-        return;
-      }
-      if (hasBlockingDialog()) return;
-      const steps = resolveSteps(currentPageGuideId);
-      if (steps.length > 0) {
-        setActiveGuide({ pageId: currentPageGuideId, steps, stepIndex: 0, manual: false });
-      }
-    };
-
-    if (settleMs <= 0) {
-      launch();
-      return;
-    }
-    timer = window.setTimeout(launch, settleMs);
-    return () => {
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [activeGuide, currentPageGuideId, pendingManual, settleMs, state.enabled, state.seenPages]);
-
-  const setEnabled = useCallback((enabled: boolean) => {
-    setState((current) => ({ ...current, enabled }));
-    if (!enabled) {
-      setActiveGuide((current) => (current && !current.manual ? null : current));
-    }
-  }, []);
-
-  const startGuide = useCallback(
-    (pageId: GuidePageId, options?: { navigateToPage?: boolean }) => {
-      const def = getPageGuide(pageId);
-      if (!def) return;
-      const onTargetRoute = pageId === "settings" ? route.name === "settings" : currentPageGuideId === pageId;
-      if (options?.navigateToPage && !onTargetRoute) {
-        setActiveGuide(null);
-        setPendingManual(pageId);
-        navigate(def.routePath);
-        return;
-      }
-      const steps = resolveSteps(pageId);
-      if (steps.length > 0) {
-        setPendingManual(null);
-        setActiveGuide({ pageId, steps, stepIndex: 0, manual: true });
-      }
-    },
-    [currentPageGuideId, route.name],
-  );
-
-  const nextStep = useCallback(() => {
-    const current = activeGuideRef.current;
-    if (!current) return;
-    if (current.stepIndex + 1 >= current.steps.length) {
-      setActiveGuide(null);
-      markSeen(current.pageId);
-      return;
-    }
-    setActiveGuide({ ...current, stepIndex: current.stepIndex + 1 });
-  }, [markSeen]);
-
-  const prevStep = useCallback(() => {
-    setActiveGuide((current) => {
-      if (!current || current.stepIndex <= 0) return current;
-      return { ...current, stepIndex: current.stepIndex - 1 };
-    });
-  }, []);
-
-  const dismissGuide = useCallback(() => {
-    const current = activeGuideRef.current;
-    if (!current) return;
-    setActiveGuide(null);
-    markSeen(current.pageId);
-    if (!current.manual && !skipToastShownRef.current) {
-      skipToastShownRef.current = true;
-      toast({ message: t("guide.skippedHint") });
-    }
+  const setEnabled = useCallback((enabled: boolean) => { setState((c) => ({ ...c, enabled })); if (!enabled) setActiveGuide((c) => (c && !c.manual ? null : c)); }, []);
+  const startGuide = useCallback((id: GuidePageId, o?: { navigateToPage?: boolean }) => {
+    const def = getPageGuide(id); if (!def) return;
+    if (o?.navigateToPage && !matchesRoute(id, route.name, currentPageGuideId)) { setActiveGuide(null); setPendingManual(id); navigate(def.routePath); return; }
+    const steps = resolveSteps(id); if (steps.length) { setPendingManual(null); setActiveGuide({ pageId: id, steps, stepIndex: 0, manual: true }); }
+  }, [currentPageGuideId, route.name]);
+  const finish = useCallback((dismissed: boolean) => {
+    const cur = rt.current.active; if (!cur) return;
+    setActiveGuide(null); markSeen(cur.pageId);
+    if (dismissed && !cur.manual && !rt.current.skipToast) { rt.current.skipToast = true; toast({ message: t("guide.skippedHint") }); }
   }, [markSeen, t, toast]);
+  const nextStep = useCallback(() => { const cur = rt.current.active; if (cur) { if (cur.stepIndex + 1 >= cur.steps.length) finish(false); else setActiveGuide({ ...cur, stepIndex: cur.stepIndex + 1 }); } }, [finish]);
+  const prevStep = useCallback(() => setActiveGuide((c) => (c && c.stepIndex > 0 ? { ...c, stepIndex: c.stepIndex - 1 } : c)), []);
+  const dismissGuide = useCallback(() => finish(true), [finish]), completeGuide = useCallback(() => finish(false), [finish]);
+  const resetAll = useCallback(() => setState({ enabled: true, seenPages: [] }), []);
 
-  const completeGuide = useCallback(() => {
-    const current = activeGuideRef.current;
-    if (!current) return;
-    setActiveGuide(null);
-    markSeen(current.pageId);
-  }, [markSeen]);
-
-  const resetAll = useCallback(() => {
-    setState({
-      enabled: true,
-      seenPages: [],
-    });
-  }, []);
-
-  const value = useMemo<OnboardingContextValue>(
-    () => ({
-      enabled: state.enabled,
-      seenPages: state.seenPages,
-      activeGuide,
-      currentPageGuideId,
-      setEnabled,
-      startGuide,
-      nextStep,
-      prevStep,
-      dismissGuide,
-      completeGuide,
-      resetAll,
-    }),
-    [
-      state.enabled,
-      state.seenPages,
-      activeGuide,
-      currentPageGuideId,
-      setEnabled,
-      startGuide,
-      nextStep,
-      prevStep,
-      dismissGuide,
-      completeGuide,
-      resetAll,
-    ],
-  );
-
-  return <OnboardingContext.Provider value={value}>{children}</OnboardingContext.Provider>;
+  const value = useMemo<OnboardingContextValue>(() => ({ enabled: state.enabled, seenPages: state.seenPages, activeGuide, currentPageGuideId, setEnabled, startGuide, nextStep, prevStep, dismissGuide, completeGuide, resetAll }), [state.enabled, state.seenPages, activeGuide, currentPageGuideId, setEnabled, startGuide, nextStep, prevStep, dismissGuide, completeGuide, resetAll]);
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/** Reads onboarding state inside an authenticated workspace tree. */
-export function useOnboarding(): OnboardingContextValue {
-  const value = useContext(OnboardingContext);
-  if (!value) throw new Error("useOnboarding must be used inside <OnboardingProvider>");
-  return value;
-}
-
-/** Optional onboarding hook for shared components rendered outside the provider (e.g. isolated tests). */
-export function useOptionalOnboarding(): OnboardingContextValue | null {
-  return useContext(OnboardingContext);
-}
+export function useOnboarding(): OnboardingContextValue { const v = useContext(Ctx); if (!v) throw new Error("useOnboarding must be used inside <OnboardingProvider>"); return v; }
+export const useOptionalOnboarding = (): OnboardingContextValue | null => useContext(Ctx);

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Run is one logical execution. state holds a v1.RunState; terminal states never return to running.
@@ -135,6 +136,15 @@ const runColumns = `
 	coalesce(result_message_id::text, ''), usage, created_at, updated_at,
 	cancel_requested_at, coalesce(cancel_requested_by::text, '')`
 
+const runColumnsAliased = `
+	r.id, r.workspace_id, r.topic_id, r.round_id, r.agent_id, coalesce(r.machine_id::text, ''),
+	r.target_slot_id, r.attempted_slot_ids,
+	r.work_item_id, r.correlation_id, r.trigger, r.provenance, r.input_watermark, r.origin_user_id, r.config_version,
+	r.state, r.waiting_reason, r.attempt_count, coalesce(r.current_attempt_id::text, ''),
+	r.failure_stage, r.failure_reason, r.failure_detail, r.retryable, r.continue_key, r.result_outcome,
+	coalesce(r.result_message_id::text, ''), r.usage, r.created_at, r.updated_at,
+	r.cancel_requested_at, coalesce(r.cancel_requested_by::text, '')`
+
 const attemptColumns = `
 	id, run_id, attempt_no, state, daemon_instance, coalesce(machine_id::text, ''), slot_id,
 	tool, tool_version, model, config_version, session_ref, session_epoch, session_reuse, dir_ref, dir_reuse,
@@ -160,41 +170,42 @@ const attemptSummaryColumns = `
 const inputColumns = `
 	work_item_id::text, run_id, coalesce(message_id::text, ''), watermark, mode, state, created_at, consumed_at`
 
-type scanner interface {
-	Scan(dest ...any) error
-}
-
-func scanRun(row scanner) (Run, error) {
-	var item Run
-	var usage []byte
-	err := row.Scan(&item.ID, &item.WorkspaceID, &item.TopicID, &item.RoundID, &item.AgentID,
+func runScanDest(item *Run, usage *[]byte) []any {
+	return []any{
+		&item.ID, &item.WorkspaceID, &item.TopicID, &item.RoundID, &item.AgentID,
 		&item.MachineID, &item.TargetSlotID, &item.AttemptedSlotIDs,
 		&item.WorkItemID, &item.CorrelationID, &item.Trigger, &item.Provenance, &item.InputWatermark,
 		&item.OriginUserID, &item.ConfigVersion, &item.State, &item.WaitingReason,
 		&item.AttemptCount, &item.CurrentAttemptID, &item.FailureStage, &item.FailureReason,
 		&item.FailureDetail, &item.Retryable, &item.ContinueKey, &item.ResultOutcome,
-		&item.ResultMessageID, &usage,
-		&item.CreatedAt, &item.UpdatedAt, &item.CancelRequestedAt, &item.CancelRequestedBy)
-	if err != nil {
-		return Run{}, err
+		&item.ResultMessageID, usage,
+		&item.CreatedAt, &item.UpdatedAt, &item.CancelRequestedAt, &item.CancelRequestedBy,
 	}
+}
+
+func finalizeRun(item *Run, usage []byte) {
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.UpdatedAt = item.UpdatedAt.UTC()
 	if item.CancelRequestedAt != nil {
 		utc := item.CancelRequestedAt.UTC()
 		item.CancelRequestedAt = &utc
 	}
-	if len(usage) > 0 {
-		if err := json.Unmarshal(usage, &item.Usage); err != nil {
-			item.Usage = nil
-		}
-	}
+	item.Usage = sqlkit.UnmarshalJSONOr(usage, (*v1.Usage)(nil))
 	item.Attempts = []Attempt{}
 	item.Inputs = []RunInput{}
+}
+
+func scanRun(row sqlkit.Scanner) (Run, error) {
+	var item Run
+	var usage []byte
+	if err := row.Scan(runScanDest(&item, &usage)...); err != nil {
+		return Run{}, err
+	}
+	finalizeRun(&item, usage)
 	return item, nil
 }
 
-func scanAttempt(row scanner) (Attempt, error) {
+func scanAttempt(row sqlkit.Scanner) (Attempt, error) {
 	var item Attempt
 	var usage, toolCalls, resultJSON []byte
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
@@ -207,17 +218,13 @@ func scanAttempt(row scanner) (Attempt, error) {
 	if err != nil {
 		return Attempt{}, err
 	}
-	if len(toolCalls) > 0 {
-		if err := json.Unmarshal(toolCalls, &item.ToolCalls); err != nil {
-			item.ToolCalls = nil
-		}
-	}
+	item.ToolCalls = sqlkit.UnmarshalJSONOr(toolCalls, ([]v1.RunToolCall)(nil))
 	item.ToolCallCount = len(item.ToolCalls)
 	return finishAttempt(item, usage, resultJSON)
 }
 
 // scanAttemptSummary reads attemptSummaryColumns: the tool call trace is replaced by its count.
-func scanAttemptSummary(row scanner) (Attempt, error) {
+func scanAttemptSummary(row sqlkit.Scanner) (Attempt, error) {
 	var item Attempt
 	var usage, resultJSON []byte
 	err := row.Scan(&item.ID, &item.RunID, &item.AttemptNo, &item.State, &item.DaemonInstance,
@@ -255,11 +262,7 @@ func finishAttempt(item Attempt, usage, resultJSON []byte) (Attempt, error) {
 			item.DurationMS = utc.Sub(*item.StartedAt).Milliseconds()
 		}
 	}
-	if len(usage) > 0 {
-		if err := json.Unmarshal(usage, &item.Usage); err != nil {
-			item.Usage = nil
-		}
-	}
+	item.Usage = sqlkit.UnmarshalJSONOr(usage, (*v1.Usage)(nil))
 	if len(resultJSON) > 0 {
 		// Legacy or old-daemon result may be an empty object or lack the key: keep it unknown (nil).
 		var stored struct {
@@ -272,7 +275,7 @@ func finishAttempt(item Attempt, usage, resultJSON []byte) (Attempt, error) {
 	return item, nil
 }
 
-func scanInput(row scanner) (RunInput, error) {
+func scanInput(row sqlkit.Scanner) (RunInput, error) {
 	var item RunInput
 	err := row.Scan(&item.ID, &item.RunID, &item.MessageID, &item.Watermark, &item.Mode,
 		&item.State, &item.CreatedAt, &item.ConsumedAt)

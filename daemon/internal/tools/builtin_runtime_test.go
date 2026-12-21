@@ -60,6 +60,7 @@ func TestNeededBuiltinCLIs(t *testing.T) {
 }
 
 func TestEnsureBuiltinCLIsDownloadsAndCaches(t *testing.T) {
+	t.Setenv("AGENT_BROWSER_SKILLS_DIR", "")
 	dataDir := t.TempDir()
 
 	cliPkg, cliShasum, cliIntegrity := buildTestTarGz(t, map[string]string{

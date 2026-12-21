@@ -2635,6 +2635,8 @@ paths:
       tags: [agent]
       operationId: createAgentBotWatcher
       summary: 创建 Bot 变更监测器（仅创建者或管理员，外部 provenance 禁止）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: true
         content:
@@ -2659,6 +2661,8 @@ paths:
       tags: [agent]
       operationId: updateAgentBotWatcher
       summary: 更新 Bot 变更监测器
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: true
         content:
@@ -2675,6 +2679,8 @@ paths:
       tags: [agent]
       operationId: deleteAgentBotWatcher
       summary: 删除 Bot 变更监测器
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "204": { description: 已删除 }
         default: { $ref: "#/components/responses/Error" }
@@ -2690,6 +2696,8 @@ paths:
       tags: [agent]
       operationId: runAgentBotWatcher
       summary: 立即执行一次变更监测（HTTP 同步探测，command/file 下发 Daemon 异步探测）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "200":
           description: 同步探测结果
@@ -2723,6 +2731,8 @@ paths:
       tags: [agent]
       operationId: createAgentBotWebhook
       summary: 创建 Bot Inbound Webhook（仅返回一次 whsec_ 密钥明文）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: true
         content:
@@ -2747,6 +2757,8 @@ paths:
       tags: [agent]
       operationId: updateAgentBotWebhook
       summary: 更新 Bot Inbound Webhook
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: true
         content:
@@ -2763,6 +2775,8 @@ paths:
       tags: [agent]
       operationId: deleteAgentBotWebhook
       summary: 删除 Bot Inbound Webhook 并清理密钥
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "204": { description: 已删除 }
         default: { $ref: "#/components/responses/Error" }
@@ -2778,6 +2792,8 @@ paths:
       tags: [agent]
       operationId: rotateAgentBotWebhookSecret
       summary: 轮换 Bot Webhook 签名密钥（仅返回一次新密钥明文）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "200":
           description: 轮换后的 Webhook（含一次性新密钥）
@@ -2797,6 +2813,8 @@ paths:
       tags: [agent]
       operationId: testAgentBotWebhook
       summary: 向 Bot Webhook 发送签名测试事件
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: false
         content:
@@ -2820,6 +2838,8 @@ paths:
       security: []
       operationId: receiveAgentBotWebhook
       summary: 接收 Standard Webhooks 签名入站事件（HMAC-SHA256 与防重放校验）
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "202":
           description: 已受理或零 Token 过滤跳过
@@ -2832,6 +2852,8 @@ paths:
       tags: [machine]
       operationId: claimMachineBotWatcher
       summary: Daemon 认领一个到期的 command/file 变更监测任务
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "200":
           description: 认领结果
@@ -2849,6 +2871,8 @@ paths:
       tags: [machine]
       operationId: reportMachineBotWatcher
       summary: Daemon 上报 command/file 变更监测 SHA-256 摘要与受控 diff
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       responses:
         "200":
           description: 处理结果

@@ -9,18 +9,27 @@ import (
 	"strings"
 	"time"
 
+	"github.com/podgents/podgents/server/internal/auth"
 	"github.com/podgents/podgents/server/internal/notification"
 )
 
-// handleListNotifications returns the caller's newest notifications and unread count.
-func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+func (s *Server) requireNotifications(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
 	if s.Notifications == nil {
 		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
+		return auth.Principal{}, false
 	}
 	principal, ok := principalFrom(r.Context())
 	if !ok {
 		s.fail(w, r, codeUnauthorized, nil)
+		return auth.Principal{}, false
+	}
+	return principal, true
+}
+
+// handleListNotifications returns the caller's newest notifications and unread count.
+func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+	principal, ok := s.requireNotifications(w, r)
+	if !ok {
 		return
 	}
 	before := int64(0)
@@ -32,22 +41,20 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 		}
 		before = value
 	}
-	unread := strings.EqualFold(r.URL.Query().Get("unread"), "true")
 	limit, ok := parseLimit(r, 100)
 	if !ok {
 		s.fail(w, r, codeInvalidArgument, map[string]any{"field": "limit"})
 		return
 	}
 	page, err := s.Notifications.List(r.Context(), pathParam(r, "workspace_id"), principal.UserID, notification.ListFilter{
-		Unread: unread, Before: before, Limit: limit,
+		Unread: strings.EqualFold(r.URL.Query().Get("unread"), "true"), Before: before, Limit: limit,
 	})
 	if err != nil {
 		s.Logger.Error("list_notifications_failed", "request_id", requestID(r.Context()))
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, page)
+	s.respondJSON(w, r, http.StatusOK, page)
 }
 
 type markNotificationsReadBody struct {
@@ -56,22 +63,15 @@ type markNotificationsReadBody struct {
 
 // handleMarkNotificationsRead marks selected notifications read; an empty list marks all unread.
 func (s *Server) handleMarkNotificationsRead(w http.ResponseWriter, r *http.Request) {
-	if s.Notifications == nil {
-		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireNotifications(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body markNotificationsReadBody
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[markNotificationsReadBody](s, w, r)
+	if !ok {
 		return
 	}
-	unread, err := s.Notifications.MarkRead(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		notification.ReadFilter{IDs: body.IDs})
+	unread, err := s.Notifications.MarkRead(r.Context(), pathParam(r, "workspace_id"), principal.UserID, notification.ReadFilter{IDs: body.IDs})
 	if err != nil {
 		if errors.Is(err, notification.ErrInvalidNotificationID) {
 			s.fail(w, r, codeInvalidArgument, map[string]any{"field": "ids"})
@@ -81,8 +81,7 @@ func (s *Server) handleMarkNotificationsRead(w http.ResponseWriter, r *http.Requ
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"unread": unread})
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"unread": unread})
 }
 
 type markNotificationsReadByLinkBody struct {
@@ -91,20 +90,13 @@ type markNotificationsReadByLinkBody struct {
 }
 
 // handleMarkNotificationsReadByLink marks every unread notification pointing at one page read.
-// It lets a page clear its own notifications when the page itself is read.
 func (s *Server) handleMarkNotificationsReadByLink(w http.ResponseWriter, r *http.Request) {
-	if s.Notifications == nil {
-		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireNotifications(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body markNotificationsReadByLinkBody
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[markNotificationsReadByLinkBody](s, w, r)
+	if !ok {
 		return
 	}
 	link := strings.TrimSpace(body.Link)
@@ -119,30 +111,22 @@ func (s *Server) handleMarkNotificationsReadByLink(w http.ResponseWriter, r *htt
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"unread": unread})
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"unread": unread})
 }
 
 // handleGetNotificationPreferences returns the catalog with the caller's effective switches.
 func (s *Server) handleGetNotificationPreferences(w http.ResponseWriter, r *http.Request) {
-	if s.Notifications == nil {
-		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireNotifications(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	categories, err := s.Notifications.Preferences(r.Context(), pathParam(r, "workspace_id"), principal.UserID,
-		r.URL.Query().Get("locale"))
+	categories, err := s.Notifications.Preferences(r.Context(), pathParam(r, "workspace_id"), principal.UserID, r.URL.Query().Get("locale"))
 	if err != nil {
 		s.Logger.Error("notification_preferences_failed", "request_id", requestID(r.Context()))
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"categories": categories})
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"categories": categories})
 }
 
 type saveNotificationPreferencesBody struct {
@@ -151,18 +135,12 @@ type saveNotificationPreferencesBody struct {
 
 // handleSaveNotificationPreferences writes only the caller's personal switches.
 func (s *Server) handleSaveNotificationPreferences(w http.ResponseWriter, r *http.Request) {
-	if s.Notifications == nil {
-		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireNotifications(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
-	var body saveNotificationPreferencesBody
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[saveNotificationPreferencesBody](s, w, r)
+	if !ok {
 		return
 	}
 	workspaceID := pathParam(r, "workspace_id")
@@ -175,22 +153,16 @@ func (s *Server) handleSaveNotificationPreferences(w http.ResponseWriter, r *htt
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	categories, err := s.Notifications.Preferences(r.Context(), workspaceID, principal.UserID,
-		r.URL.Query().Get("locale"))
+	categories, err := s.Notifications.Preferences(r.Context(), workspaceID, principal.UserID, r.URL.Query().Get("locale"))
 	if err != nil {
 		s.fail(w, r, codeInternal, nil)
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, map[string]any{"categories": categories})
+	s.respondJSON(w, r, http.StatusOK, map[string]any{"categories": categories})
 }
 
-// parseNotificationCursor reads the after cursor or Last-Event-ID.
 func parseNotificationCursor(r *http.Request) (int64, bool) {
-	raw := r.URL.Query().Get("after")
-	if raw == "" {
-		raw = r.Header.Get("Last-Event-ID")
-	}
+	raw := firstNonEmpty(r.URL.Query().Get("after"), r.Header.Get("Last-Event-ID"))
 	if raw == "" {
 		return 0, true
 	}
@@ -201,17 +173,10 @@ func parseNotificationCursor(r *http.Request) (int64, bool) {
 	return value, true
 }
 
-// handleStreamNotifications serves one user's notification stream. Frames are `notification`
-// (a created item), `read` (read state changed in another tab), `stream.reset` (resynchronize)
-// and `heartbeat` (no business meaning).
+// handleStreamNotifications serves one user's notification SSE stream.
 func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Request) {
-	if s.Notifications == nil {
-		s.fail(w, r, codeUnsupported, map[string]any{"reason": "notifications_unavailable"})
-		return
-	}
-	principal, ok := principalFrom(r.Context())
+	principal, ok := s.requireNotifications(w, r)
 	if !ok {
-		s.fail(w, r, codeUnauthorized, nil)
 		return
 	}
 	after, ok := parseNotificationCursor(r)
@@ -223,12 +188,9 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 		s.fail(w, r, codeUnsupported, map[string]any{"reason": "streaming_unsupported"})
 		return
 	}
-	workspaceID := pathParam(r, "workspace_id")
-	userID := principal.UserID
+	workspaceID, userID := pathParam(r, "workspace_id"), principal.UserID
 	controller := http.NewResponseController(w)
 
-	// Subscribe first, then read the cursor and replay: frames arriving during replay are queued,
-	// so there is no gap between the stored page and the live stream.
 	subscription := s.Notifications.Subscribe(workspaceID, userID)
 	defer s.Notifications.Unsubscribe(subscription)
 
@@ -239,7 +201,6 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if after <= 0 || after > latest {
-		// The client already loaded its list; start at the tip instead of replaying history.
 		after = latest
 	}
 
@@ -255,21 +216,17 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 		if err != nil {
 			return err
 		}
-		var line string
 		if id != "" {
-			line = fmt.Sprintf("event: %s\nid: %s\ndata: %s\n\n", frame, id, data)
-		} else {
-			line = fmt.Sprintf("event: %s\ndata: %s\n\n", frame, data)
-		}
-		if _, err := fmt.Fprint(w, line); err != nil {
+			if _, err := fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", frame, id, data); err != nil {
+				return err
+			}
+		} else if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", frame, data); err != nil {
 			return err
 		}
 		return controller.Flush()
 	}
 	reset := func(reason string) error {
-		return writeFrame("stream.reset", "", map[string]any{
-			"reason": reason, "latest_sequence": latest,
-		})
+		return writeFrame("stream.reset", "", map[string]any{"reason": reason, "latest_sequence": latest})
 	}
 
 	lastSent := after
@@ -279,8 +236,7 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 		_ = reset("replay_failed")
 		return
 	}
-	for index := range replayed {
-		item := replayed[index]
+	for _, item := range replayed {
 		if item.Sequence <= lastSent {
 			continue
 		}
@@ -294,8 +250,7 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	heartbeat := s.Config.EffectiveEventStreamHeartbeat()
-	ticker := time.NewTicker(heartbeat)
+	ticker := time.NewTicker(s.Config.EffectiveEventStreamHeartbeat())
 	defer ticker.Stop()
 
 	for {
@@ -321,21 +276,18 @@ func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Reques
 				}
 				lastSent = item.Sequence
 			case notification.EventRead:
-				if event.Read == nil {
-					continue
-				}
-				if err := writeFrame("read", "", event.Read); err != nil {
-					return
+				if event.Read != nil {
+					if err := writeFrame("read", "", event.Read); err != nil {
+						return
+					}
 				}
 			}
 		case <-ticker.C:
-			// Catch up across replicas or after a dropped local broadcast.
 			items, err := s.Notifications.ListAfter(r.Context(), workspaceID, userID, lastSent, 50)
 			if err != nil {
 				return
 			}
-			for index := range items {
-				item := items[index]
+			for _, item := range items {
 				if item.Sequence <= lastSent {
 					continue
 				}

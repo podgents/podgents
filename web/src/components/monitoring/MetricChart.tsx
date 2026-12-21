@@ -1,402 +1,148 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import type { QuerySeries } from "@/lib/monitoring";
-import { cn } from "@/lib/cn";
+import { formatPanelValue, MONITORING_COLOR_PALETTES } from "@/lib/monitoringPanels";
 
 export type MetricUnit = "percent" | "bytes" | "millicores" | "number";
+const SERIES_COLORS = MONITORING_COLOR_PALETTES.default;
+const LABEL_KEYS = ["pod", "container", "node", "agent_hostname", "host", "hostname", "cluster_name", "environment_name", "app_name", "workspace_name", "instance", "device", "interface"] as const;
+const fmtTime = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
 
-const SERIES_COLORS = [
-  "var(--chart-1)",
-  "var(--chart-2)",
-  "var(--chart-3)",
-  "var(--sky)",
-  "var(--amber)",
-  "var(--plum)",
-];
+export const formatMetricValue = (value: number, unit: MetricUnit = "number"): string => formatPanelValue(value, unit);
+export const seriesDisplayName = (series: QuerySeries): string => {
+  const preferred = LABEL_KEYS.map((k) => series.labels[k]).find(Boolean) || series.target_id;
+  return preferred ? (preferred.length > 28 ? `${preferred.slice(0, 25)}…` : preferred) : series.metric_name;
+};
 
-const PL = 58;
-const PR = 12;
-const PT = 12;
-const PB = 24;
-const HEIGHT = 188;
-const MIN_WIDTH = 160;
-
-export function formatMetricValue(value: number, unit: MetricUnit = "number"): string {
-  if (!Number.isFinite(value)) return "—";
-  if (unit === "percent") return `${value.toFixed(1)}%`;
-  if (unit === "millicores") {
-    return value >= 1000 ? `${(value / 1000).toFixed(2)} core` : `${Math.round(value)} m`;
-  }
-  if (unit === "bytes") {
-    const abs = Math.abs(value);
-    if (abs >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(2)} GiB`;
-    if (abs >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MiB`;
-    if (abs >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
-    return `${Math.round(value)} B`;
-  }
-  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (Math.abs(value) >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
-}
-
-export function seriesDisplayName(series: QuerySeries): string {
-  const preferred =
-    series.labels.pod ||
-    series.labels.container ||
-    series.labels.node ||
-    series.labels.agent_hostname ||
-    series.labels.host ||
-    series.labels.hostname ||
-    series.labels.cluster_name ||
-    series.labels.environment_name ||
-    series.labels.app_name ||
-    series.labels.workspace_name ||
-    series.labels.instance ||
-    series.labels.device ||
-    series.labels.interface ||
-    series.target_id;
-  if (preferred) return preferred.length > 28 ? `${preferred.slice(0, 25)}…` : preferred;
-  return series.metric_name;
-}
-
-export function MetricChart({
-  title,
-  series,
-  unit = "number",
-  loading = false,
-  height = HEIGHT,
-  className,
-  action,
-}: {
-  title: string;
-  series: QuerySeries[];
-  unit?: MetricUnit;
-  loading?: boolean;
-  height?: number;
-  className?: string;
-  action?: React.ReactNode;
-}) {
-  const { t } = useI18n();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [width, setWidth] = useState(MIN_WIDTH);
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-
+export function useBoxSize(minW: number, minH: number, initW = minW, initH = minH) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [size, setSize] = useState({ width: initW, height: initH });
   useEffect(() => {
-    const el = containerRef.current;
+    const el = ref.current;
     if (!el) return;
-    const measure = () => setWidth(Math.max(MIN_WIDTH, el.clientWidth));
+    const measure = () => setSize({ width: Math.max(minW, el.clientWidth), height: Math.max(minH, el.clientHeight) });
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [minW, minH]);
+  return [ref, size] as const;
+}
 
-  const visibleSeries = useMemo(() => series.filter((s) => s.points.length > 0).slice(0, 6), [series]);
+export const SeriesLegend = ({ series, palette = SERIES_COLORS, className, itemClassName }: {
+  series: QuerySeries[]; palette?: readonly string[]; className?: string; itemClassName?: string;
+}) => (
+  <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-3", className)}>
+    {series.map((s, idx) => <span key={s.series_id} className="inline-flex min-w-0 items-center gap-1.5"><i className="size-2 flex-none rounded-full" style={{ background: palette[idx % palette.length] }} /><span className={cn("truncate", itemClassName)}>{seriesDisplayName(s)}</span></span>)}
+  </div>
+);
 
-  const { timestamps, minVal, maxVal } = useMemo(() => {
-    const tsSet = new Set<number>();
-    let min = Infinity;
-    let max = -Infinity;
-    for (const s of visibleSeries) {
-      for (const p of s.points) {
-        tsSet.add(p.ts);
-        if (p.value < min) min = p.value;
-        if (p.value > max) max = p.value;
-      }
-    }
-    const sorted = Array.from(tsSet).sort((a, b) => a - b);
-    if (!Number.isFinite(min) || !Number.isFinite(max)) {
-      return { timestamps: sorted, minVal: 0, maxVal: 100 };
-    }
-    const lower = unit === "percent" ? 0 : Math.min(0, min);
-    let upper = max === lower ? (lower === 0 ? 1 : lower * 1.2) : max * 1.12;
-    if (unit === "percent") upper = Math.max(upper, Math.min(100, Math.ceil(max / 10) * 10 || 10));
-    return { timestamps: sorted, minVal: lower, maxVal: upper };
-  }, [visibleSeries, unit]);
+export function buildSeriesPaths(points: { ts: number; value: number }[], xOf: (ts: number) => number, yOf: (v: number) => number, baseY: number) {
+  const line = `M ${points.map((p) => `${xOf(p.ts).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(" L ")}`;
+  return { line, area: `${line} L ${xOf(points[points.length - 1]!.ts).toFixed(1)},${baseY.toFixed(1)} L ${xOf(points[0]!.ts).toFixed(1)},${baseY.toFixed(1)} Z` };
+}
 
-  const plotW = Math.max(10, width - PL - PR);
-  const plotH = Math.max(10, height - PT - PB);
-  const minTS = timestamps[0] ?? 0;
-  const maxTS = timestamps[timestamps.length - 1] ?? 1;
-  const tsSpan = Math.max(1, maxTS - minTS);
-  const valSpan = Math.max(1e-9, maxVal - minVal);
+export function computeSeriesDomain(series: QuerySeries[], isPercent: boolean, minBound?: number, maxBound?: number, warn?: number, crit?: number) {
+  const tsSet = new Set<number>();
+  let [min, max] = [Infinity, -Infinity];
+  for (const s of series) for (const p of s.points) { tsSet.add(p.ts); min = Math.min(min, p.value); max = Math.max(max, p.value); }
+  if (typeof warn === "number") max = Math.max(max, warn);
+  if (typeof crit === "number") max = Math.max(max, crit);
+  const timestamps = Array.from(tsSet).sort((a, b) => a - b);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return { timestamps, minVal: 0, maxVal: 100 };
+  const lower = typeof minBound === "number" ? minBound : isPercent ? 0 : Math.min(0, min);
+  let upper = typeof maxBound === "number" ? maxBound : max === lower ? (lower === 0 ? 1 : lower * 1.2) : max * 1.12;
+  if (typeof maxBound !== "number" && isPercent) upper = Math.max(upper, Math.min(100, Math.ceil(max / 10) * 10 || 10));
+  return { timestamps, minVal: lower, maxVal: upper <= lower ? lower + 1 : upper };
+}
 
-  const xOf = (ts: number) => PL + ((ts - minTS) / tsSpan) * plotW;
-  const yOf = (val: number) => PT + plotH - ((val - minVal) / valSpan) * plotH;
+/** Interactive SVG line/area/bar plot shared by MetricChart and MonitoringPanelCard. */
+export const TimeSeriesCanvas = memo(function TimeSeriesCanvas({
+  series, viz = "line", palette = SERIES_COLORS, formatValue, isPercent = false, fixedHeight, minBound, maxBound, warnThreshold, critThreshold, compact = false, showArea,
+}: {
+  series: QuerySeries[]; viz?: "line" | "area" | "bar"; palette?: readonly string[]; formatValue: (v: number) => string;
+  isPercent?: boolean; fixedHeight?: number; minBound?: number; maxBound?: number; warnThreshold?: number; critThreshold?: number; compact?: boolean; showArea?: boolean;
+}) {
+  const uid = useId();
+  const [boxRef, box] = useBoxSize(fixedHeight ? 160 : 140, fixedHeight ?? 88, fixedHeight ? 160 : 280, fixedHeight ?? 148);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  const [width, height] = [box.width, fixedHeight ?? box.height];
+  const { timestamps, minVal, maxVal } = useMemo(() => computeSeriesDomain(series, isPercent, minBound, maxBound, warnThreshold, critThreshold), [series, isPercent, minBound, maxBound, warnThreshold, critThreshold]);
+  const [pl, pr, pt, pb] = [fixedHeight ? 58 : compact ? 44 : 54, fixedHeight ? 12 : 10, fixedHeight ? 12 : 8, fixedHeight ? 24 : compact ? 18 : 22];
+  const [plotW, plotH, minTS] = [Math.max(10, width - pl - pr), Math.max(10, height - pt - pb), timestamps[0] ?? 0];
+  const [tsSpan, valSpan] = [Math.max(1, (timestamps[timestamps.length - 1] ?? 1) - minTS), Math.max(1e-9, maxVal - minVal)];
+  const xOf = (ts: number) => pl + ((ts - minTS) / tsSpan) * plotW;
+  const yOf = (val: number) => pt + plotH - ((Math.min(maxVal, Math.max(minVal, val)) - minVal) / valSpan) * plotH;
 
-  const latestSummary = useMemo(() => {
-    if (visibleSeries.length === 0) return null;
-    const values = visibleSeries.map((s) => s.points[s.points.length - 1]?.value ?? s.latest);
-    const avg = values.reduce((a, b) => a + b, 0) / values.length;
-    return formatMetricValue(avg, unit);
-  }, [visibleSeries, unit]);
+  const inspectClientX = useCallback((clientX: number, rect: DOMRect) => {
+    const relX = ((clientX - rect.left) / Math.max(1, rect.width)) * width;
+    if (relX < pl || relX > width - pr || timestamps.length === 0) return setHoverIndex(null);
+    const targetTS = minTS + ((relX - pl) / plotW) * tsSpan;
+    let [bestIdx, bestDist] = [0, Infinity];
+    timestamps.forEach((ts, i) => { const d = Math.abs(ts - targetTS); if (d < bestDist) { bestDist = d; bestIdx = i; } });
+    setHoverIndex(bestIdx);
+  }, [width, pl, pr, plotW, minTS, tsSpan, timestamps]);
 
-  const hoverTS = hoverIndex !== null ? timestamps[hoverIndex] ?? null : null;
+  const hoverTS = hoverIndex !== null ? (timestamps[hoverIndex] ?? null) : null;
   const hoverX = hoverTS !== null ? xOf(hoverTS) : null;
+  const xTicks = timestamps.length <= 1 ? [0] : compact ? [0, timestamps.length - 1] : [0, Math.floor((timestamps.length - 1) / 2), timestamps.length - 1];
+  const fillArea = showArea ?? viz === "area";
+  const hoverEntries = hoverTS === null ? [] : series.slice(0, 6).flatMap((s, idx) => { const m = s.points.find((p) => p.ts === hoverTS); return m ? [{ s, pt: m, color: palette[idx % palette.length]! }] : []; });
+  const groupW = Math.max(4, Math.min(20, plotW / Math.max(1, timestamps.length) - 2));
+  const barW = Math.max(2, groupW / Math.max(1, series.length));
 
-  const yTicks = [0, 0.5, 1].map((ratio) => minVal + (maxVal - minVal) * ratio);
-  const xTickIndices =
-    timestamps.length <= 1
-      ? [0]
-      : [0, Math.floor((timestamps.length - 1) / 2), timestamps.length - 1];
+  return (
+    <div ref={boxRef} className="relative min-h-0 min-w-0 flex-1 select-none overflow-hidden">
+      <svg
+        width="100%" height={height} viewBox={`0 0 ${width} ${height}`} className="block max-w-full touch-pan-y"
+        onPointerLeave={(e) => { if (e.pointerType === "mouse") setHoverIndex(null); }}
+        onPointerDown={(e) => inspectClientX(e.clientX, e.currentTarget.getBoundingClientRect())}
+        onPointerMove={(e) => { if (fixedHeight || e.pointerType === "mouse" || e.buttons > 0) inspectClientX(e.clientX, e.currentTarget.getBoundingClientRect()); }}
+      >
+        {fillArea ? <defs>{series.map((s, idx) => <linearGradient key={s.series_id} id={`mc-g-${uid}-${idx}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={palette[idx % palette.length]} stopOpacity="0.24" /><stop offset="100%" stopColor={palette[idx % palette.length]} stopOpacity="0.01" /></linearGradient>)}</defs> : null}
+        {[0, 0.5, 1].map((r, idx) => { const tick = minVal + (maxVal - minVal) * r; const y = yOf(tick); return <g key={idx}><line x1={pl} x2={width - pr} y1={y} y2={y} stroke="var(--grid)" strokeDasharray={idx === 0 ? undefined : "3 3"} /><text x={pl - 6} y={y + 3.5} textAnchor="end" fill="var(--axis)" fontSize="10" fontFamily="var(--mono)">{formatValue(tick)}</text></g>; })}
+        {xTicks.map((idx, i) => timestamps[idx] === undefined ? null : <text key={`${idx}-${i}`} x={timestamps.length === 1 ? pl + plotW / 2 : xOf(timestamps[idx]!)} y={height - (fixedHeight ? 6 : 4)} textAnchor={i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fill="var(--axis)" fontSize="10" fontFamily="var(--mono)">{fmtTime(timestamps[idx]!)}</text>)}
+        {([[warnThreshold, "var(--warn)", 0.75], [critThreshold, "var(--err)", 0.85]] as const).map(([v, stroke, op], i) => typeof v === "number" && v >= minVal && v <= maxVal ? <line key={i} x1={pl} x2={width - pr} y1={yOf(v)} y2={yOf(v)} stroke={stroke} strokeWidth={1} strokeDasharray="4 3" opacity={op} /> : null)}
+        {viz === "bar"
+          ? timestamps.map((ts, tIdx) => series.map((s, sIdx) => { const m = s.points.find((p) => p.ts === ts); if (!m) return null; const y = yOf(m.value); return <rect key={`${s.series_id}-${tIdx}`} x={xOf(ts) - groupW / 2 + sIdx * barW} y={y} width={Math.max(1.5, barW - 0.5)} height={Math.max(1.5, pt + plotH - y)} rx={Math.min(3, barW / 2)} fill={palette[sIdx % palette.length]} opacity={0.88} />; }))
+          : series.map((s, idx) => { if (!s.points.length) return null; const color = palette[idx % palette.length]!; const { line, area } = buildSeriesPaths(s.points, xOf, yOf, pt + plotH); return <g key={s.series_id}>{fillArea ? <path d={area} fill={`url(#mc-g-${uid}-${idx})`} /> : null}<path d={line} fill="none" stroke={color} strokeWidth={1.8} strokeLinejoin="round" strokeLinecap="round" />{s.points.length === 1 ? <circle cx={xOf(s.points[0]!.ts)} cy={yOf(s.points[0]!.value)} r={3.5} fill={color} /> : null}</g>; })}
+        {hoverX !== null && hoverTS !== null ? <g><line x1={hoverX} x2={hoverX} y1={pt} y2={pt + plotH} stroke="var(--line-2)" strokeWidth={1} strokeDasharray="2 2" />{hoverEntries.map(({ s, pt: p, color }) => <circle key={s.series_id} cx={xOf(p.ts)} cy={yOf(p.value)} r={3.5} fill={color} stroke="var(--surface)" strokeWidth={1.5} />)}</g> : null}
+      </svg>
+      {hoverX !== null && hoverTS !== null ? (
+        <div className="pointer-events-none absolute top-2 z-20 min-w-[136px] rounded-lg border border-line bg-popover px-2.5 py-1.5 text-tiny text-popover-foreground shadow-md" style={{ left: hoverX > width * 0.6 ? Math.max(6, hoverX - 160) : Math.min(width - 148, hoverX + 10) }}>
+          <div className="mb-1 font-mono text-micro text-ink-4">{fmtTime(hoverTS)}</div>
+          <div className="flex flex-col gap-0.5">{hoverEntries.map(({ s, pt: p, color }) => <div key={s.series_id} className="flex items-center justify-between gap-2.5"><span className="inline-flex min-w-0 items-center gap-1.5 truncate text-ink-2"><i className="size-2 flex-none rounded-full" style={{ background: color }} /><span className="max-w-[96px] truncate">{seriesDisplayName(s)}</span></span><span className="font-mono font-medium tabular-nums text-ink">{formatValue(p.value)}</span></div>)}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+});
 
-  const formatTimeTick = (ts: number) => {
-    const d = new Date(ts);
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  };
+export const MetricChart = memo(function MetricChart({ title, series, unit = "number", loading = false, height = 188, className, action }: {
+  title: string; series: QuerySeries[]; unit?: MetricUnit; loading?: boolean; height?: number; className?: string; action?: ReactNode;
+}) {
+  const { t } = useI18n();
+  const visibleSeries = useMemo(() => series.filter((s) => s.points.length > 0).slice(0, 6), [series]);
+  const formatValue = useCallback((v: number) => formatMetricValue(v, unit), [unit]);
+  const latestSummary = useMemo(() => (visibleSeries.length === 0 ? null : formatMetricValue(visibleSeries.reduce((acc, s) => acc + (s.points[s.points.length - 1]?.value ?? s.latest), 0) / visibleSeries.length, unit)), [visibleSeries, unit]);
 
   return (
     <Card className={cn("flex min-w-0 flex-col transition-shadow duration-150 hover:shadow-sm", className)}>
       <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <CardTitle className="truncate text-body font-medium">{title}</CardTitle>
-          {latestSummary ? (
-            <span className="font-mono text-body font-semibold text-ink">{latestSummary}</span>
-          ) : null}
-        </div>
+        <div className="flex min-w-0 items-center gap-2.5"><CardTitle className="truncate text-body font-medium">{title}</CardTitle>{latestSummary ? <span className="font-mono text-body font-semibold text-ink">{latestSummary}</span> : null}</div>
         {action ? <div className="flex flex-none items-center gap-1.5">{action}</div> : null}
       </CardHeader>
-
       <CardContent className="flex min-w-0 flex-1 flex-col pt-0">
-        {visibleSeries.length > 0 ? (
-          <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-3">
-            {visibleSeries.map((s, idx) => (
-              <span key={s.series_id} className="inline-flex min-w-0 items-center gap-1.5">
-                <i
-                  className="size-2 flex-none rounded-full"
-                  style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-                />
-                <span className="truncate">{seriesDisplayName(s)}</span>
-              </span>
-            ))}
-          </div>
-        ) : null}
-
-        <div ref={containerRef} className="relative min-w-0 flex-1 select-none overflow-hidden">
-          {loading && visibleSeries.length === 0 ? (
-            <div className="grid place-items-center" style={{ height }}>
-              <MosaicSpinner size={18} label={t("common.loading")} />
-            </div>
-          ) : visibleSeries.length === 0 ? (
-            <div
-              className="grid place-items-center rounded-lg border border-dashed border-line-soft bg-surface-2/50 text-small text-ink-4"
-              style={{ height }}
-            >
-              {t("monitoring.chart.empty")}
-            </div>
-          ) : (
-            <>
-              <svg
-                width="100%"
-                height={height}
-                viewBox={`0 0 ${width} ${height}`}
-                className="block max-w-full"
-                onPointerLeave={(event) => {
-                  if (event.pointerType === "mouse") setHoverIndex(null);
-                }}
-                onPointerDown={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const relX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
-                  if (relX < PL || relX > width - PR || timestamps.length === 0) {
-                    setHoverIndex(null);
-                    return;
-                  }
-                  const ratio = (relX - PL) / plotW;
-                  const targetTS = minTS + ratio * tsSpan;
-                  let bestIdx = 0;
-                  let bestDist = Infinity;
-                  for (let i = 0; i < timestamps.length; i++) {
-                    const ts = timestamps[i];
-                    if (ts === undefined) continue;
-                    const dist = Math.abs(ts - targetTS);
-                    if (dist < bestDist) {
-                      bestDist = dist;
-                      bestIdx = i;
-                    }
-                  }
-                  setHoverIndex(bestIdx);
-                }}
-                onPointerMove={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const relX = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
-                  if (relX < PL || relX > width - PR || timestamps.length === 0) {
-                    setHoverIndex(null);
-                    return;
-                  }
-                  const ratio = (relX - PL) / plotW;
-                  const targetTS = minTS + ratio * tsSpan;
-                  let bestIdx = 0;
-                  let bestDist = Infinity;
-                  for (let i = 0; i < timestamps.length; i++) {
-                    const ts = timestamps[i];
-                    if (ts === undefined) continue;
-                    const dist = Math.abs(ts - targetTS);
-                    if (dist < bestDist) {
-                      bestDist = dist;
-                      bestIdx = i;
-                    }
-                  }
-                  setHoverIndex(bestIdx);
-                }}
-              >
-                <defs>
-                  {visibleSeries.map((s, idx) => (
-                    <linearGradient key={s.series_id} id={`mc-grad-${s.series_id}-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={SERIES_COLORS[idx % SERIES_COLORS.length]} stopOpacity="0.22" />
-                      <stop offset="100%" stopColor={SERIES_COLORS[idx % SERIES_COLORS.length]} stopOpacity="0.01" />
-                    </linearGradient>
-                  ))}
-                </defs>
-
-                {yTicks.map((tick, idx) => {
-                  const y = yOf(tick);
-                  return (
-                    <g key={idx}>
-                      <line
-                        x1={PL}
-                        x2={width - PR}
-                        y1={y}
-                        y2={y}
-                        stroke="var(--grid)"
-                        strokeDasharray={idx === 0 ? undefined : "3 3"}
-                      />
-                      <text
-                        x={PL - 6}
-                        y={y + 3.5}
-                        textAnchor="end"
-                        fill="var(--axis)"
-                        fontSize="10"
-                        fontFamily="var(--mono)"
-                      >
-                        {formatMetricValue(tick, unit)}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {xTickIndices.map((idx, i) => {
-                  const ts = timestamps[idx];
-                  if (ts === undefined) return null;
-                  const x = timestamps.length === 1 ? PL + plotW / 2 : xOf(ts);
-                  return (
-                    <text
-                      key={`${idx}-${i}`}
-                      x={x}
-                      y={height - 6}
-                      textAnchor={i === 0 ? "start" : i === xTickIndices.length - 1 ? "end" : "middle"}
-                      fill="var(--axis)"
-                      fontSize="10"
-                      fontFamily="var(--mono)"
-                    >
-                      {formatTimeTick(ts)}
-                    </text>
-                  );
-                })}
-
-                {visibleSeries.map((s, idx) => {
-                  const firstPt = s.points[0];
-                  const lastPt = s.points[s.points.length - 1];
-                  if (!firstPt || !lastPt) return null;
-                  const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-                  const pts = s.points.map((p) => `${xOf(p.ts).toFixed(1)},${yOf(p.value).toFixed(1)}`);
-                  const linePath = `M ${pts.join(" L ")}`;
-                  const firstX = xOf(firstPt.ts).toFixed(1);
-                  const lastX = xOf(lastPt.ts).toFixed(1);
-                  const baseY = (PT + plotH).toFixed(1);
-                  const areaPath = `${linePath} L ${lastX},${baseY} L ${firstX},${baseY} Z`;
-                  return (
-                    <g key={s.series_id}>
-                      {visibleSeries.length <= 2 ? (
-                        <path d={areaPath} fill={`url(#mc-grad-${s.series_id}-${idx})`} />
-                      ) : null}
-                      <path
-                        d={linePath}
-                        fill="none"
-                        stroke={color}
-                        strokeWidth={1.8}
-                        strokeLinejoin="round"
-                        strokeLinecap="round"
-                      />
-                      {s.points.length === 1 ? (
-                        <circle
-                          cx={xOf(firstPt.ts)}
-                          cy={yOf(firstPt.value)}
-                          r={3.5}
-                          fill={color}
-                        />
-                      ) : null}
-                    </g>
-                  );
-                })}
-
-                {hoverX !== null && hoverTS !== null ? (
-                  <g>
-                    <line
-                      x1={hoverX}
-                      x2={hoverX}
-                      y1={PT}
-                      y2={PT + plotH}
-                      stroke="var(--line-2)"
-                      strokeWidth={1}
-                      strokeDasharray="2 2"
-                    />
-                    {visibleSeries.map((s, idx) => {
-                      const pt = s.points.find((p) => p.ts === hoverTS);
-                      if (!pt) return null;
-                      return (
-                        <circle
-                          key={s.series_id}
-                          cx={xOf(pt.ts)}
-                          cy={yOf(pt.value)}
-                          r={3.5}
-                          fill={SERIES_COLORS[idx % SERIES_COLORS.length]}
-                          stroke="var(--surface)"
-                          strokeWidth={1.5}
-                        />
-                      );
-                    })}
-                  </g>
-                ) : null}
-              </svg>
-
-              {hoverX !== null && hoverTS !== null ? (
-                <div
-                  className="pointer-events-none absolute top-2 z-10 min-w-[140px] rounded-lg border border-line bg-popover px-2.5 py-2 text-tiny text-popover-foreground shadow-md transition-opacity duration-150"
-                  style={{
-                    left: hoverX > width * 0.62 ? Math.max(8, hoverX - 168) : Math.min(width - 156, hoverX + 12),
-                  }}
-                >
-                  <div className="mb-1 font-mono text-micro text-ink-4">{formatTimeTick(hoverTS)}</div>
-                  <div className="flex flex-col gap-1">
-                    {visibleSeries.map((s, idx) => {
-                      const pt = s.points.find((p) => p.ts === hoverTS);
-                      if (!pt) return null;
-                      return (
-                        <div key={s.series_id} className="flex items-center justify-between gap-3">
-                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-ink-2">
-                            <i
-                              className="size-2 flex-none rounded-full"
-                              style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }}
-                            />
-                            <span className="truncate">{seriesDisplayName(s)}</span>
-                          </span>
-                          <span className="font-mono font-medium text-ink">
-                            {formatMetricValue(pt.value, unit)}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-            </>
-          )}
-        </div>
+        {visibleSeries.length > 0 ? <SeriesLegend series={visibleSeries} className="mb-2" /> : null}
+        {loading && visibleSeries.length === 0 ? <div className="grid place-items-center" style={{ height }}><MosaicSpinner size={18} label={t("common.loading")} /></div>
+          : visibleSeries.length === 0 ? <div className="grid place-items-center rounded-lg border border-dashed border-line-soft bg-surface-2/50 text-small text-ink-4" style={{ height }}>{t("monitoring.chart.empty")}</div>
+          : <TimeSeriesCanvas series={visibleSeries} formatValue={formatValue} isPercent={unit === "percent"} fixedHeight={height} showArea={visibleSeries.length <= 2} />}
       </CardContent>
     </Card>
   );
-}
+});

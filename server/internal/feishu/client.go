@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +30,9 @@ const (
 	maxResourceBytes     = 25 << 20
 	tokenRefreshSkew     = 5 * time.Minute
 	maxCardContentRunes  = 28000
+
+	errCodeTokenInvalid = 99991663
+	errCodeTokenExpired = 99991664
 )
 
 // NormalizeRegion normalizes a region string to "feishu" (CN) or "lark" (global).
@@ -160,8 +162,7 @@ func (c *Client) TenantAccessToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var resp struct {
-		Code              int    `json:"code"`
-		Msg               string `json:"msg"`
+		apiStatus
 		TenantAccessToken string `json:"tenant_access_token"`
 		Expire            int    `json:"expire"`
 	}
@@ -185,229 +186,33 @@ func (c *Client) TenantAccessToken(ctx context.Context) (string, error) {
 	return resp.TenantAccessToken, nil
 }
 
-// invalidateToken clears the cached tenant_access_token if it still matches staleToken.
-func (c *Client) invalidateToken(staleToken string) {
-	c.mu.Lock()
-	if staleToken == "" || c.cachedToken == staleToken {
-		c.cachedToken = ""
-		c.tokenExpiry = time.Time{}
-	}
-	c.mu.Unlock()
-}
-
-func isTokenInvalidErr(err error) bool {
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
-		return false
-	}
-	return apiErr.HTTPStatus == http.StatusUnauthorized || apiErr.Code == 99991663 || apiErr.Code == 99991664
-}
-
-func (c *Client) doAuthedJSON(ctx context.Context, method, path string, body any) ([]byte, error) {
-	token, err := c.TenantAccessToken(ctx)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := c.doJSON(ctx, method, path, token, body)
-	if err != nil {
-		if isTokenInvalidErr(err) {
-			c.invalidateToken(token)
-			fresh, tErr := c.TenantAccessToken(ctx)
-			if tErr != nil {
-				return nil, err
-			}
-			return c.doJSON(ctx, method, path, fresh, body)
-		}
-		return nil, err
-	}
-	// Feishu Open API may return HTTP 200 with a JSON error code for an invalidated token.
-	var probe struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if json.Unmarshal(raw, &probe) == nil && (probe.Code == 99991663 || probe.Code == 99991664) {
-		c.invalidateToken(token)
-		fresh, tErr := c.TenantAccessToken(ctx)
-		if tErr != nil {
-			return raw, nil
-		}
-		return c.doJSON(ctx, method, path, fresh, body)
-	}
-	return raw, nil
-}
-
 // GetBotInfo verifies credentials and fetches the bot's display name, avatar, and open_id.
 func (c *Client) GetBotInfo(ctx context.Context) (BotInfo, error) {
-	raw, err := c.doAuthedJSON(ctx, http.MethodGet, "/open-apis/bot/v3/info", nil)
+	type botInfoResp struct {
+		apiStatus
+		Bot BotInfo `json:"bot"`
+	}
+	resp, err := callAuthed[botInfoResp](c, ctx, http.MethodGet, "/open-apis/bot/v3/info", nil, "decode bot info")
 	if err != nil {
 		return BotInfo{}, err
-	}
-	var resp struct {
-		Code int     `json:"code"`
-		Msg  string  `json:"msg"`
-		Bot  BotInfo `json:"bot"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return BotInfo{}, fmt.Errorf("decode bot info: %w", err)
-	}
-	if resp.Code != 0 {
-		return BotInfo{}, &APIError{Code: resp.Code, Msg: resp.Msg}
 	}
 	return resp.Bot, nil
 }
 
-// SendMessage sends a message to a chat_id, open_id, user_id, or email and returns its message_id.
-func (c *Client) SendMessage(ctx context.Context, receiveIDType, receiveID, msgType, contentJSON string) (string, error) {
-	if receiveIDType == "" {
-		receiveIDType = "chat_id"
-	}
-	path := "/open-apis/im/v1/messages?receive_id_type=" + url.QueryEscape(receiveIDType)
-	body := map[string]any{
-		"receive_id": receiveID,
-		"msg_type":   msgType,
-		"content":    contentJSON,
-	}
-	raw, err := c.doAuthedJSON(ctx, http.MethodPost, path, body)
-	if err != nil {
-		return "", err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			MessageID string `json:"message_id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("decode send message response: %w", err)
-	}
-	if resp.Code != 0 {
-		return "", &APIError{Code: resp.Code, Msg: resp.Msg}
-	}
-	return resp.Data.MessageID, nil
-}
-
-// ReplyMessage replies to an existing Feishu message, optionally inside its thread.
-func (c *Client) ReplyMessage(ctx context.Context, parentMessageID, msgType, contentJSON string, replyInThread bool) (string, error) {
-	path := "/open-apis/im/v1/messages/" + url.PathEscape(parentMessageID) + "/reply"
-	body := map[string]any{
-		"msg_type": msgType,
-		"content":  contentJSON,
-	}
-	if replyInThread {
-		body["reply_in_thread"] = true
-	}
-	raw, err := c.doAuthedJSON(ctx, http.MethodPost, path, body)
-	if err != nil {
-		return "", err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			MessageID string `json:"message_id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", fmt.Errorf("decode reply message response: %w", err)
-	}
-	if resp.Code != 0 {
-		return "", &APIError{Code: resp.Code, Msg: resp.Msg}
-	}
-	return resp.Data.MessageID, nil
-}
-
-// UpdateCard updates an interactive card message in place.
-func (c *Client) UpdateCard(ctx context.Context, messageID, cardJSON string) error {
-	path := "/open-apis/im/v1/messages/" + url.PathEscape(messageID)
-	raw, err := c.doAuthedJSON(ctx, http.MethodPatch, path, map[string]any{
-		"content": cardJSON,
-	})
-	if err != nil {
-		return err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return err
-	}
-	if resp.Code != 0 {
-		return &APIError{Code: resp.Code, Msg: resp.Msg}
-	}
-	return nil
-}
-
-// AddReaction adds an emoji reaction (e.g. "THINKING", "Typing", "DONE") to a message.
-func (c *Client) AddReaction(ctx context.Context, messageID, emojiType string) (string, error) {
-	path := "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "/reactions"
-	raw, err := c.doAuthedJSON(ctx, http.MethodPost, path, map[string]any{
-		"reaction_type": map[string]string{"emoji_type": emojiType},
-	})
-	if err != nil {
-		return "", err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			ReactionID string `json:"reaction_id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return "", err
-	}
-	if resp.Code != 0 {
-		return "", &APIError{Code: resp.Code, Msg: resp.Msg}
-	}
-	return resp.Data.ReactionID, nil
-}
-
-// DeleteReaction removes a previously added emoji reaction from a message.
-func (c *Client) DeleteReaction(ctx context.Context, messageID, reactionID string) error {
-	if strings.TrimSpace(reactionID) == "" {
-		return nil
-	}
-	path := "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "/reactions/" + url.PathEscape(reactionID)
-	raw, err := c.doAuthedJSON(ctx, http.MethodDelete, path, nil)
-	if err != nil {
-		return err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return err
-	}
-	if resp.Code != 0 {
-		return &APIError{Code: resp.Code, Msg: resp.Msg}
-	}
-	return nil
-}
-
 // GetChatInfo resolves chat name and type metadata.
 func (c *Client) GetChatInfo(ctx context.Context, chatID string) (ChatInfo, error) {
-	path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID)
-	raw, err := c.doAuthedJSON(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return ChatInfo{}, err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
+	type chatInfoResp struct {
+		apiStatus
 		Data struct {
 			Name     string `json:"name"`
 			ChatMode string `json:"chat_mode"`
 			ChatType string `json:"chat_type"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	path := "/open-apis/im/v1/chats/" + url.PathEscape(chatID)
+	resp, err := callAuthed[chatInfoResp](c, ctx, http.MethodGet, path, nil, "")
+	if err != nil {
 		return ChatInfo{}, err
-	}
-	if resp.Code != 0 {
-		return ChatInfo{}, &APIError{Code: resp.Code, Msg: resp.Msg}
 	}
 	return ChatInfo{
 		ChatID:   chatID,
@@ -419,14 +224,8 @@ func (c *Client) GetChatInfo(ctx context.Context, chatID string) (ChatInfo, erro
 
 // GetUserProfile fetches basic profile fields for a Feishu user by open_id.
 func (c *Client) GetUserProfile(ctx context.Context, openID string) (UserProfile, error) {
-	path := "/open-apis/contact/v3/users/" + url.PathEscape(openID) + "?user_id_type=open_id"
-	raw, err := c.doAuthedJSON(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return UserProfile{}, err
-	}
-	var resp struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
+	type userProfileResp struct {
+		apiStatus
 		Data struct {
 			User struct {
 				OpenID  string `json:"open_id"`
@@ -438,11 +237,10 @@ func (c *Client) GetUserProfile(ctx context.Context, openID string) (UserProfile
 			} `json:"user"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	path := "/open-apis/contact/v3/users/" + url.PathEscape(openID) + "?user_id_type=open_id"
+	resp, err := callAuthed[userProfileResp](c, ctx, http.MethodGet, path, nil, "")
+	if err != nil {
 		return UserProfile{}, err
-	}
-	if resp.Code != 0 {
-		return UserProfile{}, &APIError{Code: resp.Code, Msg: resp.Msg}
 	}
 	u := resp.Data.User
 	return UserProfile{
@@ -453,195 +251,96 @@ func (c *Client) GetUserProfile(ctx context.Context, openID string) (UserProfile
 	}, nil
 }
 
-// DownloadMessageResource downloads an image or file attachment referenced by an inbound message.
-func (c *Client) DownloadMessageResource(ctx context.Context, messageID, fileKey, resourceType string, maxBytes int64) ([]byte, string, error) {
-	token, err := c.TenantAccessToken(ctx)
-	if err != nil {
-		return nil, "", err
-	}
-	if resourceType == "" {
-		resourceType = "file"
-	}
-	if maxBytes <= 0 || maxBytes > maxResourceBytes {
-		maxBytes = maxResourceBytes
-	}
-	endpoint := c.baseURL + "/open-apis/im/v1/messages/" + url.PathEscape(messageID) + "/resources/" + url.PathEscape(fileKey) + "?type=" + url.QueryEscape(resourceType)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		apiErr := parseHTTPAPIError(resp.StatusCode, snippet)
-		if isTokenInvalidErr(apiErr) {
-			c.invalidateToken(token)
-		}
-		return nil, "", apiErr
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, "", fmt.Errorf("feishu resource exceeds %d bytes", maxBytes)
-	}
-	return data, resp.Header.Get("Content-Type"), nil
+type apiStatus struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
 }
 
-// UploadImage uploads an image for sending in IM messages and returns its image_key.
-func (c *Client) UploadImage(ctx context.Context, filename string, data []byte) (string, error) {
+func (s apiStatus) status() apiStatus { return s }
+
+// callAuthed sends an authenticated JSON API call, decodes the response once on the
+// happy path, and retries once after refreshing the token if Feishu reports token expiry.
+func callAuthed[R interface{ status() apiStatus }](c *Client, ctx context.Context, method, path string, body any, decodePrefix string) (R, error) {
+	var zero R
 	token, err := c.TenantAccessToken(ctx)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
-	if filename == "" {
-		filename = "image.png"
-	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("image_type", "message")
-	part, err := mw.CreateFormFile("image", filename)
+	raw, err := c.doJSON(ctx, method, path, token, body)
 	if err != nil {
-		return "", err
-	}
-	if _, err := part.Write(data); err != nil {
-		return "", err
-	}
-	if err := mw.Close(); err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/open-apis/im/v1/images", &buf)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := parseHTTPAPIError(resp.StatusCode, raw)
-		if isTokenInvalidErr(apiErr) {
-			c.invalidateToken(token)
+		if !isTokenInvalidErr(err) {
+			return zero, err
 		}
-		return "", apiErr
-	}
-	var parsed struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			ImageKey string `json:"image_key"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", err
-	}
-	if parsed.Code != 0 {
-		apiErr := &APIError{Code: parsed.Code, Msg: parsed.Msg}
-		if isTokenInvalidErr(apiErr) {
-			c.invalidateToken(token)
+		c.invalidateToken(token)
+		fresh, tErr := c.TenantAccessToken(ctx)
+		if tErr != nil {
+			return zero, err
 		}
-		return "", apiErr
+		raw, err = c.doJSON(ctx, method, path, fresh, body)
+		if err != nil {
+			return zero, err
+		}
+		token = fresh
 	}
-	return parsed.Data.ImageKey, nil
+
+	out, err := decodeAPIResponse[R](raw, decodePrefix)
+	if err != nil {
+		return zero, err
+	}
+	st := out.status()
+	// Feishu Open API may return HTTP 200 with a JSON error code for an invalidated token.
+	if isTokenInvalidCode(st.Code) {
+		c.invalidateToken(token)
+		if fresh, tErr := c.TenantAccessToken(ctx); tErr == nil {
+			raw2, err2 := c.doJSON(ctx, method, path, fresh, body)
+			if err2 != nil {
+				return zero, err2
+			}
+			out, err = decodeAPIResponse[R](raw2, decodePrefix)
+			if err != nil {
+				return zero, err
+			}
+			st = out.status()
+		}
+	}
+	if st.Code != 0 {
+		return zero, &APIError{Code: st.Code, Msg: st.Msg}
+	}
+	return out, nil
 }
 
-// UploadFile uploads a file attachment for sending in IM messages and returns its file_key.
-func (c *Client) UploadFile(ctx context.Context, filename string, data []byte) (string, error) {
-	token, err := c.TenantAccessToken(ctx)
-	if err != nil {
-		return "", err
-	}
-	if filename == "" {
-		filename = "attachment.bin"
-	}
-	fileType := inferFeishuFileType(filename)
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("file_type", fileType)
-	_ = mw.WriteField("file_name", filename)
-	part, err := mw.CreateFormFile("file", filename)
-	if err != nil {
-		return "", err
-	}
-	if _, err := part.Write(data); err != nil {
-		return "", err
-	}
-	if err := mw.Close(); err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/open-apis/im/v1/files", &buf)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		apiErr := parseHTTPAPIError(resp.StatusCode, raw)
-		if isTokenInvalidErr(apiErr) {
-			c.invalidateToken(token)
+func decodeAPIResponse[R any](raw []byte, prefix string) (R, error) {
+	var out R
+	if err := json.Unmarshal(raw, &out); err != nil {
+		var zero R
+		if prefix != "" {
+			return zero, fmt.Errorf("%s: %w", prefix, err)
 		}
-		return "", apiErr
+		return zero, err
 	}
-	var parsed struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			FileKey string `json:"file_key"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", err
-	}
-	if parsed.Code != 0 {
-		apiErr := &APIError{Code: parsed.Code, Msg: parsed.Msg}
-		if isTokenInvalidErr(apiErr) {
-			c.invalidateToken(token)
-		}
-		return "", apiErr
-	}
-	return parsed.Data.FileKey, nil
+	return out, nil
 }
 
-func inferFeishuFileType(filename string) string {
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".pdf"):
-		return "pdf"
-	case strings.HasSuffix(lower, ".doc"), strings.HasSuffix(lower, ".docx"):
-		return "doc"
-	case strings.HasSuffix(lower, ".xls"), strings.HasSuffix(lower, ".xlsx"):
-		return "xls"
-	case strings.HasSuffix(lower, ".ppt"), strings.HasSuffix(lower, ".pptx"):
-		return "ppt"
-	case strings.HasSuffix(lower, ".mp4"):
-		return "mp4"
-	case strings.HasSuffix(lower, ".opus"):
-		return "opus"
-	default:
-		return "stream"
+// invalidateToken clears the cached tenant_access_token if it still matches staleToken.
+func (c *Client) invalidateToken(staleToken string) {
+	c.mu.Lock()
+	if staleToken == "" || c.cachedToken == staleToken {
+		c.cachedToken = ""
+		c.tokenExpiry = time.Time{}
 	}
+	c.mu.Unlock()
+}
+
+func isTokenInvalidCode(code int) bool {
+	return code == errCodeTokenInvalid || code == errCodeTokenExpired
+}
+
+func isTokenInvalidErr(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.HTTPStatus == http.StatusUnauthorized || isTokenInvalidCode(apiErr.Code)
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, bearerToken string, body any) ([]byte, error) {
@@ -679,10 +378,7 @@ func (c *Client) doJSON(ctx context.Context, method, path, bearerToken string, b
 }
 
 func parseHTTPAPIError(status int, raw []byte) *APIError {
-	var apiErr struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
+	var apiErr apiStatus
 	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Code != 0 {
 		return &APIError{HTTPStatus: status, Code: apiErr.Code, Msg: apiErr.Msg}
 	}

@@ -1,26 +1,6 @@
-/** Opening an invite link while signed out stores the token and returns after sign-in. */
+import { readStorage, removeStorage, writeStorage } from "./storage";
+
 export const PENDING_INVITATION_KEY = "podgents.pendingInvitation";
-
-export function readPendingInvitation(): string | null {
-  try {
-    return window.sessionStorage.getItem(PENDING_INVITATION_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function rememberPendingInvitation(token: string) {
-  try {
-    window.sessionStorage.setItem(PENDING_INVITATION_KEY, token);
-  } catch {
-    /* ignore: the token can still be pasted directly */
-  }
-}
-
-export function clearPendingInvitation() {
-  try {
-    window.sessionStorage.removeItem(PENDING_INVITATION_KEY);
-  } catch {
-    /* ignore */
-  }
-}
+export const readPendingInvitation = (): string | null => readStorage(PENDING_INVITATION_KEY, "session");
+export const rememberPendingInvitation = (token: string) => writeStorage(PENDING_INVITATION_KEY, token, "session");
+export const clearPendingInvitation = () => removeStorage(PENDING_INVITATION_KEY, "session");

@@ -14,25 +14,10 @@ import (
 	"github.com/podgents/podgents/server/internal/release"
 )
 
-// This file is the HTTP entry point for releases, rollbacks, failed-target retries,
-// and basic operations.
-//
-// Rules:
-//   - Authorization uses unified permission points (app.release.*, app.instance.*,
-//     app.logs.read, app.metrics.read), decided server-side; clients add no rules.
-//   - A run credential fixes attribution. User-declared attribution must belong to that user.
-//   - Results in records come only from real execution evidence; a request body
-//     cannot claim success.
-
 func (s *Server) releaseReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.Release == nil {
-		s.failErr(w, r, s.serviceUnavailable())
-		return false
-	}
-	return true
+	return s.ready(w, r, s.Release != nil)
 }
 
-// Resolve before any side effect, including queuing a build or saving configuration.
 func (s *Server) releaseActor(w http.ResponseWriter, r *http.Request) (release.Actor, bool) {
 	principal, _ := principalFrom(r.Context())
 	actor := release.Actor{Kind: "user", ID: principal.UserID, UserID: principal.UserID}
@@ -60,25 +45,20 @@ func (s *Server) releaseActor(w http.ResponseWriter, r *http.Request) (release.A
 	return actor, true
 }
 
-// handleCreateRelease starts a release or rollback. A failed precheck returns 422 precheck_failed
-// (listing all missing items); unavailable rollback secrets or targets return their stable error codes.
+// handleCreateRelease starts a release or rollback after checking intent-specific authorization.
 func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	if !s.releaseReady(w, r) {
 		return
 	}
 	appID := pathParam(r, "app_id")
-	// The permission point for a rollback depends on the intent in the body, and the run
-	// credential digest reads the same bytes: read the body once (same limit as JSON body),
-	// then pass it to both decoding and hashing.
 	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBody))
 	if err != nil {
 		s.failErr(w, r, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"reason": "request_body_unreadable"}))
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
-	var body release.CreateInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[release.CreateInput](s, w, r)
+	if !ok {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -94,54 +74,43 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	created, err := s.Release.Create(r.Context(), pathParam(r, "workspace_id"), appID, body,
-		actor, requestMeta(r))
+	created, err := s.Release.Create(r.Context(), pathParam(r, "workspace_id"), appID, body, actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	setCorrelationHeaders(w, r)
 	s.filterHealth(r, &created)
-	writeJSON(w, http.StatusCreated, created)
+	s.respondJSON(w, r, http.StatusCreated, created)
 }
 
 func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRead, appID)
+	if !ok {
 		return
 	}
 	items, ok := pageCapped(s, w, r, func(fetch int) ([]release.ReleaseSummary, error) {
-		return s.Release.List(r.Context(), pathParam(r, "workspace_id"), appID,
-			r.URL.Query().Get("environment_id"), fetch)
+		return s.Release.List(r.Context(), wsID, appID, r.URL.Query().Get("environment_id"), fetch)
 	})
 	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondJSON(w, r, http.StatusOK, items)
 }
 
 func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRead, appID)
+	if !ok {
 		return
 	}
-	item, err := s.Release.Get(r.Context(), pathParam(r, "workspace_id"), appID, pathParam(r, "release_id"))
+	item, err := s.Release.Get(r.Context(), wsID, appID, pathParam(r, "release_id"))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	setCorrelationHeaders(w, r)
 	s.filterHealth(r, &item)
-	writeJSON(w, http.StatusOK, item)
+	s.respondJSON(w, r, http.StatusOK, item)
 }
 
 func (s *Server) filterHealth(r *http.Request, item *release.Release) {
@@ -159,161 +128,113 @@ func (s *Server) filterHealth(r *http.Request, item *release.Release) {
 }
 
 func (s *Server) handleListEnvironmentServices(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
+	wsID, _, ok := s.guard(w, r, s.Release != nil, v1.PermInfraRead)
+	if !ok {
 		return
 	}
-	if err := s.authorize(r, v1.PermInfraRead, ""); err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	registry, err := s.Release.ListEnvironmentServices(r.Context(), pathParam(r, "workspace_id"), pathParam(r, "environment_id"))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, registry)
+	registry, err := s.Release.ListEnvironmentServices(r.Context(), wsID, pathParam(r, "environment_id"))
+	s.respondOK(w, r, registry, err)
 }
 
 func (s *Server) handleRetryFailedTargets(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRetryFailed, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRetryFailed, appID)
+	if !ok {
 		return
 	}
 	actor, ok := s.releaseActor(w, r)
 	if !ok {
 		return
 	}
-	item, err := s.Release.RetryFailed(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "release_id"), actor, requestMeta(r))
+	item, err := s.Release.RetryFailed(r.Context(), wsID, appID, pathParam(r, "release_id"), actor, requestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	setCorrelationHeaders(w, r)
 	s.filterHealth(r, &item)
-	writeJSON(w, http.StatusAccepted, item)
+	s.respondJSON(w, r, http.StatusAccepted, item)
 }
 
 func (s *Server) handleRestartAppInstances(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRestart, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRestart, appID)
+	if !ok {
 		return
 	}
-	var body release.RestartInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[release.RestartInput](s, w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.releaseActor(w, r)
 	if !ok {
 		return
 	}
-	change, err := s.Release.Restart(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "environment_id"), body, actor, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, change)
+	change, err := s.Release.Restart(r.Context(), wsID, appID, pathParam(r, "environment_id"), body, actor, requestMeta(r))
+	s.respondOK(w, r, change, err)
 }
 
 func (s *Server) handleScaleAppReplicas(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppScale, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppScale, appID)
+	if !ok {
 		return
 	}
-	var body release.ScaleInput
-	if err := decodeBody(r, &body); err != nil {
-		s.failErr(w, r, err)
+	body, ok := decodeJSON[release.ScaleInput](s, w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.releaseActor(w, r)
 	if !ok {
 		return
 	}
-	change, err := s.Release.Scale(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "environment_id"), body, actor, requestMeta(r))
-	if err != nil {
-		s.failErr(w, r, err)
-		return
-	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, change)
+	change, err := s.Release.Scale(r.Context(), wsID, appID, pathParam(r, "environment_id"), body, actor, requestMeta(r))
+	s.respondOK(w, r, change, err)
 }
 
 func (s *Server) handleListAppChanges(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRead, appID)
+	if !ok {
 		return
 	}
 	items, ok := pageCapped(s, w, r, func(fetch int) ([]release.Change, error) {
-		return s.Release.ListChanges(r.Context(), pathParam(r, "workspace_id"), appID, release.ChangeFilter{
+		return s.Release.ListChanges(r.Context(), wsID, appID, release.ChangeFilter{
 			EnvironmentID: r.URL.Query().Get("environment_id"), Limit: fetch,
 		})
 	})
 	if !ok {
 		return
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, items)
+	s.respondJSON(w, r, http.StatusOK, items)
 }
 
-// handleAppInstances returns instance states and resource samples. Missing samples and read failures are marked as such, not filled with zeros.
+// handleAppInstances returns instance states and optional resource samples gated by PermAppMetrics.
 func (s *Server) handleAppInstances(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppRead, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppRead, appID)
+	if !ok {
 		return
 	}
-	report, err := s.Release.Instances(r.Context(), pathParam(r, "workspace_id"), appID,
-		pathParam(r, "environment_id"), release.InstanceFilter{
-			ClusterID: r.URL.Query().Get("cluster_id"),
-			State:     r.URL.Query().Get("state"),
-			Query:     r.URL.Query().Get("q"),
-		})
+	report, err := s.Release.Instances(r.Context(), wsID, appID, pathParam(r, "environment_id"), release.InstanceFilter{
+		ClusterID: r.URL.Query().Get("cluster_id"),
+		State:     r.URL.Query().Get("state"),
+		Query:     r.URL.Query().Get("q"),
+	})
 	if err != nil {
 		s.failErr(w, r, err)
 		return
 	}
-	// Instance state and resource samples are separate permission points: reading instances
-	// does not imply reading metrics (app.metrics.read). Without the metrics permission, keep
-	// states, omit values, and do not report "no permission" as "cluster unreadable".
 	if !s.can(r, v1.PermAppMetrics, appID) {
 		release.StripMetrics(&report)
 	}
-	setCorrelationHeaders(w, r)
-	writeJSON(w, http.StatusOK, report)
+	s.respondJSON(w, r, http.StatusOK, report)
 }
 
-// handleAppPodLogs reads instance logs; with follow=true it streams lines over SSE and supports reconnection.
+// handleAppPodLogs reads instance logs or streams them over SSE when follow=true.
 func (s *Server) handleAppPodLogs(w http.ResponseWriter, r *http.Request) {
-	if !s.releaseReady(w, r) {
-		return
-	}
 	appID := pathParam(r, "app_id")
-	if err := s.authorize(r, v1.PermAppLogs, appID); err != nil {
-		s.failErr(w, r, err)
+	wsID, _, ok := s.guardApp(w, r, s.Release != nil, v1.PermAppLogs, appID)
+	if !ok {
 		return
 	}
 	query, err := logQueryFrom(r)
@@ -322,14 +243,8 @@ func (s *Server) handleAppPodLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !query.Follow {
-		page, err := s.Release.Logs(r.Context(), pathParam(r, "workspace_id"), appID,
-			pathParam(r, "environment_id"), query)
-		if err != nil {
-			s.failErr(w, r, err)
-			return
-		}
-		setCorrelationHeaders(w, r)
-		writeJSON(w, http.StatusOK, page)
+		page, err := s.Release.Logs(r.Context(), wsID, appID, pathParam(r, "environment_id"), query)
+		s.respondOK(w, r, page, err)
 		return
 	}
 	s.streamPodLogs(w, r, appID, query)
@@ -353,7 +268,6 @@ func logQueryFrom(r *http.Request) (release.LogQuery, error) {
 		query.Tail = parsed
 	}
 	if query.Since == "" {
-		// Reconnection: the client sends Last-Event-ID (the previous line's timestamp) to resume.
 		query.Since = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
 	if query.Since != "" {
@@ -364,7 +278,7 @@ func logQueryFrom(r *http.Request) (release.LogQuery, error) {
 	return query, nil
 }
 
-// streamPodLogs emits instance logs over SSE: each line carries its timestamp as the event ID for resumption.
+// streamPodLogs emits instance logs over SSE using timestamps as event IDs for resumption.
 func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID string, query release.LogQuery) {
 	if !supportsStreaming(w) {
 		s.fail(w, r, codeUnsupported, map[string]any{
@@ -430,15 +344,13 @@ func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID str
 					reason, code, retryable := release.ClassifyLogStreamError(err)
 					payload, _ := json.Marshal(map[string]any{
 						"reason": reason, "code": string(code), "retryable": retryable,
-						"detail":         err.Error(),
-						"retention_note": s.Release.RetentionNote(),
+						"detail": err.Error(), "retention_note": s.Release.RetentionNote(),
 					})
 					_ = frame("error", "", string(payload))
 					return
 				}
 				payload, _ := json.Marshal(map[string]any{
-					"retention_note": s.Release.RetentionNote(),
-					"next_since":     lastSince,
+					"retention_note": s.Release.RetentionNote(), "next_since": lastSince,
 				})
 				_ = frame("eof", "", string(payload))
 				return
@@ -456,5 +368,3 @@ func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID str
 		}
 	}
 }
-
-// Log stream error classification lives in the release package, where error codes and reason codes are defined together.

@@ -1,12 +1,1 @@
-<svg width="16" height="16" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path d="M8.8147 5.35803H5.35791V8.46914H8.8147V5.35803Z" fill="currentColor"/>
-  <path d="M22.6419 5.35803H19.1851V8.46914H22.6419V5.35803Z" fill="currentColor"/>
-  <path d="M15.7283 15.7284H12.2715V18.8395H15.7283V15.7284Z" fill="currentColor"/>
-  <path d="M8.8147 15.7284H5.35791V18.8395H8.8147V15.7284Z" fill="currentColor"/>
-  <path d="M22.6419 15.7284H19.1851V18.8395H22.6419V15.7284Z" fill="currentColor"/>
-  <path d="M12.2715 8.81482H5.35791V11.9259H12.2715V8.81482Z" fill="currentColor"/>
-  <path d="M12.2718 19.1852H1.90137V22.2963H12.2718V19.1852Z" fill="currentColor"/>
-  <path d="M26.0989 19.1852H15.7285V22.2963H26.0989V19.1852Z" fill="currentColor"/>
-  <path d="M22.6419 12.2716H5.35791V15.3827H22.6419V12.2716Z" fill="currentColor"/>
-  <path d="M22.6421 8.81482H15.7285V11.9259H22.6421V8.81482Z" fill="currentColor"/>
-</svg>
+<svg width="16" height="16" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.81 5.36H5.36V8.47H8.81V5.36Z" fill="currentColor"/><path d="M22.64 5.36H19.18V8.47H22.64V5.36Z" fill="currentColor"/><path d="M15.73 15.73H12.27V18.84H15.73V15.73Z" fill="currentColor"/><path d="M8.81 15.73H5.36V18.84H8.81V15.73Z" fill="currentColor"/><path d="M22.64 15.73H19.18V18.84H22.64V15.73Z" fill="currentColor"/><path d="M12.27 8.81H5.36V11.93H12.27V8.81Z" fill="currentColor"/><path d="M12.27 19.18H1.9V22.3H12.27V19.18Z" fill="currentColor"/><path d="M26.1 19.18H15.73V22.3H26.1V19.18Z" fill="currentColor"/><path d="M22.64 12.27H5.36V15.38H22.64V12.27Z" fill="currentColor"/><path d="M22.64 8.81H15.73V11.93H22.64V8.81Z" fill="currentColor"/></svg>

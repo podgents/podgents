@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   Check,
   Clock3,
@@ -37,7 +37,7 @@ export interface BotTakeoverCardProps {
  * Transitions smoothly between active (`pending` / `in_control`) and settled states without
  * blocking ordinary chat messages.
  */
-export function BotTakeoverCard({
+export const BotTakeoverCard = memo(function BotTakeoverCard({
   takeover,
   currentUserId,
   canManage = false,
@@ -279,4 +279,4 @@ export function BotTakeoverCard({
       </div>
     </div>
   );
-}
+});

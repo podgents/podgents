@@ -10,27 +10,20 @@ import (
 	"strings"
 )
 
-// Config is the CLI's local configuration. The token is stored only in a local file (0600) and never written to logs or stdout.
+// Config is the CLI's local configuration (stored with mode 0600).
 type Config struct {
 	ControlPlaneURL string   `json:"control_plane_url,omitempty"`
 	Token           string   `json:"token,omitempty"`
 	Language        Language `json:"language,omitempty"`
 }
 
-// ConfigPathError reports that a safe config location cannot be determined.
-//
-// There is no fallback to os.TempDir(): predictable filenames in a shared temp
-// directory can be pre-created as symlinks to overwrite or read the token.
-// Without HOME it fails so the user must pass --config explicitly.
 type ConfigPathError struct{ Reason string }
 
 func (e *ConfigPathError) Error() string {
 	return "cannot determine CLI config path: " + e.Reason + " (use --config or PODGENTS_CLI_CONFIG)"
 }
 
-// ConfigPath returns the CLI config file location: PODGENTS_CLI_CONFIG first,
-// then the XDG config directory, then HOME. It returns an error when no unique,
-// user-owned location is available and never writes to a shared directory.
+// ConfigPath resolves PODGENTS_CLI_CONFIG > XDG_CONFIG_HOME > HOME.
 func ConfigPath(env func(string) string) (string, error) {
 	if env != nil {
 		if value := strings.TrimSpace(env("PODGENTS_CLI_CONFIG")); value != "" {
@@ -39,40 +32,38 @@ func ConfigPath(env func(string) string) (string, error) {
 		if xdg := strings.TrimSpace(env("XDG_CONFIG_HOME")); xdg != "" {
 			return filepath.Join(xdg, "podgents", "cli.json"), nil
 		}
-	}
-	home := ""
-	if env != nil {
-		// When the caller supplies an env function, use it exclusively (os.Getenv in
-		// production, fully isolated in tests) and never fall back to the process HOME;
-		// otherwise the "unset" case cannot be exercised.
-		home = strings.TrimSpace(env("HOME"))
-	} else {
-		resolved, err := os.UserHomeDir()
-		if err != nil {
-			return "", &ConfigPathError{Reason: "HOME is not set"}
+		if home := strings.TrimSpace(env("HOME")); home != "" {
+			return filepath.Join(home, ".config", "podgents", "cli.json"), nil
 		}
-		home = strings.TrimSpace(resolved)
-	}
-	if home == "" {
 		return "", &ConfigPathError{Reason: "HOME is not set"}
 	}
-	return filepath.Join(home, ".config", "podgents", "cli.json"), nil
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", &ConfigPathError{Reason: "HOME is not set"}
+	}
+	return filepath.Join(strings.TrimSpace(home), ".config", "podgents", "cli.json"), nil
 }
 
-// LoadConfig reads the config and returns an empty config when the file is missing.
-// It refuses to read symlinks or non-regular files to avoid being tricked into
-// reading arbitrary files.
-func LoadConfig(path string) (Config, error) {
+func checkRegularConfigFile(path, action string) (bool, error) {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return Config{}, nil
+		return false, nil
 	case err != nil:
-		return Config{}, &ConfigError{Err: fmt.Errorf("read cli config: %w", err)}
+		return false, &ConfigError{Err: fmt.Errorf("%s cli config: %w", action, err)}
 	case info.Mode()&os.ModeSymlink != 0:
-		return Config{}, &ConfigError{Err: fmt.Errorf("cli config %s is a symlink; refusing to follow", path)}
+		return false, &ConfigError{Err: fmt.Errorf("cli config %s is a symlink; refusing to %s", path, action)}
 	case !info.Mode().IsRegular():
-		return Config{}, &ConfigError{Err: fmt.Errorf("cli config %s is not a regular file", path)}
+		return false, &ConfigError{Err: fmt.Errorf("cli config %s is not a regular file", path)}
+	}
+	return true, nil
+}
+
+// LoadConfig reads the config file, refusing symlinks and non-regular files.
+func LoadConfig(path string) (Config, error) {
+	exists, err := checkRegularConfigFile(path, "follow")
+	if err != nil || !exists {
+		return Config{}, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -85,57 +76,44 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// SaveConfig writes the config atomically with mode 0600: CreateTemp in the same
-// directory, then fsync and rename; the directory is 0700. If the target already
-// exists, it must not be a symlink (rename would replace the link itself, but
-// rejecting up front makes a symlink attack fail explicitly).
+// SaveConfig writes the config atomically with mode 0600 inside a 0700 directory.
 func SaveConfig(path string, cfg Config) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return &ConfigError{Err: fmt.Errorf("create config dir: %w", err)}
 	}
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return &ConfigError{Err: fmt.Errorf("cli config %s is a symlink; refusing to replace", path)}
-		}
-		if !info.Mode().IsRegular() {
-			return &ConfigError{Err: fmt.Errorf("cli config %s is not a regular file", path)}
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return &ConfigError{Err: fmt.Errorf("stat cli config: %w", err)}
+	if _, err := checkRegularConfigFile(path, "replace"); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
 	temporary, err := os.CreateTemp(dir, ".cli-*.tmp")
 	if err != nil {
 		return &ConfigError{Err: fmt.Errorf("write cli config: %w", err)}
 	}
-	temporaryPath := temporary.Name()
-	cleanup := func() {
+	tempPath := temporary.Name()
+	fail := func(op string, err error) error {
 		_ = temporary.Close()
-		_ = os.Remove(temporaryPath)
+		_ = os.Remove(tempPath)
+		return &ConfigError{Err: fmt.Errorf("%s cli config: %w", op, err)}
 	}
 	if err := temporary.Chmod(0o600); err != nil {
-		cleanup()
-		return &ConfigError{Err: fmt.Errorf("chmod cli config: %w", err)}
+		return fail("chmod", err)
 	}
-	if _, err := temporary.Write(data); err != nil {
-		cleanup()
-		return &ConfigError{Err: fmt.Errorf("write cli config: %w", err)}
+	if _, err := temporary.Write(append(data, '\n')); err != nil {
+		return fail("write", err)
 	}
 	if err := temporary.Sync(); err != nil {
-		cleanup()
-		return &ConfigError{Err: fmt.Errorf("sync cli config: %w", err)}
+		return fail("sync", err)
 	}
 	if err := temporary.Close(); err != nil {
-		_ = os.Remove(temporaryPath)
+		_ = os.Remove(tempPath)
 		return &ConfigError{Err: fmt.Errorf("close cli config: %w", err)}
 	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		_ = os.Remove(temporaryPath)
+	if err := os.Rename(tempPath, path); err != nil {
+		_ = os.Remove(tempPath)
 		return &ConfigError{Err: fmt.Errorf("replace cli config: %w", err)}
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -144,15 +122,10 @@ func SaveConfig(path string, cfg Config) error {
 	return nil
 }
 
-// Endpoint is the control-plane URL and token used by this command.
-type Endpoint struct {
-	URL   string
-	Token string
-}
+// Endpoint is the control-plane URL and token used by a command.
+type Endpoint struct{ URL, Token string }
 
-// ResolveEndpoint selects the control plane as explicit --server > PODGENTS_SERVER
-// > local config, and the token as PODGENTS_TOKEN > local config. The token is
-// never printed or written to logs.
+// ResolveEndpoint selects URL (--server > PODGENTS_SERVER > config) and token (PODGENTS_TOKEN > config).
 func ResolveEndpoint(flagServer string, cfg Config, env func(string) string) Endpoint {
 	endpoint := Endpoint{URL: strings.TrimRight(strings.TrimSpace(cfg.ControlPlaneURL), "/"), Token: cfg.Token}
 	if env != nil {
@@ -169,11 +142,6 @@ func ResolveEndpoint(flagServer string, cfg Config, env func(string) string) End
 	return endpoint
 }
 
-// Redacted returns a config summary safe to display.
 func (c Config) Redacted() map[string]any {
-	return map[string]any{
-		"control_plane_url": c.ControlPlaneURL,
-		"token_configured":  c.Token != "",
-		"language":          c.Language,
-	}
+	return map[string]any{"control_plane_url": c.ControlPlaneURL, "token_configured": c.Token != "", "language": c.Language}
 }

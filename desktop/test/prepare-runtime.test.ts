@@ -14,7 +14,9 @@ const builderConfig = require("../electron-builder.config.cjs") as {
 };
 
 interface PrepareRuntimeModule {
+  isStrippablePackageDir: (dirPath: string) => boolean;
   isStrippablePackageFile: (filePath: string) => boolean;
+  isIrrelevantPlatformEntry: (entryPath: string, targetPlatform?: string, targetArch?: string) => boolean;
   stagePiLauncher: (opts: {
     platform: string;
     goos: string;
@@ -22,17 +24,25 @@ interface PrepareRuntimeModule {
     outputPath: string;
     launcherDir?: string;
   }) => void;
-  stagePiRuntime: (modulesDir: string, piTargetDir: string) => void;
+  stagePiRuntime: (
+    modulesDir: string,
+    piTargetDir: string,
+    opts?: { platform?: string; arch?: string },
+  ) => void;
 }
 
+let isStrippablePackageDir: PrepareRuntimeModule["isStrippablePackageDir"];
 let isStrippablePackageFile: PrepareRuntimeModule["isStrippablePackageFile"];
+let isIrrelevantPlatformEntry: PrepareRuntimeModule["isIrrelevantPlatformEntry"];
 let stagePiLauncher: PrepareRuntimeModule["stagePiLauncher"];
 let stagePiRuntime: PrepareRuntimeModule["stagePiRuntime"];
 
 beforeAll(async () => {
   const modPath = "../scripts/prepare-runtime.mjs";
   const mod = (await import(modPath)) as PrepareRuntimeModule;
+  isStrippablePackageDir = mod.isStrippablePackageDir;
   isStrippablePackageFile = mod.isStrippablePackageFile;
+  isIrrelevantPlatformEntry = mod.isIrrelevantPlatformEntry;
   stagePiLauncher = mod.stagePiLauncher;
   stagePiRuntime = mod.stagePiRuntime;
 });
@@ -44,24 +54,36 @@ function writeFixture(root: string, relativePath: string, content = "ok"): void 
 }
 
 describe("prepare-runtime packaging helpers", () => {
-  it("identifies non-runtime package files while preserving runtime artifacts and licenses", () => {
+  it("identifies non-runtime package files, directories, and foreign-platform entries while preserving runtime artifacts and licenses", () => {
     expect(isStrippablePackageFile("/pkg/dist/index.js.map")).toBe(true);
     expect(isStrippablePackageFile("/pkg/dist/index.d.ts.map")).toBe(true);
     expect(isStrippablePackageFile("/pkg/dist/index.d.ts")).toBe(true);
+    expect(isStrippablePackageFile("/pkg/dist/index.d.mts")).toBe(true);
+    expect(isStrippablePackageFile("/pkg/dist/index.d.cts")).toBe(true);
     expect(isStrippablePackageFile("/pkg/README.md")).toBe(true);
+    expect(isStrippablePackageFile("/pkg/CHANGELOG.md")).toBe(true);
+    expect(isStrippablePackageFile("/pkg/dist/foo.test.js")).toBe(true);
+    expect(isStrippablePackageDir("/pkg/tests")).toBe(true);
+    expect(isStrippablePackageDir("/pkg/docs")).toBe(true);
+    expect(isStrippablePackageDir("/pkg/examples")).toBe(true);
+    expect(isIrrelevantPlatformEntry("/pkg/prebuilds/win32-x64/native.node", "darwin", "arm64")).toBe(true);
+    expect(isIrrelevantPlatformEntry("/pkg/prebuilds/darwin-arm64/native.node", "DARWIN", "ARM64")).toBe(false);
 
     expect(isStrippablePackageFile("/pkg/dist/index.js")).toBe(false);
     expect(isStrippablePackageFile("/pkg/quickjs.wasm")).toBe(false);
     expect(isStrippablePackageFile("/pkg/extensions/url/url.so")).toBe(false);
     expect(isStrippablePackageFile("/pkg/LICENSE")).toBe(false);
     expect(isStrippablePackageFile("/pkg/LICENSE.md")).toBe(false);
+    expect(isStrippablePackageFile("/pkg/NOTICE")).toBe(false);
     expect(isStrippablePackageFile("/pkg/package.json")).toBe(false);
+    expect(isStrippablePackageDir("/pkg/dist")).toBe(false);
   });
 
   it("stages Pi bundle, runtime assets, and external WASM packages without unbundled or dev files", () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), "podgents-prepare-runtime-"));
     try {
-      const modulesDir = path.join(temp, "node_modules");
+      // Host build paths under a different platform segment (e.g. CI runner on linux-x64) must not skip staging.
+      const modulesDir = path.join(temp, "runner", "linux-x64", "node_modules");
       const targetDir = path.join(temp, "runtime", "pi");
 
       // Bundled entry and workers that must be preserved verbatim.
@@ -105,8 +127,13 @@ describe("prepare-runtime packaging helpers", () => {
       writeFixture(modulesDir, "quickjs-wasi/dist/index.js.map");
       writeFixture(modulesDir, "quickjs-wasi/dist/index.d.ts");
       writeFixture(modulesDir, "quickjs-wasi/extensions/url/url.so");
+      writeFixture(modulesDir, "quickjs-wasi/tests/smoke.test.js");
+      writeFixture(modulesDir, "quickjs-wasi/docs/guide.md");
+      writeFixture(modulesDir, "quickjs-wasi/examples/demo.js");
+      writeFixture(modulesDir, "quickjs-wasi/prebuilds/win32-x64/addon.node");
+      writeFixture(modulesDir, "quickjs-wasi/prebuilds/darwin-arm64/addon.node");
 
-      stagePiRuntime(modulesDir, targetDir);
+      stagePiRuntime(modulesDir, targetDir, { platform: "darwin", arch: "arm64" });
 
       // Required runtime files exist.
       for (const kept of [
@@ -130,6 +157,7 @@ describe("prepare-runtime packaging helpers", () => {
         "node_modules/quickjs-wasi/quickjs.wasm",
         "node_modules/quickjs-wasi/dist/index.js",
         "node_modules/quickjs-wasi/extensions/url/url.so",
+        "node_modules/quickjs-wasi/prebuilds/darwin-arm64/addon.node",
       ]) {
         expect(fs.existsSync(path.join(targetDir, kept)), `expected ${kept} to be staged`).toBe(true);
       }
@@ -149,6 +177,10 @@ describe("prepare-runtime packaging helpers", () => {
         "node_modules/quickjs-wasi/README.md",
         "node_modules/quickjs-wasi/dist/index.js.map",
         "node_modules/quickjs-wasi/dist/index.d.ts",
+        "node_modules/quickjs-wasi/tests/smoke.test.js",
+        "node_modules/quickjs-wasi/docs/guide.md",
+        "node_modules/quickjs-wasi/examples/demo.js",
+        "node_modules/quickjs-wasi/prebuilds/win32-x64/addon.node",
       ]) {
         expect(fs.existsSync(path.join(targetDir, omitted)), `expected ${omitted} to be omitted`).toBe(false);
       }
@@ -239,6 +271,10 @@ describe("prepare-runtime packaging helpers", () => {
       expect.arrayContaining([
         "!node_modules/**/*.map",
         "!node_modules/**/*.d.ts",
+        "!node_modules/**/README*",
+        "!node_modules/**/docs/**",
+        "!node_modules/**/tests/**",
+        "!node_modules/**/examples/**",
         "!node_modules/js-yaml/dist/**",
       ]),
     );

@@ -32,3 +32,17 @@ func TestResolveDeepLinkNormalizesHashPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestApplySecretMutationsAndTruncateRunes(t *testing.T) {
+	secrets, changed := applySecretMutations(map[string]string{"a": "1", "b": "2"}, "", []string{"b"}, map[string]string{"c": "3"})
+	if !changed || secrets["a"] != "1" || secrets["c"] != "3" || secrets["b"] != "" {
+		t.Fatalf("unexpected mutation result: changed=%v secrets=%v", changed, secrets)
+	}
+	cleared, changed := applySecretMutations(secrets, "clear", nil, nil)
+	if !changed || len(cleared) != 0 {
+		t.Fatalf("expected cleared secrets, got changed=%v secrets=%v", changed, cleared)
+	}
+	if got := truncateRunes("你好世界", 2); got != "你好" {
+		t.Fatalf("truncateRunes() = %q, want %q", got, "你好")
+	}
+}
