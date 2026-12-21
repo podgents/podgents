@@ -88,6 +88,43 @@ func TestWebAssetsServedSameOrigin(t *testing.T) {
 	}
 }
 
+// TestWebAssetsServedThroughSymlink verifies that configuring http.web_dir as a symlink directory
+// indexes and serves index.html, SPA routes, and static assets.
+func TestWebAssetsServedThroughSymlink(t *testing.T) {
+	realDir := t.TempDir()
+	writeFile(t, filepath.Join(realDir, "index.html"), "<!doctype html><title>podgents-symlink</title>")
+	if err := os.MkdirAll(filepath.Join(realDir, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(realDir, "assets", "app-xyz.js"), "console.log('symlink')")
+
+	linkParent := t.TempDir()
+	linkDir := filepath.Join(linkParent, "current")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	cfg := config.Default()
+	cfg.HTTP.WebDir = linkDir
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("symlink web dir validation failed: %v", err)
+	}
+	server, _ := newTestServerWithConfig(t, cfg, newFakeJournal())
+
+	index := get(t, server.URL+"/")
+	if index.status != http.StatusOK || !strings.Contains(index.body, "podgents-symlink") {
+		t.Fatalf("symlink index: status=%d body=%q", index.status, index.body)
+	}
+	spaRoute := get(t, server.URL+"/workspaces/ws-1")
+	if spaRoute.status != http.StatusOK || !strings.Contains(spaRoute.body, "podgents-symlink") {
+		t.Fatalf("symlink spa route: status=%d body=%q", spaRoute.status, spaRoute.body)
+	}
+	asset := get(t, server.URL+"/assets/app-xyz.js")
+	if asset.status != http.StatusOK || !strings.Contains(asset.body, "symlink") {
+		t.Fatalf("symlink asset: status=%d body=%q", asset.status, asset.body)
+	}
+}
+
 // TestWebDirConfigValidated verifies that release configuration errors are caught before startup rather than as
 // runtime 404s.
 func TestWebDirConfigValidated(t *testing.T) {
