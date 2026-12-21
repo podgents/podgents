@@ -101,6 +101,24 @@ func TestChoosePoolSlotModesAndFailover(t *testing.T) {
 	}
 }
 
+func TestCopySlotIDsNeverReturnsNil(t *testing.T) {
+	for _, input := range [][]string{nil, {}} {
+		got := copySlotIDs(input)
+		if got == nil {
+			t.Fatalf("copySlotIDs(%#v) returned nil; want non-nil empty slice", input)
+		}
+		if len(got) != 0 {
+			t.Fatalf("copySlotIDs(%#v) len = %d; want 0", input, len(got))
+		}
+	}
+	src := []string{"slot-a", "slot-b"}
+	got := copySlotIDs(src)
+	got[0] = "changed"
+	if src[0] != "slot-a" {
+		t.Fatalf("copySlotIDs aliased input slice: src=%v got=%v", src, got)
+	}
+}
+
 func TestSingleSlotTransientRetryNotBlockedByCooldown(t *testing.T) {
 	f := newRetryFixture(t, "podgents_single_slot_retry_it")
 	now := time.Now().UTC()

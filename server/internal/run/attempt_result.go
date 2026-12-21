@@ -114,7 +114,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 		}
 	}
 
-	prevAttemptedSlots := append([]string(nil), run.AttemptedSlotIDs...)
+	prevAttemptedSlots := copySlotIDs(run.AttemptedSlotIDs)
 	attemptedSlots, failoverQueued, err := s.evaluateFailoverTx(ctx, tx, m.WorkspaceID, run, attempt, req, failReason, now)
 	if err != nil {
 		return v1.RunResultResponse{}, err
@@ -274,9 +274,15 @@ func (s *Service) updateRunContextOnNonSuccessTx(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
+func copySlotIDs(src []string) []string {
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
 func (s *Service) evaluateFailoverTx(ctx context.Context, tx pgx.Tx, workspaceID string,
 	run Run, attempt Attempt, req v1.RunResultRequest, failReason string, now time.Time) ([]string, bool, error) {
-	attemptedSlots := append([]string(nil), run.AttemptedSlotIDs...)
+	attemptedSlots := copySlotIDs(run.AttemptedSlotIDs)
 	if req.State != v1.AttemptResultFailed {
 		return attemptedSlots, false, nil
 	}
