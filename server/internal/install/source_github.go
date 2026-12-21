@@ -20,6 +20,7 @@ type githubSource struct {
 	repo           string
 	token          string
 	version        string
+	releaseVersion string
 	client         *http.Client
 	downloadClient *http.Client
 	apiBase        string
@@ -104,9 +105,17 @@ func (s *githubSource) cachedRelease() (*githubRelease, error, bool) {
 	return nil, nil, false
 }
 
+func (s *githubSource) tagVersion() string {
+	if tag := strings.TrimSpace(s.releaseVersion); tag != "" {
+		return tag
+	}
+	return strings.TrimSpace(s.version)
+}
+
 func (s *githubSource) fetchRelease(ctx context.Context) (*githubRelease, error) {
 	base := strings.TrimRight(s.apiBase, "/")
-	endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, s.repo, url.PathEscape("v"+s.version))
+	tag := "v" + s.tagVersion()
+	endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/%s", base, s.repo, url.PathEscape(tag))
 	ctx, cancel := context.WithTimeout(ctx, defaultReleaseTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -119,17 +128,29 @@ func (s *githubSource) fetchRelease(ctx context.Context) (*githubRelease, error)
 	}
 	response, err := resolveHTTPClient(s.client).Do(request)
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("install_github_release_failed", "repo", s.repo, "tag", tag, "error", err.Error())
+		}
 		return nil, errUpstream
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode == http.StatusNotFound {
+		if s.logger != nil {
+			s.logger.Warn("install_github_release_not_found", "repo", s.repo, "tag", tag)
+		}
 		return nil, errArtifactUnavailable()
 	}
 	if response.StatusCode != http.StatusOK {
+		if s.logger != nil {
+			s.logger.Warn("install_github_release_failed", "repo", s.repo, "tag", tag, "status", response.StatusCode)
+		}
 		return nil, errUpstream
 	}
 	var release githubRelease
 	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&release); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("install_github_release_invalid", "repo", s.repo, "tag", tag, "error", err.Error())
+		}
 		return nil, errUpstream
 	}
 	return &release, nil

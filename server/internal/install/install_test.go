@@ -1158,6 +1158,154 @@ func TestManifestValidateAcceptsComponentVersionShapes(t *testing.T) {
 	}
 }
 
+func TestHTTPMirrorSourceUsesControlplaneVersionAsReleaseDir(t *testing.T) {
+	artifactBody := []byte("daemon-0.1.0.12-under-release-0.1.0.14")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := Manifest{
+		Version:             "0.1.0.12",
+		ControlplaneVersion: "0.1.0.14",
+		Targets: []ManifestTarget{
+			{OS: "darwin", Arch: "arm64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+			{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+			{OS: "linux", Arch: "arm64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+		},
+	}
+	manifestBody := mustJSON(t, manifest)
+
+	var daemonPathHits, nestedPathHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases/v0.1.0.14/manifest.json", "/pinned/v0.1.0.14/manifest.json":
+			_, _ = w.Write(manifestBody)
+		case "/releases/v0.1.0.14/podgents-agent-0.1.0.12-linux-amd64.tar.gz":
+			_, _ = w.Write(artifactBody)
+		case "/releases/v0.1.0.12/manifest.json":
+			daemonPathHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/pinned/v0.1.0.14/v0.1.0.14/manifest.json":
+			nestedPathHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	svc := New(nil, Options{
+		Version:             "0.1.0.12",
+		ControlplaneVersion: "0.1.0.14",
+		BaseURL:             srv.URL + "/releases",
+		CacheDir:            t.TempDir(),
+		HTTPClient:          srv.Client(),
+	})
+	defer svc.Close()
+
+	gotManifest, err := svc.source.Manifest(context.Background())
+	if err != nil {
+		t.Fatalf("manifest from release tag dir: %v", err)
+	}
+	if gotManifest.Version != "0.1.0.12" || gotManifest.ControlplaneVersion != "0.1.0.14" {
+		t.Fatalf("manifest versions = (%q, %q)", gotManifest.Version, gotManifest.ControlplaneVersion)
+	}
+	target, _ := gotManifest.Target("linux", "amd64")
+	reader, err := svc.source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("artifact open from release tag dir: %v", err)
+	}
+	got, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if string(got) != string(artifactBody) {
+		t.Fatalf("artifact bytes = %q, want %q", got, artifactBody)
+	}
+	if daemonPathHits.Load() != 0 {
+		t.Fatalf("expected 0 daemon-version dir probes, got %d", daemonPathHits.Load())
+	}
+
+	pinnedSvc := New(nil, Options{
+		Version:             "0.1.0.12",
+		ControlplaneVersion: "0.1.0.14",
+		BaseURL:             srv.URL + "/pinned/v0.1.0.14",
+		CacheDir:            t.TempDir(),
+		HTTPClient:          srv.Client(),
+	})
+	defer pinnedSvc.Close()
+	if _, err := pinnedSvc.source.Manifest(context.Background()); err != nil {
+		t.Fatalf("pinned release tag manifest: %v", err)
+	}
+	if nestedPathHits.Load() != 0 {
+		t.Fatalf("expected 0 nested release tag probes, got %d", nestedPathHits.Load())
+	}
+}
+
+func TestGithubSourceUsesControlplaneVersionAsReleaseTag(t *testing.T) {
+	artifactBody := []byte("github-daemon-0.1.0.12-under-release-0.1.0.14")
+	artifactSum := sha256Hex(artifactBody)
+	manifest := Manifest{
+		Version:             "0.1.0.12",
+		ControlplaneVersion: "0.1.0.14",
+		Targets: []ManifestTarget{
+			{OS: "darwin", Arch: "arm64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+			{OS: "linux", Arch: "amd64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+			{OS: "linux", Arch: "arm64", Size: int64(len(artifactBody)), SHA256: artifactSum},
+		},
+	}
+	manifestBody := mustJSON(t, manifest)
+
+	var daemonTagHits atomic.Int32
+	var api *httptest.Server
+	api = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/podgents/podgents/releases/tags/v0.1.0.14":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.1.0.14","assets":[` +
+				`{"name":"manifest.json","size":` + itoa(len(manifestBody)) + `,"url":"` + api.URL + `/assets/1"},` +
+				`{"name":"podgents-agent-0.1.0.12-linux-amd64.tar.gz","size":` + itoa(len(artifactBody)) + `,"url":"` + api.URL + `/assets/2"}` +
+				`]}`))
+		case "/repos/podgents/podgents/releases/tags/v0.1.0.12":
+			daemonTagHits.Add(1)
+			w.WriteHeader(http.StatusNotFound)
+		case "/assets/1":
+			_, _ = w.Write(manifestBody)
+		case "/assets/2":
+			_, _ = w.Write(artifactBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+
+	svc := New(nil, Options{
+		Version:             "0.1.0.12",
+		ControlplaneVersion: "0.1.0.14",
+		GitHubRepo:          "podgents/podgents",
+		CacheDir:            t.TempDir(),
+		HTTPClient:          api.Client(),
+	})
+	defer svc.Close()
+	source := svc.source.(*githubSource)
+	source.apiBase = api.URL
+
+	gotManifest, err := source.Manifest(context.Background())
+	if err != nil {
+		t.Fatalf("github manifest from release tag: %v", err)
+	}
+	if gotManifest.Version != "0.1.0.12" || gotManifest.ControlplaneVersion != "0.1.0.14" {
+		t.Fatalf("manifest versions = (%q, %q)", gotManifest.Version, gotManifest.ControlplaneVersion)
+	}
+	target, _ := gotManifest.Target("linux", "amd64")
+	reader, err := source.Open(context.Background(), target)
+	if err != nil {
+		t.Fatalf("github artifact open: %v", err)
+	}
+	got, _ := io.ReadAll(reader)
+	_ = reader.Close()
+	if string(got) != string(artifactBody) {
+		t.Fatalf("artifact bytes = %q, want %q", got, artifactBody)
+	}
+	if daemonTagHits.Load() != 0 {
+		t.Fatalf("expected 0 daemon-version tag probes, got %d", daemonTagHits.Load())
+	}
+}
+
 func TestInstallScriptIsSelfContained(t *testing.T) {
 	script, err := InstallScript()
 	if err != nil {
