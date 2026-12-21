@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.1.0.14] - 2026-12-21 — controlplane
+
+### Changed
+
+- Optimized HTTP hot paths, authentication caching, SSE fanout, and database queries across modularized control-plane domain packages.
+- Deduplicated the bundled `podgents` daemon binary in the container image and streamlined release archive packaging.
+
+### Fixed
+
+- Resolved symlinks when indexing static web assets so symlinked web directories serve reliably.
+- Ensured the async event publisher drains cleanly on server shutdown.
+- Fixed bot virtual-desktop route middleware, observer lifecycle locking, cache invalidation races, regex validation, batch fallback handling, UUID lookup, and transaction error paths.
+
+## [0.1.0.13] - 2026-12-21 — web
+
+### Added
+
+- Opened automation run topics directly inside the side topic drawer.
+- Surfaced the runtime plan dock in free-mode topics.
+
+### Changed
+
+- Slimmed the web bundle with native Mermaid rendering and Lightbox viewing, dynamic locale loading, lazy console shell loading, and precompressed static assets.
+- Added SSE event batching and modularized UI components, API clients, and stylesheets.
+
+### Fixed
+
+- Kept human message bubbles full width when rendering rich blocks and prevented rich form and key-value block overflow in narrow cards.
+- Hardened native Mermaid sanitization, Lightbox gestures, async chunk handling, runtime platform filtering, stage batch ordering, and API edge cases.
+
+## [0.1.0.12] - 2026-12-21 — daemon
+
+### Changed
+
+- Replaced `categraf` with a native metrics collection engine and pruned unused `categraf` and Prometheus transitive dependencies.
+- Migrated CLI command handlers to a declarative spec engine with faster routing.
+
+### Fixed
+
+- Bounded RESP reads, preserved routing labels, guarded pooled body reuse, and fixed glob and ping edge cases in daemon metrics.
+- Isolated CLI HTTP request bodies, preserved cancellation error details, and properly appended repeatable flags.
+
+## [0.1.0-12] - 2026-12-21 — desktop
+
+### Added
+
+- Added close-to-background behavior for the main window with system tray support.
+- Configured the Windows desktop app to launch with administrator privileges by default.
+
+### Changed
+
+- Modularized desktop main and renderer code, trimmed runtime packaging, and bundled `podgents` daemon `0.1.0.12`.
+
+### Fixed
+
+- Hardened runtime platform filtering and stage batch ordering edge cases.
+
 ## [0.1.0.13] - 2026-12-16 — controlplane
 
 ### Changed
