@@ -118,7 +118,7 @@ var descriptors = []Descriptor{
 		ProjectSkills: []string{".github", "skills"}, UserSkills: []string{".copilot", "skills"},
 	},
 	{
-		Tool: OpenCode, Binary: "opencode", DisplayName: "OpenCode", Protocol: ProtocolOpenCode, LaunchArgs: []string{"run", "--format", "json", "--dangerously-skip-permissions"},
+		Tool: OpenCode, Binary: "opencode", DisplayName: "OpenCode", Protocol: ProtocolOpenCode, LaunchArgs: []string{"run", "--format", "json", "--auto"},
 		ProjectSkills: []string{".opencode", "skills"}, UserSkills: []string{".config", "opencode", "skills"},
 	},
 	{

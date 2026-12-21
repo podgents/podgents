@@ -33,7 +33,8 @@ var opencodeBlockedArgs = map[string]int{
 	"run": 0, "--format": 1,
 	"--session": 1, "-s": 1,
 	"--continue": 0, "-c": 0,
-	"--dir": 1,
+	"--dir":  1,
+	"--auto": 0, "--dangerously-skip-permissions": 0,
 }
 
 func (a opencodeAdapter) command(req Request, sessionID string, resume bool, binary string) ([]string, error) {

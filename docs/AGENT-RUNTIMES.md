@@ -114,8 +114,8 @@ row here.
 
 ### OpenCode NDJSON (OpenCode, DevEco, CodeArts)
 
-- Start: `run --format json`; approval flags vary per tool (`--dangerously-skip-permissions` or
-  `--auto`).
+- Start: `run --format json`; OpenCode and CodeArts pass `--auto`, while DevEco passes
+  `--dangerously-skip-permissions`.
 - OpenCode and DevEco read MCP configuration from `OPENCODE_CONFIG_CONTENT`, not from disk.
 - Options: `--session`, `--model`.
 - Events: `step_start`, `text`, `tool_use` (`part.callID`, falling back to `part.id` on v2), `step_finish`, `error` (`error.data.message`, falling back to `error.message` on v2).

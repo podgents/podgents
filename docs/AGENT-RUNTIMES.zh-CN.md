@@ -107,7 +107,7 @@
 
 ### OpenCode NDJSON（OpenCode / DevEco / CodeArts）
 
-- 启动：`run --format json`，权限参数按工具取 `--dangerously-skip-permissions` 或 `--auto`。
+- 启动：`run --format json`，OpenCode 与 CodeArts 传 `--auto`，DevEco 传 `--dangerously-skip-permissions`。
 - 注意 OpenCode 与 DevEco 的 MCP 配置走 `OPENCODE_CONFIG_CONTENT` 环境变量，不落盘。
 - 选项：`--session`、`--model`。
 - 事件：`step_start`、`text`、`tool_use`（取 `part.callID`，v2 回退 `part.id`）、`step_finish`、`error`（取 `error.data.message`，v2 回退 `error.message`）。
