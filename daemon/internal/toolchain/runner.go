@@ -2,6 +2,7 @@ package toolchain
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -413,12 +414,66 @@ func (r *Registry) start(ctx context.Context, tool tools.Tool, req Request, sess
 	return run, nil
 }
 
+const (
+	streamLineReadBufferSize = 64 * 1024
+	maxStdoutLineBytes       = 16 * 1024 * 1024
+	maxStderrLineBytes       = 1 * 1024 * 1024
+)
+
+// scanLinesDrained reads r line by line and drains lines exceeding maxBytes to the next newline
+// so oversized outputs never stop pipe consumption or deadlock the child process.
+func scanLinesDrained(r io.Reader, maxBytes int, onLine func(line string, truncated bool)) {
+	reader := bufio.NewReaderSize(r, streamLineReadBufferSize)
+	var buf bytes.Buffer
+	for {
+		buf.Reset()
+		truncated := false
+		eof := false
+		for {
+			frag, err := reader.ReadSlice('\n')
+			if len(frag) > 0 {
+				if err == nil {
+					frag = bytes.TrimRight(frag, "\r\n")
+				}
+				if !truncated {
+					remaining := maxBytes - buf.Len()
+					if len(frag) <= remaining {
+						_, _ = buf.Write(frag)
+					} else {
+						if remaining > 0 {
+							_, _ = buf.Write(frag[:remaining])
+						}
+						truncated = true
+					}
+				}
+			}
+			if err == nil {
+				break
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			eof = true
+			break
+		}
+		if eof && buf.Len() == 0 && !truncated {
+			return
+		}
+		line := strings.TrimSuffix(buf.String(), "\r")
+		onLine(line, truncated)
+		if eof {
+			return
+		}
+	}
+}
+
 // consume parses tool output line by line; raw lines go only to the local log.
 func (r *Run) consume(stdout io.Reader, adapter Adapter) {
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	for scanner.Scan() {
-		line := scanner.Text()
+	scanLinesDrained(stdout, maxStdoutLineBytes, func(line string, truncated bool) {
+		if truncated {
+			r.logLine("stdout", fmt.Sprintf("[truncated line > %d bytes]", maxStdoutLineBytes))
+			return
+		}
 		r.logLine("stdout", line)
 		for _, event := range adapter.parse(line, r) {
 			if event.At.IsZero() {
@@ -426,7 +481,7 @@ func (r *Run) consume(stdout io.Reader, adapter Adapter) {
 			}
 			r.emit(event)
 		}
-	}
+	})
 }
 
 // stderrParser is optionally implemented by adapters that extract specific structured signals from stderr.
@@ -435,11 +490,12 @@ type stderrParser interface {
 }
 
 func (r *Run) consumeStderr(stderr io.Reader, adapter Adapter) {
-	scanner := bufio.NewScanner(stderr)
-	scanner.Buffer(make([]byte, 64*1024), 1*1024*1024)
 	parser, hasParser := adapter.(stderrParser)
-	for scanner.Scan() {
-		line := scanner.Text()
+	scanLinesDrained(stderr, maxStderrLineBytes, func(line string, truncated bool) {
+		if truncated {
+			r.logLine("stderr", fmt.Sprintf("[truncated line > %d bytes]", maxStderrLineBytes))
+			return
+		}
 		r.logLine("stderr", line)
 		if hasParser {
 			for _, event := range parser.parseStderr(line, r) {
@@ -455,7 +511,7 @@ func (r *Run) consumeStderr(stderr io.Reader, adapter Adapter) {
 			r.state.stderr.WriteString("\n")
 		}
 		r.mu.Unlock()
-	}
+	})
 }
 
 func (r *Run) logLine(stream, line string) {
