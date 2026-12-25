@@ -117,6 +117,10 @@ func (d *Detector) discoverModels(ctx context.Context, tool Tool, path, help str
 				models = parseCommandCodeModelList(output)
 			}
 		}
+	case Crush:
+		if descriptor, ok := Describe(tool); ok && len(descriptor.LaunchArgs) > 0 {
+			models = d.discoverACPModelsWithOptions(ctx, path, descriptor.LaunchArgs, true)
+		}
 	default:
 		if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP && len(descriptor.LaunchArgs) > 0 {
 			models = d.discoverACPModels(ctx, path, descriptor.LaunchArgs)
@@ -270,6 +274,10 @@ const acpDiscoveryTimeout = 6 * time.Second
 // discoverACPModels probes an ACP v1 runtime via `initialize` + `session/new` to read
 // `result.models.availableModels`. Returns nil if the tool does not report models or times out.
 func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArgs []string) []ModelOption {
+	return d.discoverACPModelsWithOptions(ctx, path, launchArgs, false)
+}
+
+func (d *Detector) discoverACPModelsWithOptions(ctx context.Context, path string, launchArgs []string, scopeThinkingToCurrent bool) []ModelOption {
 	if d.RunRPC == nil || len(launchArgs) == 0 {
 		return nil
 	}
@@ -284,7 +292,7 @@ func (d *Detector) discoverACPModels(ctx context.Context, path string, launchArg
 	if err != nil && strings.TrimSpace(output) == "" {
 		return nil
 	}
-	return parseACPModelCatalog(output)
+	return parseACPModelCatalogWithOptions(output, scopeThinkingToCurrent)
 }
 
 // acpConfigSelectChoice accepts both flat ACP select options and nested option groups.
@@ -334,10 +342,15 @@ func isACPThinkingConfigOption(id, category string) bool {
 }
 
 func parseACPModelCatalog(output string) []ModelOption {
+	return parseACPModelCatalogWithOptions(output, false)
+}
+
+func parseACPModelCatalogWithOptions(output string, scopeThinkingToCurrent bool) []ModelOption {
 	models := make([]ModelOption, 0, 8)
 	seen := map[string]bool{}
 	var thinkingLevels []string
 	defaultThinking := ""
+	currentModelID := ""
 	addModel := func(rawID, rawName, rawLabel string) {
 		id := strings.TrimSpace(rawID)
 		if id == "" || seen[id] {
@@ -394,6 +407,9 @@ func parseACPModelCatalog(output string) []ModelOption {
 			choices := flattenACPConfigChoices(opt.Options)
 			switch {
 			case isACPModelConfigOption(opt.ID, opt.Category):
+				if cur := strings.TrimSpace(opt.CurrentValue); cur != "" && currentModelID == "" {
+					currentModelID = cur
+				}
 				for _, choice := range choices {
 					id := strings.TrimSpace(choice.Value)
 					if id == "" {
@@ -422,6 +438,9 @@ func parseACPModelCatalog(output string) []ModelOption {
 	}
 	if len(thinkingLevels) > 0 {
 		for i := range models {
+			if scopeThinkingToCurrent && models[i].ID != currentModelID {
+				continue
+			}
 			if len(models[i].ThinkingLevels) == 0 {
 				models[i].ThinkingLevels = append([]string{}, thinkingLevels...)
 			}

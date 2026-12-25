@@ -202,7 +202,7 @@ row here.
   Login state is probed via ACP `_auth/status`; dynamic model and thinking switching is disabled
   because upstream `session/set_config_option` persists to the user's global Vibe config.
 - Crush: `crush acp --yolo` (v1.2.0+); supports `session/resume` (with `session/load` fallback),
-  serialized `session/set_config_option` (`model` and `reasoning_effort`), HTTP/SSE `mcpServers`
+  serialized `session/set_config_option` (`model` and `reasoning_effort`), HTTP `mcpServers`
   injection, `usage_update` context occupancy, user MCP discovery in `~/.config/crush/crush.json`,
   and skills in `.crush/skills` / `~/.config/crush/skills`. Login state is probed via ACP
   `initialize` (`authMethods` omits `crush-login` once a provider is configured); model catalog

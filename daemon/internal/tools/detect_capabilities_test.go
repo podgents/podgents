@@ -515,7 +515,7 @@ func TestDetectCrushCapabilitiesAuthAndModels(t *testing.T) {
 		if len(reqs) == 2 && strings.Contains(reqs[1], `"session/new"`) {
 			return strings.Join([]string{
 				`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[]}}`,
-				`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4","options":[{"value":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`,
+				`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4","options":[{"value":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"},{"value":"openai/gpt-4o","name":"GPT-4o"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`,
 			}, "\n"), nil
 		}
 		return "", nil
@@ -538,8 +538,11 @@ func TestDetectCrushCapabilitiesAuthAndModels(t *testing.T) {
 	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
 		t.Fatalf("crush capability append_input = %q, want unsupported", status)
 	}
-	if len(detection.Models) != 1 || detection.Models[0].ID != "anthropic/claude-sonnet-4" || len(detection.Models[0].ThinkingLevels) != 3 {
-		t.Fatalf("crush models = %+v, want 1 model with 3 reasoning levels", detection.Models)
+	if len(detection.Models) != 2 || detection.Models[0].ID != "anthropic/claude-sonnet-4" || len(detection.Models[0].ThinkingLevels) != 3 {
+		t.Fatalf("crush models = %+v, want active model with 3 reasoning levels", detection.Models)
+	}
+	if detection.Models[1].ID != "openai/gpt-4o" || len(detection.Models[1].ThinkingLevels) != 0 {
+		t.Fatalf("crush non-active model must not inherit active model thinking levels, got %+v", detection.Models[1])
 	}
 
 	// Older Crush without acp subcommand must report unsupported capabilities.

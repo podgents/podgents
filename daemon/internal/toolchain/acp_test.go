@@ -1040,11 +1040,14 @@ done
 
 func TestCrushACPResumeConfigAndUsage(t *testing.T) {
 	adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
-	cmd, err := adapter.command(Request{Dir: "/work", ExtraArgs: []string{"acp", "--debug"}}, "", false, "crush")
+	cmd, err := adapter.command(Request{
+		Dir:       "/work",
+		ExtraArgs: []string{"acp", "-y", "--yolo", "-yy", "--yolo=true", "--sysadmin", "--normal", "-dy", "--debug"},
+	}, "", false, "crush")
 	if err != nil {
 		t.Fatalf("command() error = %v", err)
 	}
-	wantCmd := []string{"crush", "acp", "--yolo", "--debug"}
+	wantCmd := []string{"crush", "acp", "--yolo", "-d", "--debug"}
 	if strings.Join(cmd, "\x00") != strings.Join(wantCmd, "\x00") {
 		t.Fatalf("command() = %v, want %v", cmd, wantCmd)
 	}
@@ -1077,7 +1080,7 @@ func TestCrushACPResumeConfigAndUsage(t *testing.T) {
 		t.Fatalf("unexpected model config params: %v", params)
 	}
 
-	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}`, run)
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4"},{"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`, run)
 	frames = parseACPOutput(t, stdin.String())
 	if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
 		t.Fatalf("expected serialized reasoning_effort config option, got %v", frames)
@@ -1101,6 +1104,88 @@ func TestCrushACPResumeConfigAndUsage(t *testing.T) {
 	}
 	if run.state.lastContextTokens != 4200 || run.state.contextWindow != 200000 {
 		t.Fatalf("context occupancy = %d/%d, want 4200/200000", run.state.lastContextTokens, run.state.contextWindow)
+	}
+}
+
+func TestCrushACPModelSwitchThinkingLevels(t *testing.T) {
+	t.Run("dispatches reasoning_effort from switched model even when initial model had none", func(t *testing.T) {
+		adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
+		var stdin bytes.Buffer
+		run := newTestRun()
+		adapter.prepareSession(Request{
+			Dir:           "/work",
+			Model:         "anthropic/claude-sonnet-4",
+			ThinkingLevel: "high",
+		}, "", false, run)
+
+		if err := adapter.writeSessionInitial(run, &stdin, "solve this"); err != nil {
+			t.Fatalf("writeSessionInitial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		// Initial active model has no reasoning_effort option.
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1","configOptions":[{"id":"model","category":"model","currentValue":"openai/gpt-4o","options":[{"value":"openai/gpt-4o"},{"value":"anthropic/claude-sonnet-4"}]}]}}`, run)
+		// Switching to target model reveals reasoning_effort options.
+		adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4"},{"id":"reasoning_effort","category":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}}`, run)
+		frames := parseACPOutput(t, stdin.String())
+		if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
+			t.Fatalf("expected reasoning_effort after model switch, got %v", frames)
+		}
+		params, _ := frames[3]["params"].(map[string]any)
+		if params["configId"] != "reasoning_effort" || params["value"] != "high" {
+			t.Fatalf("unexpected reasoning_effort params: %v", params)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"configOptions":[]}}`, run)
+		frames = parseACPOutput(t, stdin.String())
+		if len(frames) != 5 || frames[4]["method"] != "session/prompt" {
+			t.Fatalf("expected session/prompt after reasoning_effort, got %v", frames)
+		}
+	})
+
+	t.Run("fails when switched model does not support requested reasoning_effort", func(t *testing.T) {
+		adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
+		var stdin bytes.Buffer
+		run := newTestRun()
+		adapter.prepareSession(Request{
+			Dir:           "/work",
+			Model:         "openai/gpt-4o",
+			ThinkingLevel: "high",
+		}, "", false, run)
+
+		if err := adapter.writeSessionInitial(run, &stdin, "solve this"); err != nil {
+			t.Fatalf("writeSessionInitial: %v", err)
+		}
+		adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+		adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-2","configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4"},{"id":"reasoning_effort","category":"thought_level","options":[{"value":"low"},{"value":"high"}]}]}}`, run)
+		events := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"openai/gpt-4o"}]}}`, run)
+		if len(events) != 1 || events[0].Kind != EventError || !strings.Contains(events[0].Error, "unsupported thinking level") {
+			t.Fatalf("expected unsupported thinking level error, got %+v", events)
+		}
+		frames := parseACPOutput(t, stdin.String())
+		for _, frame := range frames {
+			if frame["method"] == "session/prompt" {
+				t.Fatalf("must not send session/prompt after unsupported thinking level: %v", frames)
+			}
+		}
+	})
+}
+
+func TestCrushACPStopReasonIncomplete(t *testing.T) {
+	for _, reason := range []string{"max_tokens", "max_turn_requests"} {
+		t.Run(reason, func(t *testing.T) {
+			adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
+			var stdin bytes.Buffer
+			run := newTestRun()
+			adapter.prepareSession(Request{Dir: "/work"}, "", false, run)
+			if err := adapter.writeSessionInitial(run, &stdin, "write code"); err != nil {
+				t.Fatalf("writeSessionInitial: %v", err)
+			}
+			adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+			adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-stop"}}`, run)
+			events := adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"stopReason":"`+reason+`"}}`, run)
+			if len(events) != 1 || events[0].Kind != EventError || !strings.Contains(events[0].Error, reason) {
+				t.Fatalf("stopReason %q produced %+v, want EventError preserving reason", reason, events)
+			}
+		})
 	}
 }
 

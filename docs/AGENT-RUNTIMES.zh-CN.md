@@ -185,7 +185,7 @@
   `usage_update` 以及 `.vibe/skills` / `~/.vibe/skills` 技能目录；登录态通过 ACP `_auth/status` 探测；
   因上游 `session/set_config_option` 会改写用户全局默认配置，暂不开放动态模型与思考档位切换。
 - Crush：`crush acp --yolo`（v1.2.0+），支持 `session/resume`（失败回退 `session/load`）、串行
-  `session/set_config_option`（`model` / `reasoning_effort`）、HTTP/SSE `mcpServers` 注入、
+  `session/set_config_option`（`model` / `reasoning_effort`）、HTTP `mcpServers` 注入、
   `usage_update` 上下文用量、`~/.config/crush/crush.json` 本机 MCP 发现以及 `.crush/skills` /
   `~/.config/crush/skills` 技能目录；登录态通过 ACP `initialize` 的 `authMethods` 探测（已配置提供方时不含
   `crush-login`），模型目录通过 ACP `session/new` `configOptions` 探测。

@@ -45,6 +45,45 @@ var acpBlockedArgs = map[string]int{
 	"stdio": 0,
 }
 
+var crushACPBlockedArgs = map[string]int{
+	"--acp":      0,
+	"acp":        0,
+	"stdio":      0,
+	"--yolo":     0,
+	"-y":         0,
+	"--sysadmin": 0,
+	"--normal":   0,
+}
+
+// filterCrushExtraArgs strips ACP subcommand args and Crush permission flags (including short-flag
+// clusters containing -y such as -yy) so user launch_args cannot escalate --yolo to sysadmin mode
+// or conflict with mutually exclusive permission flags.
+func filterCrushExtraArgs(extra []string) []string {
+	filtered := filterExtraArgs(extra, crushACPBlockedArgs)
+	out := make([]string, 0, len(filtered))
+	for _, arg := range filtered {
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 1 {
+			flags := arg[1:]
+			if eq := strings.IndexByte(flags, '='); eq >= 0 {
+				flags = flags[:eq]
+			}
+			if strings.ContainsRune(flags, 'y') {
+				cleaned := strings.ReplaceAll(flags, "y", "")
+				if cleaned == "" {
+					continue
+				}
+				if eq := strings.IndexByte(arg, '='); eq >= 0 {
+					arg = "-" + cleaned + arg[eq:]
+				} else {
+					arg = "-" + cleaned
+				}
+			}
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 var antigravityACPBlockedArgs = map[string]int{
 	"acp": 0, "--acp": 0, "--stdio": 0,
 	"--add-dir": 1, "--dangerously-skip-permissions": 0,
@@ -73,6 +112,11 @@ func (a acpAdapter) command(req Request, sessionID string, resume bool, binary s
 			args = append(args, "--add-dir", dir)
 		}
 		args = append(args, filterExtraArgs(req.ExtraArgs, antigravityACPBlockedArgs)...)
+		return append([]string{binary}, args...), nil
+	}
+	if a.tool == tools.Crush {
+		args := append([]string{}, a.args...)
+		args = append(args, filterCrushExtraArgs(req.ExtraArgs)...)
 		return append([]string{binary}, args...), nil
 	}
 	extra := filterExtraArgs(req.ExtraArgs, acpBlockedArgs)
@@ -147,16 +191,17 @@ type acpSession struct {
 	inflight map[int64]acpInflightRequest
 	// queue holds pending inputs; once the session exists they are sent in
 	// order as session/prompt.
-	queue            []string
-	pendingConfigs   []acpConfigCall
-	awaitingConfig   bool
-	hasModelCatalog  bool
-	activePrompts    int
-	promptUsageSeen  bool
-	sessionID        string
-	replayingHistory bool
-	triedAltResume   bool
-	finished         bool
+	queue                []string
+	pendingConfigs       []acpConfigCall
+	pendingCrushThinking string
+	awaitingConfig       bool
+	hasModelCatalog      bool
+	activePrompts        int
+	promptUsageSeen      bool
+	sessionID            string
+	replayingHistory     bool
+	triedAltResume       bool
+	finished             bool
 }
 
 // writeSessionInitial sends initialize and queues this turn's prompt.
