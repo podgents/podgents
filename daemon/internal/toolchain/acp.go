@@ -56,28 +56,61 @@ var crushACPBlockedArgs = map[string]int{
 }
 
 // filterCrushExtraArgs strips ACP subcommand args and Crush permission flags (including short-flag
-// clusters containing -y such as -yy) so user launch_args cannot escalate --yolo to sysadmin mode
-// or conflict with mutually exclusive permission flags.
+// clusters containing -y such as -yy or -dy) so user launch_args cannot escalate --yolo to sysadmin
+// mode or conflict with mutually exclusive permission flags, while preserving flag values verbatim
+// (e.g. -D/tmp/mydata, -Hhttp://myhost:8080).
 func filterCrushExtraArgs(extra []string) []string {
-	filtered := filterExtraArgs(extra, crushACPBlockedArgs)
-	out := make([]string, 0, len(filtered))
-	for _, arg := range filtered {
-		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 1 {
-			flags := arg[1:]
-			if eq := strings.IndexByte(flags, '='); eq >= 0 {
-				flags = flags[:eq]
-			}
-			if strings.ContainsRune(flags, 'y') {
-				cleaned := strings.ReplaceAll(flags, "y", "")
-				if cleaned == "" {
+	if len(extra) == 0 {
+		return extra
+	}
+	out := make([]string, 0, len(extra))
+	afterTerminator := false
+	for _, arg := range extra {
+		if afterTerminator {
+			out = append(out, arg)
+			continue
+		}
+		if arg == "--" {
+			afterTerminator = true
+			out = append(out, arg)
+			continue
+		}
+		if _, blocked := crushACPBlockedArgs[arg]; blocked {
+			continue
+		}
+		if strings.HasPrefix(arg, "--") {
+			if eq := strings.IndexByte(arg, '='); eq > 0 {
+				if _, blocked := crushACPBlockedArgs[arg[:eq]]; blocked {
 					continue
 				}
-				if eq := strings.IndexByte(arg, '='); eq >= 0 {
-					arg = "-" + cleaned + arg[eq:]
-				} else {
-					arg = "-" + cleaned
+			}
+			out = append(out, arg)
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			var kept strings.Builder
+			for i := 1; i < len(arg); i++ {
+				ch := arg[i]
+				switch ch {
+				case 'y':
+					// Drop -y from short-flag position; stop if an attached =value follows.
+					if i+1 < len(arg) && arg[i+1] == '=' {
+						i = len(arg)
+					}
+				case 'd', 'h', 'v':
+					// Known boolean short flags in Crush; keep and continue scanning cluster.
+					kept.WriteByte(ch)
+				default:
+					// Any other short flag (such as -D, -H, -c) may take the rest of the token as its value.
+					kept.WriteString(arg[i:])
+					i = len(arg)
 				}
 			}
+			if kept.Len() == 0 {
+				continue
+			}
+			out = append(out, "-"+kept.String())
+			continue
 		}
 		out = append(out, arg)
 	}

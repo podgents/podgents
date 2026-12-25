@@ -1041,13 +1041,16 @@ done
 func TestCrushACPResumeConfigAndUsage(t *testing.T) {
 	adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
 	cmd, err := adapter.command(Request{
-		Dir:       "/work",
-		ExtraArgs: []string{"acp", "-y", "--yolo", "-yy", "--yolo=true", "--sysadmin", "--normal", "-dy", "--debug"},
+		Dir: "/work",
+		ExtraArgs: []string{
+			"acp", "-y", "--yolo", "-yy", "--yolo=true", "--sysadmin", "--normal",
+			"-dy", "-D/tmp/mydata", "-D", "/tmp/other-y", "-Hhttp://myhost:8080", "-yD/tmp/y2", "--debug",
+		},
 	}, "", false, "crush")
 	if err != nil {
 		t.Fatalf("command() error = %v", err)
 	}
-	wantCmd := []string{"crush", "acp", "--yolo", "-d", "--debug"}
+	wantCmd := []string{"crush", "acp", "--yolo", "-d", "-D/tmp/mydata", "-D", "/tmp/other-y", "-Hhttp://myhost:8080", "-D/tmp/y2", "--debug"}
 	if strings.Join(cmd, "\x00") != strings.Join(wantCmd, "\x00") {
 		t.Fatalf("command() = %v, want %v", cmd, wantCmd)
 	}
