@@ -49,12 +49,12 @@ const C = "web/src/docs/content.ts";
 export const DOC_PAGES: DocPage[] = [
   doc("overview", "getting-started", "README.md",
     ["认识 PodGents", "Introduction to PodGents"],
-    ["把 Claude Code、Codex、Gemini 等 31+ 编程助手请进同一个自部署工作空间，一起讨论、写代码、过审批、发上线。", "Turn your coding agents into a team that ships—bring 31+ coding CLIs into one self-hosted workspace."], [
+    ["把 Claude Code、Codex、Gemini 等 32+ 编程助手请进同一个自部署工作空间，一起讨论、写代码、过审批、发上线。", "Turn your coding agents into a team that ships—bring 32+ coding CLIs into one self-hosted workspace."], [
     h2("什么是 PodGents", "What is PodGents?"),
     p("**PodGents** 是一个基于 **Apache-2.0 + PodGents 自有附加协议**（Source-Available）发布的自部署多 Agent 协作工作空间——**把散落的 AI 编程助手，变成一支并肩交付的团队。**", "**PodGents** is a source-available, self-hosted multi-agent workspace licensed under **Apache-2.0 + PodGents Additional Conditions**—built to **turn your coding agents into a team that ships.**"),
     ul(
       ["**以话题承载人与多 Agent 协作**：支持指定 `@` 发言、自由讨论、子话题并行拆解、可复用工作群与多步自动化流程。", "**Topics designed for multi-agent work**: Directed `@mention` or Free Discussion, branchable subtopics with parent writeback, reusable Work Groups, and multi-step Automations."],
-      ["**原生接入 31+ 种 Agent CLI**：通过本机 Daemon、桌面端内置本地运行时或控制端官方运行时执行，支持多槽位运行时池与配额感知故障转移。", "**31+ native Agent CLI runtimes**: Run on your own machines via `podgents daemon`, the Desktop App's local runtime, or the built-in Official Runtime—with Runtime Pools and quota-aware failover."],
+      ["**原生接入 32+ 种 Agent CLI**：通过本机 Daemon、桌面端内置本地运行时或控制端官方运行时执行，支持多槽位运行时池与配额感知故障转移。", "**32+ native Agent CLI runtimes**: Run on your own machines via `podgents daemon`, the Desktop App's local runtime, or the built-in Official Runtime—with Runtime Pools and quota-aware failover."],
       ["**权限跟随发起人**：公开共享 Agent 只共享使用资格，不共享创建者凭据；高危操作通过绑定目标与参数的**单次提权卡片**临时放行。", "**Invoker-scoped zero-trust permissions**: Public agents never share the creator's credentials. High-impact actions send an inline **Single-Use Elevation** approval card bound to the exact target and parameters."],
       ["**从 Git 提交到多集群 Pod**：固定 Commit 构建镜像、按环境版本化管理配置与信封加密密钥、多集群滚动发布、配置快照一键回滚。", "**Git commit to multi-cluster Pods**: Commit-pinned container builds, per-environment config snapshots, envelope-encrypted secrets, cross-env diff sync, and snapshot rollbacks."],
       ["**免开端口 SSH 与全栈可观测**：走现有 HTTPS 端口的 WebSocket SSH 网关、自定义控制台桌面、Prometheus 兼容监控与告警规则。", "**Zero-port SSH & full observability**: WebSocket SSH over your existing HTTPS port, customizable Console Desktop, Prometheus-compatible metrics, alerting, and Token usage analytics."]),
@@ -80,7 +80,7 @@ export const DOC_PAGES: DocPage[] = [
     code("bash", "PODGENTS_PUBLIC_URL=https://podgents.com\nPODGENTS_POSTGRES_PASSWORD=$(openssl rand -base64 24)\nPODGENTS_SECRET_ENCRYPTION_KEY=$(openssl rand -base64 32)\nPODGENTS_SITE_ICP_NUMBER=\nPODGENTS_SITE_ICP_URL=https://beian.miit.gov.cn/"),
     code("bash", "./scripts/self-hosted.sh up\nmake self-hosted-status"),
     h2("2. 接入你的第一台机器", "2. Enroll Your First Machine"),
-    p("在 **基础设施 → 机器** 生成一次性接入令牌（默认 30 分钟有效），在目标机器执行（Daemon 自动探测 31+ CLI、模型与本机 Skills/MCP）：", "Open **Infrastructure → Machines** to generate a 30m connect token and run on the target machine (Daemon auto-probes 31+ CLIs, models, Skills, and MCP):"),
+    p("在 **基础设施 → 机器** 生成一次性接入令牌（默认 30 分钟有效），在目标机器执行（Daemon 自动探测 32+ CLI、模型与本机 Skills/MCP）：", "Open **Infrastructure → Machines** to generate a 30m connect token and run on the target machine (Daemon auto-probes 32+ CLIs, models, Skills, and MCP):"),
     code("bash", "podgents daemon enroll --server https://podgents.com --token <connect-token>\npodgents daemon service install --managed\npodgents daemon tools --output=json"),
     h2("3. 安装桌面客户端（可选）", "3. Install PodGents Desktop (optional)"),
     p("Windows 与 Linux 安装包可在 [dl.podgents.com/desktop](https://dl.podgents.com/desktop) 获取；Apple Silicon macOS 可从源码本地构建（需 Go 1.26+ 与 Node.js 22.12+）：", "Download Windows/Linux installers at [dl.podgents.com/desktop](https://dl.podgents.com/desktop); on Apple Silicon macOS build locally from source (Go 1.26+ & Node.js 22.12+):"),
@@ -177,15 +177,15 @@ export const DOC_PAGES: DocPage[] = [
   ]),
 
   doc("runtimes", "runtimes", "docs/AGENT-RUNTIMES.md",
-    ["31+ Agent 运行时与运行时池", "31+ Agent Runtimes & Runtime Pool"],
-    ["原生结构化协议支持清单、五种运行时池调度策略与跨工具自动故障转移。", "Complete native protocol matrix for 31 CLIs, five Runtime Pool schedulers, and automatic failover."], [
-    h2("支持的 31 种 Agent CLI", "31 Native Agent CLI Integrations"),
+    ["32+ Agent 运行时与运行时池", "32+ Agent Runtimes & Runtime Pool"],
+    ["原生结构化协议支持清单、五种运行时池调度策略与跨工具自动故障转移。", "Complete native protocol matrix for 32 CLIs, five Runtime Pool schedulers, and automatic failover."], [
+    h2("支持的 32 种 Agent CLI", "32 Native Agent CLI Integrations"),
     p("PodGents 对接各 CLI 原生结构化协议而非终端屏幕抓取，精准提取工具调用、思考过程、Token 用量与会话恢复标识：", "Rather than fragile PTY scraping, PodGents speaks native structured protocols to capture tool invocations, thinking frames, token usage, and session resume IDs:"),
     tbl([["执行协议", "Protocol"], ["支持的 CLI 工具", "Supported CLIs"]], [
       ["**Claude `stream-json`**", "Claude Code (`claude`), CodeBuddy Code (`codebuddy`), Qoder CLI (`qodercli`), Qoder CN CLI (`qoderclicn`), Qwen Code (`qwen`)"],
       ["**Codex `app-server`**", "OpenAI Codex (`codex`)"],
       ["**Pi RPC**", ["Pi (`pi`) — 同时内置于控制端官方运行时与桌面端本地运行时", "Pi (`pi`) — also bundled in both the control plane and Desktop app"]],
-      ["**ACP v1**", "Gemini CLI (`gemini`), Antigravity (`agy`), Kimi Code CLI (`kimi`), Hermes (`hermes`), Reasonix (`reasonix`), Kiro CLI (`kiro-cli`), TRAE CLI (`traecli`), Grok Build CLI (`grok`), QwenPaw (`qwenpaw`), MiniMax Code (`mcode`), DimCode (`dim`), ZeroClaw (`zeroclaw`), Cline CLI (`cline`), Kilo Code CLI (`kilo`), Goose (`goose`), Command Code (`command-code`), Mistral Vibe (`vibe-acp`)"],
+      ["**ACP v1**", "Gemini CLI (`gemini`), Antigravity (`agy`), Kimi Code CLI (`kimi`), Hermes (`hermes`), Reasonix (`reasonix`), Kiro CLI (`kiro-cli`), TRAE CLI (`traecli`), Grok Build CLI (`grok`), QwenPaw (`qwenpaw`), MiniMax Code (`mcode`), DimCode (`dim`), ZeroClaw (`zeroclaw`), Cline CLI (`cline`), Kilo Code CLI (`kilo`), Goose (`goose`), Command Code (`command-code`), Mistral Vibe (`vibe-acp`), Crush (`crush`)"],
       [["**原生 JSON / Stream**", "**Native JSON / Stream**"], "Cursor Agent (`cursor-agent`), GitHub Copilot CLI (`copilot`), OpenCode (`opencode`), DevEco Code (`deveco`), CodeArts Agent (`codearts`), OpenClaw (`openclaw`), DSH (`dsh`)"],
     ]),
     h2("三种执行承载环境", "Three Execution Targets"),

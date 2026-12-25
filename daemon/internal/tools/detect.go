@@ -62,6 +62,7 @@ const (
 	Goose       Tool = "goose"
 	CommandCode Tool = "command-code"
 	MistralVibe Tool = "mistral-vibe"
+	Crush       Tool = "crush"
 )
 
 // All returns all supported tools (order comes from the descriptor table).

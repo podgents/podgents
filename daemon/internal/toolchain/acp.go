@@ -45,6 +45,107 @@ var acpBlockedArgs = map[string]int{
 	"stdio": 0,
 }
 
+var crushACPBlockedArgs = map[string]int{
+	"--acp":      0,
+	"acp":        0,
+	"stdio":      0,
+	"--yolo":     0,
+	"-y":         0,
+	"--sysadmin": 0,
+	"--normal":   0,
+}
+
+var crushValueLongFlags = map[string]bool{
+	"--cwd":      true,
+	"--data-dir": true,
+	"--host":     true,
+	"--channels": true,
+	"--prompt":   true,
+	"--session":  true,
+}
+
+var crushValueShortFlags = map[byte]bool{
+	'c': true,
+	'D': true,
+	'H': true,
+	's': true,
+}
+
+// filterCrushExtraArgs strips ACP subcommand args and Crush permission flags (including short-flag
+// clusters containing -y such as -yy or -dy) so user launch_args cannot escalate --yolo to sysadmin
+// mode or conflict with mutually exclusive permission flags, while preserving flag values verbatim
+// whether attached (-D/tmp/mydata, -Hhttp://myhost:8080) or passed as the next argument
+// (--data-dir acp, -D --).
+func filterCrushExtraArgs(extra []string) []string {
+	if len(extra) == 0 {
+		return extra
+	}
+	out := make([]string, 0, len(extra))
+	afterTerminator := false
+	expectValue := false
+	for _, arg := range extra {
+		if expectValue {
+			expectValue = false
+			out = append(out, arg)
+			continue
+		}
+		if afterTerminator {
+			out = append(out, arg)
+			continue
+		}
+		if arg == "--" {
+			afterTerminator = true
+			out = append(out, arg)
+			continue
+		}
+		if _, blocked := crushACPBlockedArgs[arg]; blocked {
+			continue
+		}
+		if strings.HasPrefix(arg, "--") {
+			if eq := strings.IndexByte(arg, '='); eq > 0 {
+				if _, blocked := crushACPBlockedArgs[arg[:eq]]; blocked {
+					continue
+				}
+			} else if crushValueLongFlags[arg] {
+				expectValue = true
+			}
+			out = append(out, arg)
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			var kept strings.Builder
+			for i := 1; i < len(arg); i++ {
+				ch := arg[i]
+				switch ch {
+				case 'y':
+					// Drop -y from short-flag position; stop if an attached =value follows.
+					if i+1 < len(arg) && arg[i+1] == '=' {
+						i = len(arg)
+					}
+				case 'd', 'h', 'v':
+					// Known boolean short flags in Crush; keep and continue scanning cluster.
+					kept.WriteByte(ch)
+				default:
+					// Value-taking short flag: if it ends the token, the next argument is its value;
+					// otherwise the remainder of this token is its inline value.
+					if crushValueShortFlags[ch] && i == len(arg)-1 {
+						expectValue = true
+					}
+					kept.WriteString(arg[i:])
+					i = len(arg)
+				}
+			}
+			if kept.Len() == 0 {
+				continue
+			}
+			out = append(out, "-"+kept.String())
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 var antigravityACPBlockedArgs = map[string]int{
 	"acp": 0, "--acp": 0, "--stdio": 0,
 	"--add-dir": 1, "--dangerously-skip-permissions": 0,
@@ -73,6 +174,11 @@ func (a acpAdapter) command(req Request, sessionID string, resume bool, binary s
 			args = append(args, "--add-dir", dir)
 		}
 		args = append(args, filterExtraArgs(req.ExtraArgs, antigravityACPBlockedArgs)...)
+		return append([]string{binary}, args...), nil
+	}
+	if a.tool == tools.Crush {
+		args := append([]string{}, a.args...)
+		args = append(args, filterCrushExtraArgs(req.ExtraArgs)...)
 		return append([]string{binary}, args...), nil
 	}
 	extra := filterExtraArgs(req.ExtraArgs, acpBlockedArgs)
@@ -147,16 +253,17 @@ type acpSession struct {
 	inflight map[int64]acpInflightRequest
 	// queue holds pending inputs; once the session exists they are sent in
 	// order as session/prompt.
-	queue            []string
-	pendingConfigs   []acpConfigCall
-	awaitingConfig   bool
-	hasModelCatalog  bool
-	activePrompts    int
-	promptUsageSeen  bool
-	sessionID        string
-	replayingHistory bool
-	triedAltResume   bool
-	finished         bool
+	queue                []string
+	pendingConfigs       []acpConfigCall
+	pendingCrushThinking string
+	awaitingConfig       bool
+	hasModelCatalog      bool
+	activePrompts        int
+	promptUsageSeen      bool
+	sessionID            string
+	replayingHistory     bool
+	triedAltResume       bool
+	finished             bool
 }
 
 // writeSessionInitial sends initialize and queues this turn's prompt.

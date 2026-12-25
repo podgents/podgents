@@ -184,20 +184,17 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 		}
 	}
 	if session.thinkingLevel != "" && a.tool != tools.Grok && a.tool != tools.MistralVibe {
-		configID := ""
-		for _, opt := range payload.ConfigOptions {
-			id := strings.ToLower(strings.TrimSpace(opt.ID))
-			cat := strings.ToLower(strings.TrimSpace(opt.Category))
-			if id == "effort" || id == "thinking" || id == "thought_level" || id == "thinking_effort" || id == "reasoning_effort" ||
-				cat == "thought_level" || cat == "effort" || cat == "thinking" {
-				configID = strings.TrimSpace(opt.ID)
-				break
+		if a.tool == tools.Crush && hasACPModelConfigCall(configCalls) {
+			// Crush reports reasoning_effort options only for the active model, so defer
+			// validation and dispatch until the model switch response returns the new options.
+			session.pendingCrushThinking = session.thinkingLevel
+		} else if a.tool == tools.Crush {
+			configID, allowed := inspectACPThinkingConfigOption(payload.ConfigOptions)
+			if configID == "" || (len(allowed) > 0 && !containsACPChoice(allowed, session.thinkingLevel)) {
+				wanted := session.thinkingLevel
+				session.mu.Unlock()
+				return a.failACP(session, run, fmt.Sprintf("acp unsupported thinking level %q for current crush model", wanted), true, now)
 			}
-		}
-		if configID == "" && a.tool == tools.CommandCode {
-			configID = "effort"
-		}
-		if configID != "" {
 			configCalls = append(configCalls, acpConfigCall{
 				method: "session/set_config_option",
 				kind:   acpConfigKindThinking,
@@ -207,25 +204,50 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 					"value":     session.thinkingLevel,
 				},
 			})
-		} else if a.tool == tools.Kiro {
-			configCalls = append(configCalls, acpConfigCall{
-				method: "_kiro.dev/commands/execute",
-				kind:   acpConfigKindThinking,
-				params: map[string]any{
-					"sessionId": session.sessionID,
-					"command": map[string]any{
-						"command": "effort",
-						"args":    map[string]any{"level": session.thinkingLevel},
+		} else {
+			configID := ""
+			for _, opt := range payload.ConfigOptions {
+				id := strings.ToLower(strings.TrimSpace(opt.ID))
+				cat := strings.ToLower(strings.TrimSpace(opt.Category))
+				if id == "effort" || id == "thinking" || id == "thought_level" || id == "thinking_effort" || id == "reasoning_effort" ||
+					cat == "thought_level" || cat == "effort" || cat == "thinking" {
+					configID = strings.TrimSpace(opt.ID)
+					break
+				}
+			}
+			if configID == "" && a.tool == tools.CommandCode {
+				configID = "effort"
+			}
+			if configID != "" {
+				configCalls = append(configCalls, acpConfigCall{
+					method: "session/set_config_option",
+					kind:   acpConfigKindThinking,
+					params: map[string]any{
+						"sessionId": session.sessionID,
+						"configId":  configID,
+						"value":     session.thinkingLevel,
 					},
-				},
-			})
+				})
+			} else if a.tool == tools.Kiro {
+				configCalls = append(configCalls, acpConfigCall{
+					method: "_kiro.dev/commands/execute",
+					kind:   acpConfigKindThinking,
+					params: map[string]any{
+						"sessionId": session.sessionID,
+						"command": map[string]any{
+							"command": "effort",
+							"args":    map[string]any{"level": session.thinkingLevel},
+						},
+					},
+				})
+			}
 		}
 	}
 	// Antigravity, Command Code, and Mistral Vibe serialize config updates so mode/config changes
 	// settle before the first prompt, and any session with a model selection call must finish
 	// model setup before sending session/prompt so a rejected model cannot execute the prompt
 	// or cause duplicate side effects on retry.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || a.tool == tools.Crush || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]
@@ -259,8 +281,64 @@ func hasACPModelConfigCall(calls []acpConfigCall) bool {
 	return false
 }
 
+// inspectACPThinkingConfigOption extracts the thinking config option ID and allowed choice values.
+func inspectACPThinkingConfigOption(options []struct {
+	ID           string          `json:"id"`
+	Category     string          `json:"category"`
+	CurrentValue string          `json:"currentValue"`
+	Options      json.RawMessage `json:"options"`
+}) (string, []string) {
+	for _, opt := range options {
+		id := strings.ToLower(strings.TrimSpace(opt.ID))
+		cat := strings.ToLower(strings.TrimSpace(opt.Category))
+		if id != "effort" && id != "thinking" && id != "thought_level" && id != "thinking_effort" && id != "reasoning_effort" &&
+			cat != "thought_level" && cat != "effort" && cat != "thinking" {
+			continue
+		}
+		var choices []struct {
+			Value   string `json:"value"`
+			ID      string `json:"id"`
+			Options []struct {
+				Value string `json:"value"`
+				ID    string `json:"id"`
+			} `json:"options"`
+		}
+		var values []string
+		if err := json.Unmarshal(opt.Options, &choices); err == nil {
+			for _, choice := range choices {
+				if len(choice.Options) > 0 {
+					for _, nested := range choice.Options {
+						if val := strings.TrimSpace(nested.Value); val != "" {
+							values = append(values, val)
+						} else if val := strings.TrimSpace(nested.ID); val != "" {
+							values = append(values, val)
+						}
+					}
+					continue
+				}
+				if val := strings.TrimSpace(choice.Value); val != "" {
+					values = append(values, val)
+				} else if val := strings.TrimSpace(choice.ID); val != "" {
+					values = append(values, val)
+				}
+			}
+		}
+		return strings.TrimSpace(opt.ID), values
+	}
+	return "", nil
+}
+
+func containsACPChoice(values []string, target string) bool {
+	for _, v := range values {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
 // afterConfigStep advances serialized ACP configuration calls and sends queued prompts once done.
-func (a acpAdapter) afterConfigStep(session *acpSession, run *Run, now time.Time) []Event {
+func (a acpAdapter) afterConfigStep(session *acpSession, completedKind acpConfigKind, result json.RawMessage, run *Run, now time.Time) []Event {
 	if session == nil {
 		return nil
 	}
@@ -268,6 +346,27 @@ func (a acpAdapter) afterConfigStep(session *acpSession, run *Run, now time.Time
 	if session.finished || !session.awaitingConfig {
 		session.mu.Unlock()
 		return nil
+	}
+	if a.tool == tools.Crush && completedKind == acpConfigKindModel && session.pendingCrushThinking != "" {
+		wanted := session.pendingCrushThinking
+		session.pendingCrushThinking = ""
+		var updated acpSessionResult
+		_ = json.Unmarshal(result, &updated)
+		configID, allowed := inspectACPThinkingConfigOption(updated.ConfigOptions)
+		if configID == "" || (len(allowed) > 0 && !containsACPChoice(allowed, wanted)) {
+			model := session.model
+			session.mu.Unlock()
+			return a.failACP(session, run, fmt.Sprintf("acp unsupported thinking level %q for model %q", wanted, model), true, now)
+		}
+		session.pendingConfigs = append([]acpConfigCall{{
+			method: "session/set_config_option",
+			kind:   acpConfigKindThinking,
+			params: map[string]any{
+				"sessionId": session.sessionID,
+				"configId":  configID,
+				"value":     wanted,
+			},
+		}}, session.pendingConfigs...)
 	}
 	if len(session.pendingConfigs) > 0 {
 		next := session.pendingConfigs[0]
@@ -368,10 +467,16 @@ func (a acpAdapter) afterPrompt(result json.RawMessage, run *Run, now time.Time)
 		StopReason string `json:"stopReason"`
 	}
 	_ = json.Unmarshal(result, &stopPayload)
-	switch strings.ToLower(strings.TrimSpace(stopPayload.StopReason)) {
+	stopReason := strings.TrimSpace(stopPayload.StopReason)
+	switch strings.ToLower(stopReason) {
 	case "cancelled", "canceled", "refusal", "error":
-		msg := "acp prompt stopped with reason: " + strings.TrimSpace(stopPayload.StopReason)
+		msg := "acp prompt stopped with reason: " + stopReason
 		return a.failACP(session, run, msg, false, now)
+	case "max_tokens", "max_turn_requests":
+		if a.tool == tools.Crush {
+			msg := "acp prompt stopped with reason: " + stopReason
+			return a.failACP(session, run, msg, false, now)
+		}
 	}
 	if a.tool == tools.Antigravity {
 		if noModelMsg, ok := detectAntigravityNoModelOutput(run.Result(), run.sawToolCalls()); ok {

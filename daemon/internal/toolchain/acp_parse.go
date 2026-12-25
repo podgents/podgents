@@ -82,10 +82,13 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 			msg := formatACPModelSelectionError(a.tool, method, requestedModel, hasModelCatalog, frame.Error.Code, errMsg)
 			return a.failACP(session, run, msg, true, now)
 		}
+		if a.tool == tools.Crush && method == "session/set_config_option" && inflight.kind == acpConfigKindThinking {
+			return a.failACP(session, run, fmt.Sprintf("acp thinking level selection failed (%s): %s", method, errMsg), true, now)
+		}
 		// Non-fatal configuration methods: if an ACP runtime rejects set_mode, non-model config options,
 		// or Kiro's effort command, keep the session alive and continue with the prompt.
 		if method == "session/set_mode" || method == "session/set_config_option" || method == "_kiro.dev/commands/execute" {
-			return a.afterConfigStep(session, run, now)
+			return a.afterConfigStep(session, inflight.kind, nil, run, now)
 		}
 		// Fallback between session/load and session/resume; if both fail, report the resume failure.
 		if method == "session/load" || method == "session/resume" {
@@ -106,7 +109,7 @@ func (a acpAdapter) parse(line string, run *Run) []Event {
 	case "session/new", "session/load", "session/resume":
 		return a.afterSession(session, frame.Result, run, now)
 	case "session/set_mode", "session/set_model", "session/set_config_option", "_kiro.dev/commands/execute":
-		return a.afterConfigStep(session, run, now)
+		return a.afterConfigStep(session, inflight.kind, frame.Result, run, now)
 	case "session/prompt":
 		return a.afterPrompt(frame.Result, run, now)
 	}
@@ -158,7 +161,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe, tools.Crush:
 		return "session/resume"
 	default:
 		return "session/load"

@@ -53,6 +53,7 @@ func MCPConfigPaths(home string) map[Tool][]string {
 		OpenClaw:    {filepath.Join(home, ".openclaw", "openclaw.json")},
 		Antigravity: {filepath.Join(home, ".gemini", "config", "mcp_config.json")},
 		CommandCode: {filepath.Join(home, ".commandcode", "mcp.json")},
+		Crush:       {filepath.Join(home, ".config", "crush", "crush.json")},
 	}
 }
 

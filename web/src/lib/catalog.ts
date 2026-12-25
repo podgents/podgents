@@ -8,7 +8,7 @@ import type { VirtualDesktopPoolSummary } from "./vdesktop";
 
 export type Visibility = "private" | "public";
 export type VariableOperation = "keep" | "set" | "clear";
-export type AgentTool = "claude-code" | "codex" | "pi" | "gemini" | "qoder" | "qoderclicn" | "cursor" | "codebuddy" | "qwen" | "kimi" | "copilot" | "opencode" | "deveco" | "codearts" | "openclaw" | "hermes" | "reasonix" | "kiro" | "traecli" | "grok" | "antigravity" | "qwenpaw" | "mcode" | "dsh" | "dim" | "zeroclaw" | "cline" | "kilo" | "goose" | "command-code" | "mistral-vibe";
+export type AgentTool = "claude-code" | "codex" | "pi" | "gemini" | "qoder" | "qoderclicn" | "cursor" | "codebuddy" | "qwen" | "kimi" | "copilot" | "opencode" | "deveco" | "codearts" | "openclaw" | "hermes" | "reasonix" | "kiro" | "traecli" | "grok" | "antigravity" | "qwenpaw" | "mcode" | "dsh" | "dim" | "zeroclaw" | "cline" | "kilo" | "goose" | "command-code" | "mistral-vibe" | "crush";
 export type CapabilityStatus = "supported" | "unsupported";
 export type QuotaKind = "subscription" | "api_credit" | "workspace_quota" | "local_estimate" | "unknown";
 export type QuotaStatus = "ok" | "warning" | "exhausted" | "unavailable" | "unconfigured";
@@ -24,7 +24,7 @@ const TOOL_NAMES: Record<AgentTool, string> = {
   cursor: "Cursor Agent", codebuddy: "CodeBuddy Code", qwen: "Qwen Code", kimi: "Kimi Code CLI", copilot: "GitHub Copilot CLI",
   opencode: "OpenCode", deveco: "DevEco Code", codearts: "CodeArts Agent", openclaw: "OpenClaw", hermes: "Hermes", reasonix: "Reasonix",
   kiro: "Kiro CLI", traecli: "TRAE CLI", grok: "Grok Build CLI", antigravity: "Antigravity", qwenpaw: "QwenPaw", mcode: "MiniMax Code",
-  dsh: "DSH", dim: "DimCode", zeroclaw: "ZeroClaw", cline: "Cline CLI", kilo: "Kilo Code CLI", goose: "Goose", "command-code": "Command Code", "mistral-vibe": "Mistral Vibe",
+  dsh: "DSH", dim: "DimCode", zeroclaw: "ZeroClaw", cline: "Cline CLI", kilo: "Kilo Code CLI", goose: "Goose", "command-code": "Command Code", "mistral-vibe": "Mistral Vibe", crush: "Crush",
 };
 export const AGENT_TOOLS: AgentTool[] = Object.keys(TOOL_NAMES) as AgentTool[];
 export const TOOL_META: Record<AgentTool, { name: string }> = Object.fromEntries(AGENT_TOOLS.map((t) => [t, { name: TOOL_NAMES[t] }])) as Record<AgentTool, { name: string }>;

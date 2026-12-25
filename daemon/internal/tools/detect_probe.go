@@ -87,21 +87,34 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 		}
 		_ = command.Wait()
 	}()
-	go func() {
-		writer := bufio.NewWriter(stdin)
-		for _, request := range requests {
-			if _, err := writer.WriteString(request + "\n"); err != nil {
-				return
-			}
-			_ = writer.Flush()
+	writer := bufio.NewWriter(stdin)
+	sendRequest := func(request string) error {
+		if _, err := writer.WriteString(request + "\n"); err != nil {
+			return err
 		}
-		// Do not close stdin: the tool exits immediately on EOF and may not have time to answer.
-	}()
+		return writer.Flush()
+	}
+	sequential := len(requests) > 1 && len(requests) == len(waitFor)
+	if sequential {
+		if err := sendRequest(requests[0]); err != nil {
+			return "", err
+		}
+	} else {
+		go func() {
+			for _, request := range requests {
+				if err := sendRequest(request); err != nil {
+					return
+				}
+			}
+			// Do not close stdin: the tool exits immediately on EOF and may not have time to answer.
+		}()
+	}
 
 	pending := make(map[string]bool, len(waitFor))
 	for _, id := range waitFor {
 		pending[id] = true
 	}
+	step := 0
 	var captured strings.Builder
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxProbeOutput)
@@ -113,11 +126,23 @@ func runRPCProbe(ctx context.Context, binary string, args, requests, waitFor []s
 		captured.Write(line)
 		captured.WriteByte('\n')
 		var frame struct {
-			ID json.RawMessage `json:"id"`
+			ID    json.RawMessage `json:"id"`
+			Error json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal(line, &frame); err == nil {
 			if id := normalizeRPCID(frame.ID); id != "" && pending[id] {
 				delete(pending, id)
+				if sequential && step < len(waitFor) && id == waitFor[step] {
+					if len(frame.Error) > 0 && strings.TrimSpace(string(frame.Error)) != "null" {
+						break
+					}
+					step++
+					if step < len(requests) {
+						if err := sendRequest(requests[step]); err != nil {
+							break
+						}
+					}
+				}
 			}
 		}
 		if len(pending) == 0 {
