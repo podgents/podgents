@@ -55,17 +55,40 @@ var crushACPBlockedArgs = map[string]int{
 	"--normal":   0,
 }
 
+var crushValueLongFlags = map[string]bool{
+	"--cwd":      true,
+	"--data-dir": true,
+	"--host":     true,
+	"--channels": true,
+	"--prompt":   true,
+	"--session":  true,
+}
+
+var crushValueShortFlags = map[byte]bool{
+	'c': true,
+	'D': true,
+	'H': true,
+	's': true,
+}
+
 // filterCrushExtraArgs strips ACP subcommand args and Crush permission flags (including short-flag
 // clusters containing -y such as -yy or -dy) so user launch_args cannot escalate --yolo to sysadmin
 // mode or conflict with mutually exclusive permission flags, while preserving flag values verbatim
-// (e.g. -D/tmp/mydata, -Hhttp://myhost:8080).
+// whether attached (-D/tmp/mydata, -Hhttp://myhost:8080) or passed as the next argument
+// (--data-dir acp, -D --).
 func filterCrushExtraArgs(extra []string) []string {
 	if len(extra) == 0 {
 		return extra
 	}
 	out := make([]string, 0, len(extra))
 	afterTerminator := false
+	expectValue := false
 	for _, arg := range extra {
+		if expectValue {
+			expectValue = false
+			out = append(out, arg)
+			continue
+		}
 		if afterTerminator {
 			out = append(out, arg)
 			continue
@@ -83,6 +106,8 @@ func filterCrushExtraArgs(extra []string) []string {
 				if _, blocked := crushACPBlockedArgs[arg[:eq]]; blocked {
 					continue
 				}
+			} else if crushValueLongFlags[arg] {
+				expectValue = true
 			}
 			out = append(out, arg)
 			continue
@@ -101,7 +126,11 @@ func filterCrushExtraArgs(extra []string) []string {
 					// Known boolean short flags in Crush; keep and continue scanning cluster.
 					kept.WriteByte(ch)
 				default:
-					// Any other short flag (such as -D, -H, -c) may take the rest of the token as its value.
+					// Value-taking short flag: if it ends the token, the next argument is its value;
+					// otherwise the remainder of this token is its inline value.
+					if crushValueShortFlags[ch] && i == len(arg)-1 {
+						expectValue = true
+					}
 					kept.WriteString(arg[i:])
 					i = len(arg)
 				}
