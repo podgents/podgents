@@ -334,7 +334,7 @@ export function SiteHeader({
               </SheetHeader>
               <div className="mt-6 flex flex-col gap-1">
                 <MobileNavItem onClick={() => goSection("features")}>{zh ? "核心能力" : "Features"}</MobileNavItem>
-                <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "31+ 运行时" : "31+ Runtimes"}</MobileNavItem>
+                <MobileNavItem onClick={() => goSection("runtimes")}>{zh ? "32+ 运行时" : "32+ Runtimes"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("self-host")}>{zh ? "自部署" : "Self-Host"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("license")}>{zh ? "许可与 FAQ" : "License & FAQ"}</MobileNavItem>
                 <MobileNavItem onClick={() => goSection("contact")}>{zh ? "合作与联系" : "Contact"}</MobileNavItem>

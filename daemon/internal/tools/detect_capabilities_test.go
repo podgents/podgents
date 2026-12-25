@@ -488,3 +488,81 @@ func TestMistralVibeDetectionAndAuth(t *testing.T) {
 		t.Fatalf("unavailable auth = (%v, %q), want (nil, auth_status_unavailable)", auth, note)
 	}
 }
+
+func TestDetectCrushCapabilitiesAuthAndModels(t *testing.T) {
+	help := "Crush - Terminal AI coding agent\n\nUsage:\n  crush [command]\n\nAvailable Commands:\n  acp         Run Crush as an Agent Client Protocol agent\n  models      List all available models\n\nFlags:\n  -y, --yolo  Skip permission prompts\n"
+	detector := New(nil, nil, 0)
+	detector.LookPath = func(name string) (string, error) {
+		if name == "crush" {
+			return "/usr/local/bin/crush", nil
+		}
+		return "", os.ErrNotExist
+	}
+	detector.Run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch strings.Join(args, " ") {
+		case "--version":
+			return "crush version 1.2.1\n", nil
+		case "--help":
+			return help, nil
+		default:
+			return "", nil
+		}
+	}
+	detector.RunRPC = func(_ context.Context, _ string, args, reqs, _ []string) (string, error) {
+		if len(reqs) == 1 && strings.Contains(reqs[0], `"initialize"`) {
+			return `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[]}}` + "\n", nil
+		}
+		if len(reqs) == 2 && strings.Contains(reqs[1], `"session/new"`) {
+			return strings.Join([]string{
+				`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[]}}`,
+				`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-1","configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4","options":[{"value":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"}]},{"id":"reasoning_effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}`,
+			}, "\n"), nil
+		}
+		return "", nil
+	}
+
+	detection := detector.Detect(context.Background(), Crush)
+	if !detection.Installed || detection.Binary != "/usr/local/bin/crush" || detection.Version != "1.2.1" {
+		t.Fatalf("unexpected detection: %+v", detection)
+	}
+	if detection.Authenticated == nil || !*detection.Authenticated || detection.AuthNote != "" {
+		t.Fatalf("authenticated = (%v, %q), want (true, \"\")", detection.Authenticated, detection.AuthNote)
+	}
+	for _, capName := range []CapabilityName{
+		CapabilityResumeSession, CapabilityToolEvents, CapabilityUsageReport, CapabilityModelSelect, CapabilityMCP, CapabilitySkills,
+	} {
+		if status := capabilityStatus(detection, capName); status != StatusSupported {
+			t.Fatalf("crush capability %s = %q, want supported", capName, status)
+		}
+	}
+	if status := capabilityStatus(detection, CapabilityAppendInput); status != StatusUnsupported {
+		t.Fatalf("crush capability append_input = %q, want unsupported", status)
+	}
+	if len(detection.Models) != 1 || detection.Models[0].ID != "anthropic/claude-sonnet-4" || len(detection.Models[0].ThinkingLevels) != 3 {
+		t.Fatalf("crush models = %+v, want 1 model with 3 reasoning levels", detection.Models)
+	}
+
+	// Older Crush without acp subcommand must report unsupported capabilities.
+	legacyHelp := "Crush - Terminal AI coding agent\n\nUsage:\n  crush [flags]\n\nFlags:\n  -y, --yolo  Skip permission prompts\n"
+	for _, cap := range capabilitiesFor(Crush, legacyHelp, "1.0.0", codexSkillProbe{}) {
+		if cap.Status != StatusUnsupported {
+			t.Fatalf("legacy crush capability %s = %q, want unsupported", cap.Name, cap.Status)
+		}
+	}
+
+	// Unauthenticated initialize returns crush-login auth method.
+	auth, note := parseCrushAuth(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"crush-login","name":"Log in with Crush"}]}}`, nil)
+	if auth == nil || *auth || note != "" {
+		t.Fatalf("unauthenticated crush auth = (%v, %q), want (false, \"\")", auth, note)
+	}
+	// JSON-RPC error returns unreadable.
+	auth, note = parseCrushAuth(`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found"}}`, nil)
+	if auth != nil || note != "auth_status_unreadable" {
+		t.Fatalf("rpc-errored crush auth = (%v, %q), want (nil, auth_status_unreadable)", auth, note)
+	}
+	// Empty output with transport error returns unavailable.
+	auth, note = parseCrushAuth("", os.ErrPermission)
+	if auth != nil || note != "auth_status_unavailable" {
+		t.Fatalf("unavailable crush auth = (%v, %q), want (nil, auth_status_unavailable)", auth, note)
+	}
+}

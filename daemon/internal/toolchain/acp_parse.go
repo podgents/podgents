@@ -158,7 +158,7 @@ func selectACPPermissionOption(params json.RawMessage) string {
 
 func acpResumeMethod(tool tools.Tool) string {
 	switch tool {
-	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe:
+	case tools.Kimi, tools.Hermes, tools.Reasonix, tools.ZeroClaw, tools.Qoder, tools.QoderCN, tools.Antigravity, tools.CommandCode, tools.MistralVibe, tools.Crush:
 		return "session/resume"
 	default:
 		return "session/load"

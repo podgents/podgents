@@ -77,6 +77,8 @@ func (d *Detector) probeAuth(ctx context.Context, tool Tool, path string) (*bool
 		return parseCommandCodeAuth(output, err)
 	case MistralVibe:
 		return d.probeMistralVibeAuth(probeCtx, path)
+	case Crush:
+		return d.probeCrushAuth(probeCtx, path)
 	default:
 		return nil, "auth_status_unsupported"
 	}
@@ -131,6 +133,65 @@ func parseMistralVibeAuth(output string, err error) (*bool, string) {
 			return nil, "auth_status_unreadable"
 		}
 		return frame.Result.Authenticated, ""
+	}
+	return nil, "auth_status_unreadable"
+}
+
+// probeCrushAuth queries `crush acp` via ACP initialize to check whether a model provider is configured.
+func (d *Detector) probeCrushAuth(ctx context.Context, path string) (*bool, string) {
+	if d.RunRPC == nil {
+		return nil, "auth_status_unavailable"
+	}
+	timeout := min(d.probeTimeout(), acpDiscoveryTimeout)
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	initReq := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"podgents-daemon","version":"1"},"clientCapabilities":{}}}`
+	output, err := d.RunRPC(probeCtx, path, []string{"acp"}, []string{initReq}, []string{"1"})
+	return parseCrushAuth(output, err)
+}
+
+// parseCrushAuth decodes the Crush ACP initialize response: an empty authMethods list confirms a provider is configured,
+// while the "crush-login" auth method indicates no provider credentials are set yet.
+func parseCrushAuth(output string, err error) (*bool, string) {
+	trimmed := strings.TrimSpace(output)
+	if err != nil && trimmed == "" {
+		return nil, "auth_status_unavailable"
+	}
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var frame struct {
+			ID     json.RawMessage `json:"id"`
+			Error  json.RawMessage `json:"error"`
+			Result struct {
+				ProtocolVersion int `json:"protocolVersion"`
+				AuthMethods     []struct {
+					ID string `json:"id"`
+				} `json:"authMethods"`
+			} `json:"result"`
+		}
+		if jsonErr := json.Unmarshal([]byte(line), &frame); jsonErr != nil {
+			continue
+		}
+		if normalizeRPCID(frame.ID) != "1" {
+			continue
+		}
+		if len(frame.Error) > 0 && strings.TrimSpace(string(frame.Error)) != "null" {
+			return nil, "auth_status_unreadable"
+		}
+		if frame.Result.ProtocolVersion <= 0 {
+			return nil, "auth_status_unreadable"
+		}
+		for _, method := range frame.Result.AuthMethods {
+			if strings.TrimSpace(method.ID) == "crush-login" {
+				loggedIn := false
+				return &loggedIn, ""
+			}
+		}
+		loggedIn := true
+		return &loggedIn, ""
 	}
 	return nil, "auth_status_unreadable"
 }

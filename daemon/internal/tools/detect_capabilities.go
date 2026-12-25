@@ -14,7 +14,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 	// Text-mode tools: only "single run + plain-text output" is wired up; there are no structured events, usage, or append entry points.
 	// These tools still run, but the capability matrix must honestly state what is not wired up and must not infer from strings in --help.
 	if descriptor, ok := Describe(tool); ok && descriptor.Protocol == ProtocolACP {
-		if (tool == Antigravity || tool == CommandCode) && !strings.Contains(strings.ToLower(help), "acp") {
+		if (tool == Antigravity || tool == CommandCode || tool == Crush) && !strings.Contains(strings.ToLower(help), "acp") {
 			return unsupportedCapabilities("当前版本未暴露 acp 子命令")
 		}
 		// ACP provides structured message/tool/usage notifications and session resume; model selection and in-app injection also go through protocol methods.
@@ -28,7 +28,7 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 		}
 		resumeNote := "ACP session/load 续接同一会话"
 		switch tool {
-		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode, MistralVibe:
+		case Kimi, Hermes, Reasonix, ZeroClaw, Antigravity, CommandCode, MistralVibe, Crush:
 			resumeNote = "ACP session/resume 续接同一会话"
 		}
 		modelCap := Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_model"}
@@ -41,6 +41,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / thought_level）"}
 		case CommandCode:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / effort）"}
+		case Crush:
+			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusSupported, Note: "ACP session/set_config_option（model / reasoning_effort）"}
 		case MistralVibe:
 			modelCap = Capability{Name: CapabilityModelSelect, Status: StatusUnsupported, Note: "vibe-acp 的 model / thinking 配置会改写用户全局默认配置，暂不支持动态切模型"}
 		}
@@ -72,6 +74,8 @@ func capabilitiesFor(tool Tool, help, version string, codexSkills codexSkillProb
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 command-code skills；项目 .commandcode/skills、全局 ~/.commandcode/skills"}
 		case MistralVibe:
 			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 mistral-vibe skills；项目 .vibe/skills、全局 ~/.vibe/skills"}
+		case Crush:
+			skills = Capability{Name: CapabilitySkills, Status: StatusSupported, Note: "原生 crush skills；项目 .crush/skills、全局 ~/.config/crush/skills"}
 		}
 		return []Capability{
 			appendCap,

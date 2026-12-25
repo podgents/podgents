@@ -36,7 +36,7 @@ var (
 		"reasonix": true, "kiro": true, "traecli": true, "grok": true,
 		"antigravity": true, "qwenpaw": true, "mcode": true, "dsh": true,
 		"dim": true, "zeroclaw": true, "cline": true, "kilo": true,
-		"goose": true, "command-code": true, "mistral-vibe": true,
+		"goose": true, "command-code": true, "mistral-vibe": true, "crush": true,
 	}
 	knownCapabilities = map[string]bool{
 		"append_input": true, "resume_session": true, "tool_events": true,

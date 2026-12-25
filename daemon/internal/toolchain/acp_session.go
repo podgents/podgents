@@ -225,7 +225,7 @@ func (a acpAdapter) afterSession(session *acpSession, result json.RawMessage, ru
 	// settle before the first prompt, and any session with a model selection call must finish
 	// model setup before sending session/prompt so a rejected model cannot execute the prompt
 	// or cause duplicate side effects on retry.
-	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
+	if (a.tool == tools.Antigravity || a.tool == tools.CommandCode || a.tool == tools.MistralVibe || a.tool == tools.Crush || hasACPModelConfigCall(configCalls)) && len(configCalls) > 0 {
 		session.awaitingConfig = true
 		session.pendingConfigs = configCalls[1:]
 		first := configCalls[0]

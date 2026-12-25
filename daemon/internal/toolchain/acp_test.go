@@ -1038,6 +1038,72 @@ done
 	})
 }
 
+func TestCrushACPResumeConfigAndUsage(t *testing.T) {
+	adapter := acpAdapter{tool: tools.Crush, args: []string{"acp", "--yolo"}}
+	cmd, err := adapter.command(Request{Dir: "/work", ExtraArgs: []string{"acp", "--debug"}}, "", false, "crush")
+	if err != nil {
+		t.Fatalf("command() error = %v", err)
+	}
+	wantCmd := []string{"crush", "acp", "--yolo", "--debug"}
+	if strings.Join(cmd, "\x00") != strings.Join(wantCmd, "\x00") {
+		t.Fatalf("command() = %v, want %v", cmd, wantCmd)
+	}
+
+	var stdin bytes.Buffer
+	run := newTestRun()
+	adapter.prepareSession(Request{
+		Dir:           "/work",
+		Model:         "anthropic/claude-sonnet-4",
+		ThinkingLevel: "high",
+		Mcp:           []McpServer{{Name: "podgents", Endpoint: "http://127.0.0.1:9999/mcp"}},
+	}, "sess-prev", true, run)
+
+	if err := adapter.writeSessionInitial(run, &stdin, "hello crush"); err != nil {
+		t.Fatalf("writeSessionInitial: %v", err)
+	}
+	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}`, run)
+	frames := parseACPOutput(t, stdin.String())
+	if len(frames) != 2 || frames[1]["method"] != "session/resume" {
+		t.Fatalf("expected session/resume after initialize, got %v", frames)
+	}
+
+	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"sessionId":"sess-prev","configOptions":[{"id":"model","category":"model","currentValue":"anthropic/claude-sonnet-4"},{"id":"reasoning_effort","category":"thought_level","currentValue":"medium"}]}}`, run)
+	frames = parseACPOutput(t, stdin.String())
+	if len(frames) != 3 || frames[2]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized model config option, got %v", frames)
+	}
+	params, _ := frames[2]["params"].(map[string]any)
+	if params["configId"] != "model" || params["value"] != "anthropic/claude-sonnet-4" {
+		t.Fatalf("unexpected model config params: %v", params)
+	}
+
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, stdin.String())
+	if len(frames) != 4 || frames[3]["method"] != "session/set_config_option" {
+		t.Fatalf("expected serialized reasoning_effort config option, got %v", frames)
+	}
+	params, _ = frames[3]["params"].(map[string]any)
+	if params["configId"] != "reasoning_effort" || params["value"] != "high" {
+		t.Fatalf("unexpected thinking config params: %v", params)
+	}
+
+	adapter.parse(`{"jsonrpc":"2.0","id":4,"result":{"configOptions":[]}}`, run)
+	frames = parseACPOutput(t, stdin.String())
+	if len(frames) != 5 || frames[4]["method"] != "session/prompt" {
+		t.Fatalf("expected session/prompt after config steps, got %v", frames)
+	}
+
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prev","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}`, run)
+	adapter.parse(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-prev","update":{"sessionUpdate":"usage_update","used":4200,"size":200000}}}`, run)
+	events := adapter.parse(`{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventTurnCompleted || events[0].Text != "done" {
+		t.Fatalf("unexpected turn completion events: %+v", events)
+	}
+	if run.state.lastContextTokens != 4200 || run.state.contextWindow != 200000 {
+		t.Fatalf("context occupancy = %d/%d, want 4200/200000", run.state.lastContextTokens, run.state.contextWindow)
+	}
+}
+
 func parseACPOutput(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	frames := make([]map[string]any, 0, 4)
