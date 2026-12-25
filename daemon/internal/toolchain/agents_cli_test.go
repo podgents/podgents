@@ -61,6 +61,32 @@ func TestOpencodeFamilyCommand(t *testing.T) {
 	if args[0] != "codearts" {
 		t.Fatalf("binary = %q", args[0])
 	}
+
+	desc, ok := tools.Describe(tools.OpenCode)
+	if !ok {
+		t.Fatal("opencode descriptor missing")
+	}
+	ocAdapter := opencodeAdapter{tool: tools.OpenCode, args: desc.LaunchArgs}
+	ocArgs, err := ocAdapter.command(Request{
+		Prompt:    "check",
+		Dir:       "/tmp/work",
+		ExtraArgs: []string{"--auto", "--dangerously-skip-permissions", "--thinking"},
+	}, "", false, "opencode")
+	if err != nil {
+		t.Fatalf("opencode command: %v", err)
+	}
+	ocJoined := strings.Join(ocArgs, " ")
+	for _, want := range []string{"run --format json --auto", "--dir /tmp/work", "--thinking", "check"} {
+		if !strings.Contains(ocJoined, want) {
+			t.Fatalf("missing %q in %v", want, ocArgs)
+		}
+	}
+	if strings.Contains(ocJoined, "--dangerously-skip-permissions") {
+		t.Fatalf("opencode must not pass --dangerously-skip-permissions: %v", ocArgs)
+	}
+	if strings.Count(ocJoined, "--auto") != 1 {
+		t.Fatalf("opencode must not duplicate --auto: %v", ocArgs)
+	}
 }
 
 // TestOpenClawCommandAndParse covers the openclaw agent call and JSON result parsing.
