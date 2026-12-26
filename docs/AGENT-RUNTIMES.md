@@ -20,7 +20,7 @@ Rules:
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
 | Codex | `codex` | Codex app-server | verified | 0.178.0 | 2026-12-17 | `@openai/codex` |
-| Pi | `pi` | Pi RPC | verified | 1.11.0 | 2026-12-22 | `@earendil-works/pi-coding-agent` |
+| Pi | `pi` | Pi RPC | verified | 1.12.0 | 2026-12-26 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
 | Qoder CN CLI | `qoderclicn` | Claude stream-json | verified | - | - | vendor CLI |
