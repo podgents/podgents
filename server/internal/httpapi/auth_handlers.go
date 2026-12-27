@@ -144,13 +144,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		session identity.Session
 		err     error
 	)
+	meta := s.authRequestMeta(r)
 	switch body.Provider {
 	case "password":
-		user, session, err = s.Identity.LoginPassword(r.Context(), body.Email, body.Password, requestMeta(r))
+		user, session, err = s.Identity.LoginPassword(r.Context(), body.Email, body.Password, meta)
 	case "github", "gitlab", "google":
-		user, session, err = s.Identity.LoginOAuth(r.Context(), body.Provider, body.Code, s.oauthRedirectURI(body.Provider), requestMeta(r))
+		user, session, err = s.Identity.LoginOAuth(r.Context(), body.Provider, body.Code, s.oauthRedirectURI(body.Provider), meta)
 	case "email":
-		user, session, err = s.Identity.LoginEmail(r.Context(), body.Email, body.Code, body.DisplayName, body.Locale, body.Timezone, requestMeta(r))
+		user, session, err = s.Identity.LoginEmail(r.Context(), body.Email, body.Code, body.DisplayName, body.Locale, body.Timezone, meta)
 	default:
 		err = v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "provider"})
 	}
@@ -261,7 +262,7 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	token, user, found, err := s.Identity.CreatePasswordReset(r.Context(), body.Email, requestMeta(r))
+	token, user, found, err := s.Identity.CreatePasswordReset(r.Context(), body.Email, s.authRequestMeta(r))
 	if err != nil {
 		s.failErr(w, r, err)
 		return

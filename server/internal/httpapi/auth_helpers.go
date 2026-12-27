@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -36,6 +37,58 @@ func requestMeta(r *http.Request) identity.RequestMeta {
 		TraceID:   traceID(r.Context()),
 		ClientIP:  host,
 	}
+}
+
+// authRequestMeta scopes login limits to the first untrusted hop. Only X-Forwarded-For
+// is accepted: other headers may pass through a proxy unmodified.
+func (s *Server) authRequestMeta(r *http.Request) identity.RequestMeta {
+	meta := requestMeta(r)
+	peer, err := netip.ParseAddr(meta.ClientIP)
+	if err != nil {
+		return meta
+	}
+	peer = peer.Unmap()
+	meta.ClientIP = peer.String()
+	trusted := func(ip netip.Addr) bool {
+		for _, prefix := range s.Config.HTTP.TrustedProxyCIDRs {
+			if prefix.Contains(ip) {
+				return true
+			}
+		}
+		return false
+	}
+	if !trusted(peer) {
+		return meta
+	}
+	// Walk all header lines from the socket inward. Never skip a malformed hop
+	// or accept a client-supplied prefix to the left of the trust boundary.
+	lines := r.Header.Values("X-Forwarded-For")
+	const maxHops = 32
+	hops := 0
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		for {
+			hops++
+			if hops > maxHops {
+				return meta
+			}
+			comma := strings.LastIndexByte(line, ',')
+			ip, err := netip.ParseAddr(strings.TrimSpace(line[comma+1:]))
+			if err != nil || ip.Zone() != "" {
+				return meta
+			}
+			ip = ip.Unmap()
+			if !trusted(ip) {
+				meta.ClientIP = ip.String()
+				return meta
+			}
+			if comma < 0 {
+				break
+			}
+			line = line[:comma]
+		}
+	}
+	return meta
 }
 
 // decodeBody decodes the JSON request body; failures return invalid_argument without leaking parse details.
