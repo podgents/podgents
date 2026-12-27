@@ -24,11 +24,14 @@ import { DetailHeader, ModuleCard, ModuleCreateCard, ModulePage, SectionCard } f
 import { QuotaOverviewCard } from "@/components/stats/QuotaOverviewCard";
 import { Composer } from "@/components/topics/Composer";
 import { MessageBody } from "@/components/topics/MessageBody";
+import { MessageItem } from "@/components/topics/MessageItem";
 import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { PreviewModal } from "@/components/topics/PreviewModal";
 import { TopicConversationPane } from "@/components/topics/TopicConversationPane";
 import { TopicStageWindow } from "@/components/topics/TopicStageWindow";
 import { ConfirmBlockCard } from "@/components/topics/blocks/ConfirmAndActionsBlocks";
+import { useCardGridCanvasEffects } from "@/components/topics/cards/useCardGridCanvasEffects";
+import { usePendingCardUpdates } from "@/components/topics/cards/usePendingCardUpdates";
 import { buildDirectory } from "@/components/topics/directory";
 import { AutoLoadMore } from "@/components/ui/auto-load-more";
 import { Button } from "@/components/ui/button";
@@ -42,6 +45,7 @@ import { Menu, MenuItem, MenuLabel } from "@/components/ui/menu";
 import { Modal } from "@/components/ui/modal";
 import { RichTextInput } from "@/components/ui/rich-text-input";
 import { Segmented } from "@/components/ui/segmented";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Sidebar, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuLabel, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -54,6 +58,7 @@ import type { Meta } from "@/lib/api";
 import type { Project, WorkGroup } from "@/lib/catalog";
 import type { TopicResource } from "@/lib/conversation";
 import { entityHref, entityPath, runHref } from "@/lib/entityRoutes";
+import { I18nProvider } from "@/lib/i18n";
 import type { Cluster, ClusterNode, Environment } from "@/lib/infra";
 import { objectDetailRoute } from "@/lib/ops";
 import { presetPermissionPoints } from "@/lib/permissions";
@@ -62,7 +67,7 @@ import { applyRichTextAction } from "@/lib/richText";
 import { LoginPage } from "@/pages/LoginPage";
 import { RegisterPage } from "@/pages/RegisterPage";
 import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
-import { makeAgent, makeAttachment, makeMachine, makeSession, makeTopic, makeUser, makeWorkspace } from "@/test/fixtures";
+import { makeAgent, makeAttachment, makeMachine, makeMessage, makeSession, makeTopic, makeUser, makeWorkspace } from "@/test/fixtures";
 import { apiErrorResponse, installFetchMock, jsonResponse, renderApp } from "@/test/harness";
 import { TopicRailHarness } from "@/test/support/TopicRailHarness";
 import { editorOf, editorText, setEditorText, typeInto } from "./editor";
@@ -633,5 +638,112 @@ describe("mobile touch polish, rich text toolbar, audit/fields panes, and numeri
     for (const text of ["1 个在跑", "+1 备选", "14 Pod", "2 个待处理", "2 个节点", "5 个应用", "充足", "余量偏低"]) {
       expect(screen.getByText(text)).toBeInTheDocument();
     }
+  });
+
+  it("keeps touch message actions visible, scopes sheet safe-top, guards slash shortcut, and decouples card updates from unread", () => {
+    const dir = buildDirectory(makeTopic(), [], []);
+    const msgView = renderApp(
+      <MessageItem
+        message={makeMessage({ body: "hello touch tablet", author_kind: "user", author_id: "u1" })}
+        directory={dir}
+        currentUserId="u1"
+        runs={[]}
+        onDownload={vi.fn()}
+        onRecordDecision={vi.fn()}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+    const copyBtn = screen.getByRole("button", { name: "复制" });
+    const recBtn = screen.getByRole("button", { name: "记为决定" });
+    expect(copyBtn.className).toContain("[@media(hover:hover)]:opacity-0");
+    expect(copyBtn.className).not.toContain("desk:opacity-0");
+    expect(recBtn.className).toContain("[@media(hover:hover)]:opacity-0");
+    expect(recBtn.className).not.toContain("desk:opacity-0");
+    msgView.unmount();
+
+    const convCss = readFileSync(resolve(process.cwd(), "src/styles/conversation.css"), "utf8");
+    expect(convCss).not.toContain("--yarl__");
+    expect(convCss).toContain(".tl-item .tl-actions:not(:has(button:not(.tl-grip))) { display: none; }");
+    expect(convCss).toContain(".tl-item:has(.tl-actions button:not(.tl-grip)) .t { padding-right: 30px; }");
+    expect(convCss).toContain(".search-box input { font-size: 16px; }");
+
+    const bottomSheet = renderApp(
+      <Sheet open><SheetContent side="bottom"><SheetTitle>Bottom</SheetTitle></SheetContent></Sheet>,
+      { locale: "zh-CN", withSession: false },
+    );
+    expect(screen.getByRole("button", { name: "关闭" }).className).not.toContain("--safe-top");
+    bottomSheet.unmount();
+
+    const rightSheet = renderApp(
+      <Sheet open><SheetContent side="right"><SheetTitle>Right</SheetTitle></SheetContent></Sheet>,
+      { locale: "zh-CN", withSession: false },
+    );
+    expect(screen.getByRole("button", { name: "关闭" }).className).toContain("--safe-top");
+    rightSheet.unmount();
+
+    const searchInput = document.createElement("input");
+    document.body.appendChild(searchInput);
+    const dragRef = { current: { topicId: "t1" } as unknown as never };
+    const resizeRef = { current: null };
+    const slashHook = renderHook(
+      () =>
+        useCardGridCanvasEffects({
+          gridNode: null,
+          searchInputRef: { current: searchInput },
+          ghostRef: { current: null },
+          hudRef: { current: null },
+          lastHudTextRef: { current: "" },
+          activeDragRef: dragRef,
+          activeResizeRef: resizeRef,
+          activeInteraction: null,
+          highlightedTopicId: null,
+          rects: {},
+          onCanvasWidthChange: vi.fn(),
+        }),
+      { wrapper: ({ children }) => <I18nProvider preferred="zh-CN">{children}</I18nProvider> },
+    );
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).not.toBe(searchInput);
+    dragRef.current = null as unknown as never;
+    const modalEl = document.createElement("div");
+    modalEl.setAttribute("role", "dialog");
+    document.body.appendChild(modalEl);
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).not.toBe(searchInput);
+    modalEl.remove();
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+    slashHook.unmount();
+    searchInput.remove();
+
+    const scroller = document.createElement("div");
+    Object.defineProperty(scroller, "scrollTop", { value: 300, writable: true });
+    Object.defineProperty(scroller, "clientHeight", { value: 400, writable: true });
+    scroller.scrollTo = vi.fn();
+    const t1 = makeTopic({ id: "t-up", title: "Alpha", watermark: 1, last_message: { sequence: 1, kind: "agent", author_id: "a1", author_name: "Bot", body_format: "markdown", excerpt: "hi", attachments: 0, created_at: "2026-12-01T00:00:00Z" } });
+    const t1Updated = makeTopic({ id: "t-up", title: "Alpha", watermark: 2, last_message: { sequence: 2, kind: "agent", author_id: "a1", author_name: "Bot", body_format: "markdown", excerpt: "new", attachments: 0, created_at: "2026-12-01T00:01:00Z" } });
+    const rectMap = { "t-up": { col: 0, row: 0, colSpan: 1 as const, rowSpan: 2 as const, x: 0, y: 0, width: 320, height: 200, pinned: false } };
+    const updHook = renderHook(
+      ({ list }) =>
+        usePendingCardUpdates({
+          topics: list,
+          visibleRootTopics: list,
+          loading: false,
+          filterSig: "f",
+          currentUserId: "u1",
+          activeDrawerTopicId: null,
+          rects: rectMap,
+          gridLayoutRef: { current: { rects: rectMap, cols: 2, rows: 2, colWidth: 320, rowUnit: 120, gap: 16, totalHeight: 600 } },
+          scrollerRef: { current: scroller },
+        }),
+      { initialProps: { list: [t1] } },
+    );
+    updHook.rerender({ list: [t1Updated] });
+    expect(updHook.result.current.pendingUpdates).toEqual([{ id: "t-up", title: "Alpha" }]);
+    act(() => updHook.result.current.jumpToLatestUpdate());
+    expect(updHook.result.current.pendingUpdates).toEqual([]);
+    expect(updHook.result.current.arrivedTopicId).toBe("t-up");
+    expect(scroller.scrollTo).toHaveBeenCalled();
+    updHook.unmount();
   });
 });

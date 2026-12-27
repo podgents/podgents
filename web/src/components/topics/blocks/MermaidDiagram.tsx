@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Check, Code2, Copy, Maximize2, Workflow, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
@@ -43,6 +44,8 @@ export function MermaidDiagram({ source }: { source: string }) {
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Sync diagram palette live when the user toggles light/dark theme.
   useEffect(() => {
@@ -70,11 +73,14 @@ export function MermaidDiagram({ source }: { source: string }) {
     };
   }, [renderer, loadFailed]);
 
-  // Close expanded preview on Escape.
+  // Fallback for synthetic Escape events dispatched directly on window.
   useEffect(() => {
     if (!expanded) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -135,7 +141,10 @@ export function MermaidDiagram({ source }: { source: string }) {
               <button
                 type="button"
                 aria-label={t("chat.blocks.expand", "Expand")}
-                onClick={() => setExpanded(true)}
+                onClick={() => {
+                  openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                  setExpanded(true);
+                }}
                 className="grid size-6 place-items-center rounded-md text-ink-4 hover:bg-surface-3 hover:text-ink"
               >
                 <Maximize2 className="h-3 w-3" aria-hidden="true" />
@@ -159,30 +168,55 @@ export function MermaidDiagram({ source }: { source: string }) {
         )}
       </div>
 
-      {expanded && modalSvg ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="mermaid"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-xs"
-          onClick={() => setExpanded(false)}
-        >
-          <div
-            className="relative max-h-[90vh] max-w-[92vw] overflow-auto rounded-2xl border border-line bg-surface p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      <DialogPrimitive.Root
+        open={expanded && Boolean(modalSvg)}
+        onOpenChange={(next) => {
+          if (!next) setExpanded(false);
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay
+            className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm"
+            onClick={() => setExpanded(false)}
+          />
+          <DialogPrimitive.Content
+            aria-label="mermaid"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              closeBtnRef.current?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              openerRef.current?.focus();
+            }}
+            onEscapeKeyDown={(event) => {
+              event.stopPropagation();
+            }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setExpanded(false);
+            }}
+            className="fixed inset-0 z-[60] flex items-center justify-center p-6 outline-none"
           >
-            <button
-              type="button"
-              aria-label={t("common.close", "Close")}
-              onClick={() => setExpanded(false)}
-              className="absolute right-3 top-3 grid size-8 place-items-center rounded-full bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink"
+            <DialogPrimitive.Title className="sr-only">mermaid</DialogPrimitive.Title>
+            <div
+              className="relative max-h-[90dvh] max-w-[92vw] overflow-auto rounded-2xl border border-line bg-surface p-6 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
             >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: modalSvg }} />
-          </div>
-        </div>
-      ) : null}
+              <button
+                ref={closeBtnRef}
+                type="button"
+                aria-label={t("common.close", "Close")}
+                onClick={() => setExpanded(false)}
+                className="absolute right-3 top-3 grid size-8 place-items-center rounded-full bg-surface-2 text-ink-2 hover:bg-surface-3 hover:text-ink"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <div className="pt-4 [&_svg]:max-w-none" dangerouslySetInnerHTML={{ __html: modalSvg ?? "" }} />
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     </>
   );
 }
