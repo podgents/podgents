@@ -1,3 +1,4 @@
+import { isolateHistory, undo } from "@codemirror/commands";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 
@@ -5,17 +6,20 @@ import { MonitoringFilterBar } from "@/components/monitoring/MonitoringFilterCon
 import { Composer } from "@/components/topics/Composer";
 import { DecisionEditorDialog } from "@/components/topics/DecisionEditorDialog";
 import { MessageItem } from "@/components/topics/MessageItem";
+import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { TopicCardComposer } from "@/components/topics/card/TopicCardComposer";
 import { TopicCardHeader } from "@/components/topics/card/TopicCardHeader";
 import { TopicConversationHeader } from "@/components/topics/conversation/TopicConversationHeader";
 import { buildDirectory } from "@/components/topics/directory";
-import { extractComposerMentions, hasComposerMention } from "@/components/topics/mentionParser";
+import { extractComposerMentions, hasComposerMention, shiftBoundMentions } from "@/components/topics/mentionParser";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { useAttachmentDraft, type DraftAttachment } from "@/hooks/useAttachmentDraft";
 import { useBeforeUnloadGuard } from "@/hooks/useBeforeUnloadGuard";
+import { useTopicList } from "@/hooks/useConversation";
 import {
   SSE_BACKOFF_MAX_MS,
+  SSE_STABLE_OPEN_MS,
   computeReconnectDelayMs,
   isAuthFailure,
   resetSharedEventStreams,
@@ -32,7 +36,7 @@ import {
 import { ApiFailure } from "@/lib/errors";
 import type { StreamFrame } from "@/lib/sse";
 import type { EventEnvelope } from "@contracts/event-envelope";
-import { editorText, typeInto } from "./editor";
+import { editorOf, editorText, typeInto } from "./editor";
 import { makeAgent, makeMessage, makeTopic, TEST_CONFIG } from "./fixtures";
 import { mockObjectUrl, renderApp } from "./harness";
 
@@ -41,6 +45,7 @@ const apiMocks = vi.hoisted(() => ({
   uploadFile: vi.fn(),
   fetchFileBlob: vi.fn(),
   createTopicDecision: vi.fn(),
+  listTopics: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (orig) => ({
@@ -53,13 +58,14 @@ vi.mock("@/lib/conversation", async (orig) => ({
   uploadFile: (...args: unknown[]) => apiMocks.uploadFile(...args),
   fetchFileBlob: (...args: unknown[]) => apiMocks.fetchFileBlob(...args),
   createTopicDecision: (...args: unknown[]) => apiMocks.createTopicDecision(...args),
+  listTopics: (...args: unknown[]) => apiMocks.listTopics(...args),
 }));
 
 const noop = () => undefined;
 const hold = () => new Promise<void>(() => undefined);
 const renderZh = (ui: React.ReactElement) => renderApp(ui, { locale: "zh-CN", withSession: false });
 
-const evFrame = (seq: number, ws = "ws-1"): StreamFrame => ({
+const evFrame = (seq: number, ws = "ws-1"): Extract<StreamFrame, { kind: "event" }> => ({
   kind: "event",
   sequence: seq,
   id: String(seq),
@@ -85,6 +91,7 @@ beforeEach(() => {
   apiMocks.uploadFile.mockReset();
   apiMocks.fetchFileBlob.mockReset().mockResolvedValue(new Blob(["png"], { type: "image/png" }));
   apiMocks.createTopicDecision.mockReset().mockResolvedValue({ id: "dec-1" });
+  apiMocks.listTopics.mockReset().mockResolvedValue({ items: [], has_more: false });
   mockObjectUrl("blob:draft-");
 });
 
@@ -155,6 +162,117 @@ describe("Draft isolation and local attachment recovery", () => {
       />,
     );
     expect(editorText(screen.getByRole("textbox"))).toBe("");
+  });
+
+  it("resets NewTopicDialog body/attachments when switching between empty workspaces and isolates CodeMirror undo history", async () => {
+    apiMocks.uploadFile.mockResolvedValue({ id: "file-ws-a", name: "a.txt", content_type: "text/plain", size_bytes: 2 });
+    const baseProps = {
+      open: true,
+      currentUserId: "u1",
+      agents: [],
+      members: [],
+      groups: [],
+      projects: [],
+      onClose: noop,
+      onCreated: noop,
+    };
+
+    const dialog = renderZh(<NewTopicDialog {...baseProps} config={{ ...TEST_CONFIG, workspaceId: "ws-a" }} />);
+    typeInto(screen.getByRole("textbox"), "空间A输入内容");
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(["hi"], "a.txt", { type: "text/plain" })] } });
+    await waitFor(() => expect(editorText(screen.getByRole("textbox"))).toContain("attachment:file-ws-a"));
+
+    // Switch from ws-a to ws-b (both initially empty): ws-b must start clean and undo cannot bring back ws-a.
+    dialog.rerender(<NewTopicDialog {...baseProps} config={{ ...TEST_CONFIG, workspaceId: "ws-b" }} />);
+    const editorB = screen.getByRole("textbox");
+    expect(editorText(editorB)).toBe("");
+    act(() => { undo(editorOf(editorB)); });
+    expect(editorText(editorB)).toBe("");
+
+    // Close and reopen in ws-a restores ws-a's saved draft.
+    dialog.rerender(<NewTopicDialog {...baseProps} open={false} config={{ ...TEST_CONFIG, workspaceId: "ws-a" }} />);
+    dialog.rerender(<NewTopicDialog {...baseProps} open config={{ ...TEST_CONFIG, workspaceId: "ws-a" }} />);
+    expect(editorText(screen.getByRole("textbox"))).toContain("空间A输入内容");
+    dialog.unmount();
+
+    // Composer also resets undo history when switching draft keys.
+    const dir = buildDirectory(makeTopic({ id: "t1", participants: [] }), [], []);
+    const comp = renderZh(
+      <Composer
+        directory={dir}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        draftId="t-a"
+        draftScope={{ userId: "u1", workspaceId: "ws-a" }}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        onSend={noop}
+        onOpenSubtopic={noop}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "旧话题草稿");
+    comp.rerender(
+      <Composer
+        directory={dir}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        draftId="t-b"
+        draftScope={{ userId: "u1", workspaceId: "ws-b" }}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        onSend={noop}
+        onOpenSubtopic={noop}
+      />,
+    );
+    const compEditorB = screen.getByRole("textbox");
+    expect(editorText(compEditorB)).toBe("");
+    act(() => { undo(editorOf(compEditorB)); });
+    expect(editorText(compEditorB)).toBe("");
+    comp.unmount();
+  });
+
+  it("blocks sending when draft-* attachment references are pasted or restored via undo and lets user remove them", () => {
+    const dir = buildDirectory(makeTopic({ id: "t-paste", participants: [] }), [], []);
+    const onSend = vi.fn();
+    renderZh(
+      <Composer
+        directory={dir}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        onSend={onSend}
+        onOpenSubtopic={noop}
+      />,
+    );
+
+    const editor = screen.getByRole("textbox");
+    typeInto(editor, "看图 ![stale.png](attachment:draft-pasted99)");
+    act(() => {
+      editorOf(editor).dispatch({ annotations: isolateHistory.of("full") });
+    });
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("stale.png");
+    expect(screen.getByRole("alert")).toHaveTextContent("已失效，请重选");
+
+    // Removing via the recovery strip clears the markdown ref from the editor and re-enables send.
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "移除 stale.png" }));
+    expect(editorText(editor)).not.toContain("attachment:draft-pasted99");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled();
+
+    // Undoing the removal re-introduces draft-pasted99 and blocks send again immediately.
+    act(() => { undo(editorOf(editor)); });
+    expect(editorText(editor)).toContain("attachment:draft-pasted99");
+    expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("stale.png");
   });
 
   it("restores draft-* placeholders as failed reselect-required instead of ready", () => {
@@ -294,23 +412,43 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
     ].join("\n");
     expect(extractComposerMentions(withQuote, participants)).toEqual(["a-dev-long"]);
 
-    // Duplicate display name honors explicit user pick.
-    expect(extractComposerMentions("@Alex 请看下", participants, new Map([["Alex", "a-alex"]]))).toEqual(["a-alex"]);
+    // Position-bound explicit mention honors picked IDs even when names collide or form a prefix.
+    expect(
+      extractComposerMentions("@Alex 请看下", participants, [{ start: 0, length: 5, id: "a-alex", name: "Alex" }]),
+    ).toEqual(["a-alex"]);
+    expect(
+      extractComposerMentions("@Gemini Neon 请看", participants, [{ start: 0, length: 7, id: "a-short", name: "Gemini" }]),
+    ).toEqual(["a-short"]);
+    expect(
+      extractComposerMentions("@Alex @Alex 请看", participants, [
+        { start: 0, length: 5, id: "u-alex", name: "Alex" },
+        { start: 6, length: 5, id: "a-alex", name: "Alex" },
+      ]),
+    ).toEqual(["u-alex", "a-alex"]);
+    expect(
+      shiftBoundMentions([{ start: 0, length: 7, id: "a-short", name: "Gemini" }], "@Gemini ", "前缀 @Gemini "),
+    ).toEqual([{ start: 3, length: 7, id: "a-short", name: "Gemini" }]);
     expect(hasComposerMention("> @Gemini\nhello", "Gemini", participants)).toBe(false);
     expect(hasComposerMention("@Gemini Neon hello", "Gemini", participants)).toBe(false);
     expect(hasComposerMention("@Gemini hello", "Gemini", participants)).toBe(true);
   });
 
-  it("keeps explicitly chosen duplicate-name participant when submitting directed Composer input", async () => {
+  it("keeps exact position-bound picks for short-prefix and multiple duplicate-name mentions in Composer", async () => {
     const topic = makeTopic({
       id: "t-dup",
       mode: "directed",
       participants: [
         { kind: "user", id: "u-alex", name: "Alex", role: "member" },
         { kind: "agent", id: "a-alex", name: "Alex", role: "member" },
+        { kind: "agent", id: "a-short", name: "Gemini", role: "member" },
+        { kind: "agent", id: "a-long", name: "Gemini Neon", role: "member" },
       ],
     });
-    const dir = buildDirectory(topic, [], [makeAgent({ id: "a-alex", name: "Alex" })]);
+    const dir = buildDirectory(topic, [], [
+      makeAgent({ id: "a-alex", name: "Alex" }),
+      makeAgent({ id: "a-short", name: "Gemini" }),
+      makeAgent({ id: "a-long", name: "Gemini Neon" }),
+    ]);
     const onSend = vi.fn().mockResolvedValue(true);
     renderZh(
       <Composer
@@ -327,13 +465,23 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
     );
 
     const editor = screen.getByRole("textbox");
+    // 1. Pick short name `Gemini`, then type `Neon 请看` -> must still route to `a-short`, NOT `a-long`.
     typeInto(editor, "@");
-    const listbox = screen.getByRole("listbox");
-    const options = within(listbox).getAllByRole("option");
-    // Second option is the Agent named Alex.
-    fireEvent.mouseDown(options[1]!);
+    const opts1 = within(screen.getByRole("listbox")).getAllByRole("option");
+    fireEvent.mouseDown(opts1[2]!);
+    typeInto(editor, "Neon 请看");
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
-    await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Alex ", ["a-alex"]));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Gemini Neon 请看", ["a-short"]));
+    await waitFor(() => expect(editorText(editor)).toBe(""));
+
+    // 2. Pick both duplicate-name participants `Alex` (user + agent) -> must send both IDs.
+    onSend.mockClear();
+    typeInto(editor, "@");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[0]!);
+    typeInto(editor, "@");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Alex @Alex ", ["u-alex", "a-alex"]));
   });
 
   it("ignores Enter while IME is composing (isComposing and Safari keyCode 229) across inputs", () => {
@@ -703,6 +851,62 @@ describe("Shared workspace SSE stream", () => {
     await act(async () => { vi.advanceTimersByTime(60_000); });
     expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(1);
     h2.unmount();
+
+    // Repeated short-lived open -> closed (immediate EOF without frames) must still back off exponentially.
+    apiMocks.streamWorkspaceEvents.mockReset().mockImplementation((_cfg: unknown, opts: { onStatus?: (s: string) => void }) => {
+      opts.onStatus?.("open");
+      opts.onStatus?.("closed");
+      return Promise.resolve();
+    });
+
+    const h3 = renderHook(() => useEventStream(TEST_CONFIG, true));
+    expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(2);
+    // Second immediate EOF backs off to 2000ms (not reset back to 1000ms).
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(3);
+    h3.unmount();
+
+    // A connection that stays open >= SSE_STABLE_OPEN_MS resets backoff cleanly on later close.
+    let closeFn: (() => void) | null = null;
+    apiMocks.streamWorkspaceEvents.mockReset().mockImplementation((_cfg: unknown, opts: { onStatus?: (s: string) => void }) => {
+      opts.onStatus?.("open");
+      closeFn = () => opts.onStatus?.("closed");
+      return hold();
+    });
+    const h4 = renderHook(() => useEventStream(TEST_CONFIG, true));
+    await act(async () => { vi.advanceTimersByTime(SSE_STABLE_OPEN_MS + 100); });
+    await act(async () => { closeFn?.(); });
+    await act(async () => { vi.advanceTimersByTime(1100); });
+    expect(apiMocks.streamWorkspaceEvents).toHaveBeenCalledTimes(2);
+    h4.unmount();
+  });
+
+  it("resets consumer topic-list stream cursor when switching workspaces so lower sequences refresh the list", async () => {
+    vi.useFakeTimers();
+    const evA = [evFrame(500, "ws-a").envelope as EventEnvelope];
+    const evB = [evFrame(1, "ws-b").envelope as EventEnvelope];
+
+    const { rerender, unmount } = renderHook(
+      ({ cfg, events, cursor }) => useTopicList(cfg, events, cursor),
+      { initialProps: { cfg: { baseUrl: "", workspaceId: "ws-a", token: "tok-1" }, events: evA, cursor: 500 } },
+    );
+    await act(async () => { vi.advanceTimersByTime(700); });
+    expect(apiMocks.listTopics).toHaveBeenCalled();
+
+    apiMocks.listTopics.mockClear();
+    // Switch to ws-b where cursor starts at 1 (< 500): listTopics must still reload for ws-b!
+    rerender({ cfg: { baseUrl: "", workspaceId: "ws-b", token: "tok-1" }, events: [], cursor: 0 });
+    await act(async () => { await Promise.resolve(); });
+    const callsAfterSwitch = apiMocks.listTopics.mock.calls.length;
+
+    rerender({ cfg: { baseUrl: "", workspaceId: "ws-b", token: "tok-1" }, events: evB, cursor: 1 });
+    await act(async () => { vi.advanceTimersByTime(700); });
+    expect(apiMocks.listTopics.mock.calls.length).toBeGreaterThan(callsAfterSwitch);
+    unmount();
   });
 });
 

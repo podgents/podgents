@@ -13,7 +13,17 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import { agentUsable, type Agent, type Project, type WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { NEW_TOPIC_DRAFT, draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft";
+import {
+  NEW_TOPIC_DRAFT,
+  draftAttachmentsOf,
+  hasLocalDraftAttachment,
+  readDraft,
+  reconcileComposerAttachments,
+  resolveUploadedAttachmentRefs,
+  scopedDraftKey,
+  stripAttachmentRef,
+  writeDraft,
+} from "@/lib/composerDraft";
 import { createTopic, type Topic } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -75,6 +85,8 @@ export function NewTopicStage({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const attachmentDraft = useAttachmentDraft(config);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
+  const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey);
   const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT, draftScope));
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -112,13 +124,30 @@ export function NewTopicStage({
     setSelectedKeys((draft?.participants ?? []).map(personKey));
     const savedBody = readDraft(NEW_TOPIC_DRAFT, draftScope);
     setFirst(savedBody);
-    editorRef.current?.setMarkdown(savedBody);
+    setSyncedDraftKey(draftKey);
     attachmentDraft.restore(draftAttachmentsOf(savedBody));
-  }, [config.workspaceId, currentUserId]);
+  }, [draftKey]);
+
+  const switchingDraft = draftKey !== syncedDraftKey;
+  const activeFirst = switchingDraft ? readDraft(NEW_TOPIC_DRAFT, draftScope) : first;
+  const effectiveAttachments = useMemo(
+    () => reconcileComposerAttachments(activeFirst, switchingDraft ? draftAttachmentsOf(activeFirst) : attachmentDraft.items),
+    [activeFirst, switchingDraft, attachmentDraft.items],
+  );
 
   const change = (next: string) => {
     setFirst(next);
     writeDraft(NEW_TOPIC_DRAFT, next, draftScope);
+  };
+
+  const handleRemoveAttachment = (id: string) => {
+    attachmentDraft.remove(id);
+    const current = editorRef.current?.getMarkdown() ?? activeFirst;
+    const cleaned = stripAttachmentRef(current, id);
+    if (cleaned !== current) {
+      editorRef.current?.setMarkdown(cleaned);
+      change(cleaned);
+    }
   };
 
   const people = useMemo(() => {
@@ -277,10 +306,10 @@ export function NewTopicStage({
       ? t("common.you")
       : (selectedPeople.find((item) => personKey(item) === owner)?.name ?? t("common.you"));
 
-  const readyAttachments = attachmentDraft.items.filter((item) => item.status === "ready");
-  const uploadingAttachment = attachmentDraft.items.some((item) => item.status === "uploading");
-  const hasFailedAttachment = attachmentDraft.items.some((item) => item.status === "failed");
-  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
+  const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");
+  const uploadingAttachment = effectiveAttachments.some((item) => item.status === "uploading");
+  const hasFailedAttachment = effectiveAttachments.some((item) => item.status === "failed");
+  const canSubmit = (activeFirst.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -295,6 +324,9 @@ export function NewTopicStage({
 
   const submit = async () => {
     if (!canSubmit) return;
+    const rawBody = editorRef.current?.getMarkdown() ?? activeFirst;
+    const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments);
+    if (hasLocalDraftAttachment(body)) return;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -310,7 +342,7 @@ export function NewTopicStage({
         group_id: group?.id || undefined,
         first_message: {
           body_format: "markdown",
-          body: editorRef.current?.getMarkdown() ?? first,
+          body,
         },
       });
       attachmentDraft.reset();
@@ -405,6 +437,7 @@ export function NewTopicStage({
             ) : null}
 
             <ComposerEditor
+              key={draftKey}
               ref={editorRef}
               onChange={change}
               onMention={() => undefined}
@@ -415,12 +448,12 @@ export function NewTopicStage({
               }}
               onSubmit={() => void submit()}
               onPasteFiles={(files) => void attachmentDraft.upload(files)}
-              attachments={attachmentDraft.items}
-              onRemoveAttachment={attachmentDraft.remove}
+              attachments={effectiveAttachments}
+              onRemoveAttachment={handleRemoveAttachment}
               onOpenAttachment={() => undefined}
               ariaLabel={t("topic.new.field.first")}
               placeholder={t("topic.new.placeholder.first")}
-              defaultValue={first}
+              defaultValue={activeFirst}
               autoFocus
               maxHeight="36dvh"
               className="min-h-[88px] px-4 pb-2 pt-3.5 text-[16px] leading-relaxed desk:text-[15px]"
@@ -447,13 +480,13 @@ export function NewTopicStage({
             />
 
             <FailedAttachmentStrip
-              attachments={attachmentDraft.items}
+              attachments={effectiveAttachments}
               onRetry={attachmentDraft.retry}
               onReselect={(id) => {
-                attachmentDraft.remove(id);
+                handleRemoveAttachment(id);
                 fileRef.current?.click();
               }}
-              onRemove={attachmentDraft.remove}
+              onRemove={handleRemoveAttachment}
             />
 
             <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">

@@ -14,6 +14,7 @@ const lsSet = (k: string, v: string | null) => (v === null ? removeStorage(k) : 
 const MAX_EVENTS = 500, PLANE_KEY = "podgents.controlPlane", OVERRIDE_KEY = "podgents.devSession";
 export const SSE_BACKOFF_BASE_MS = 1000;
 export const SSE_BACKOFF_MAX_MS = 30_000;
+export const SSE_STABLE_OPEN_MS = 10_000;
 
 interface ConnectionOverride { baseUrl?: string; workspaceId?: string; token?: string; }
 interface StreamState { status: StreamStatus | "idle"; events: EventEnvelope[]; cursor: number; heartbeatAt: number | null; resetReason: string | null; resetCount: number; failure: ApiFailure | null; attempts: number; }
@@ -61,6 +62,7 @@ class SharedStreamChannel {
   private reconnectTimer: number | null = null;
   private stallTimer: number | null = null;
   private lastActivityAt = Date.now();
+  private openedAt: number | null = null;
   private consecutiveFailures = 0;
   private disposed = false;
 
@@ -167,10 +169,16 @@ class SharedStreamChannel {
   private scheduleReconnect(failure?: ApiFailure | null): void {
     if (this.disposed || this.subscribers.size === 0) return;
     if (isAuthFailure(failure)) {
+      this.openedAt = null;
       this.clearReconnectTimer();
       return;
     }
     this.clearReconnectTimer();
+    // Reset backoff only after a connection remained open long enough to be considered stable.
+    if (this.openedAt !== null && Date.now() - this.openedAt >= SSE_STABLE_OPEN_MS) {
+      this.consecutiveFailures = 0;
+    }
+    this.openedAt = null;
     this.consecutiveFailures += 1;
     const delay = computeReconnectDelayMs(this.consecutiveFailures);
     this.reconnectTimer = window.setTimeout(() => {
@@ -192,6 +200,7 @@ class SharedStreamChannel {
     });
     this.abortCurrent = () => { batcher.cancel(); ctrl.abort(); };
     this.lastActivityAt = Date.now();
+    this.openedAt = null;
     this.emit({
       ...this.state,
       status: this.state.attempts === 0 ? "connecting" : "reconnecting",
@@ -218,8 +227,9 @@ class SharedStreamChannel {
       onStatus: (status, failure) => {
         if (ctrl.signal.aborted || this.disposed) return;
         if (status === "open") {
-          this.lastActivityAt = Date.now();
-          this.consecutiveFailures = 0;
+          const now = Date.now();
+          this.lastActivityAt = now;
+          this.openedAt = now;
           this.emit({ ...this.state, status: "open", failure: null });
           this.syncStallWatchdog();
           return;
@@ -245,6 +255,7 @@ class SharedStreamChannel {
       onFrame: (frame) => {
         if (ctrl.signal.aborted || this.disposed) return;
         this.lastActivityAt = Date.now();
+        this.consecutiveFailures = 0;
         batcher.push(frame);
       },
       onFailure: (failure) => {

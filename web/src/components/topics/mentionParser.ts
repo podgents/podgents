@@ -89,38 +89,109 @@ function hasValidTrailingBoundary(name: string, nextChar: string | undefined): b
   return !UNICODE_CONTINUATION.test(nextChar);
 }
 
+export interface BoundMention {
+  /** Character offset of `@` in the composer Markdown body. */
+  start: number;
+  /** Length of `@name` (excluding trailing space). */
+  length: number;
+  id: string;
+  name: string;
+}
+
+/**
+ * Updates position-bound mention spans after a text change, shifting spans after the edit
+ * and dropping any binding whose `@name` text was modified.
+ */
+export function shiftBoundMentions(
+  bound: readonly BoundMention[],
+  prev: string,
+  next: string,
+): BoundMention[] {
+  if (bound.length === 0 || prev === next) return [...bound];
+
+  let prefix = 0;
+  const minLen = Math.min(prev.length, next.length);
+  while (prefix < minLen && prev[prefix] === next[prefix]) prefix += 1;
+
+  let suffix = 0;
+  while (
+    suffix < prev.length - prefix &&
+    suffix < next.length - prefix &&
+    prev[prev.length - 1 - suffix] === next[next.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const oldEnd = prev.length - suffix;
+  const newEnd = next.length - suffix;
+  const delta = newEnd - oldEnd;
+
+  const out: BoundMention[] = [];
+  for (const item of bound) {
+    const itemEnd = item.start + item.length;
+    let nextStart: number;
+    if (oldEnd <= item.start) {
+      nextStart = item.start + delta;
+    } else if (prefix >= itemEnd) {
+      nextStart = item.start;
+    } else {
+      // Edit touched inside the bound `@name` token; drop explicit binding.
+      continue;
+    }
+    if (nextStart >= 0 && next.slice(nextStart, nextStart + item.length) === `@${item.name}`) {
+      out.push({ ...item, start: nextStart });
+    }
+  }
+  return out;
+}
+
 /**
  * Extracts mentioned participant IDs from human composer input in appearance order.
  *
- * Uses longest-prefix matching with leading/trailing token boundaries, skips citations
- * and code blocks, and honors explicit participant picks when display names collide.
+ * Explicit position-bound picks take precedence at their `@` offset (preventing short-name
+ * overrides or duplicate-name collisions); remaining `@` tokens use longest-prefix,
+ * boundary-safe matching while skipping citations, code blocks, and URLs.
  */
 export function extractComposerMentions(
   body: string,
   participants: readonly Pick<DirectoryEntry, "id" | "name">[],
-  preferredByName?: ReadonlyMap<string, string>,
+  boundMentions?: readonly BoundMention[],
 ): string[] {
   if (!body || !body.includes("@") || participants.length === 0) return [];
 
   const masked = maskNonMentionRegions(body);
   if (!masked.includes("@")) return [];
 
+  const participantIds = new Set(participants.map((entry) => entry.id));
+  const boundByOffset = new Map<number, BoundMention>();
+  for (const item of boundMentions ?? []) {
+    if (!participantIds.has(item.id)) continue;
+    if (masked.slice(item.start, item.start + item.length) === `@${item.name}`) {
+      boundByOffset.set(item.start, item);
+    }
+  }
+
   const candidates = participants
     .map((entry, idx) => ({ id: entry.id, name: entry.name.trim(), idx }))
     .filter((entry) => entry.name.length > 0)
-    .sort((a, b) => {
-      if (b.name.length !== a.name.length) return b.name.length - a.name.length;
-      const prefA = preferredByName?.get(a.name) === a.id ? 1 : 0;
-      const prefB = preferredByName?.get(b.name) === b.id ? 1 : 0;
-      if (prefB !== prefA) return prefB - prefA;
-      return a.idx - b.idx;
-    });
+    .sort((a, b) => (b.name.length !== a.name.length ? b.name.length - a.name.length : a.idx - b.idx));
 
   const seen = new Set<string>();
   const out: string[] = [];
 
   for (let i = 0; i < masked.length; i += 1) {
     if (masked[i] !== "@") continue;
+
+    const bound = boundByOffset.get(i);
+    if (bound) {
+      if (!seen.has(bound.id)) {
+        seen.add(bound.id);
+        out.push(bound.id);
+      }
+      i += bound.length - 1;
+      continue;
+    }
+
     if (i > 0 && ASCII_WORD_CHAR.test(masked[i - 1]!)) continue;
 
     const rest = masked.slice(i + 1);

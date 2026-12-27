@@ -1,6 +1,7 @@
 import { splitDoc } from "@/components/topics/composerDoc";
 import { hasComposerMention } from "@/components/topics/mentionParser";
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
+import { ATTACHMENT_SCHEME } from "./attachmentRef";
 import { readStorage, removeStorage, writeStorage } from "./storage";
 
 const PREFIX = "podgents.draft.";
@@ -92,4 +93,47 @@ export function draftAttachmentsOf(body: string): DraftAttachment[] {
     });
   }
   return items;
+}
+
+/** Returns true when the Markdown body still references any local draft-* placeholder ID. */
+export function hasLocalDraftAttachment(body: string): boolean {
+  return draftAttachmentsOf(body).some((item) => isLocalDraftAttachmentId(item.id));
+}
+
+/** Merges tracked draft attachments with any untracked local draft-* references present in the body (e.g. via paste or undo). */
+export function reconcileComposerAttachments(body: string, attachments: readonly DraftAttachment[]): readonly DraftAttachment[] {
+  const trackedIds = new Set<string>();
+  for (const item of attachments) {
+    trackedIds.add(item.id.toLowerCase());
+    if (item.draftId) trackedIds.add(item.draftId.toLowerCase());
+  }
+  const extras = draftAttachmentsOf(body).filter(
+    (item) => isLocalDraftAttachmentId(item.id) && !trackedIds.has(item.id.toLowerCase()),
+  );
+  return extras.length > 0 ? [...attachments, ...extras] : attachments;
+}
+
+const ATTACHMENT_REF_RE = new RegExp(`(!?)\\[([^\\]\\n]*)\\]\\(${ATTACHMENT_SCHEME}([^\\s)]+)\\)`, "g");
+
+/** Replaces local draft-* refs with their server file IDs when the corresponding upload is already ready. */
+export function resolveUploadedAttachmentRefs(body: string, attachments: readonly DraftAttachment[]): string {
+  const readyByDraftId = new Map<string, string>();
+  for (const item of attachments) {
+    if (item.status === "ready" && item.draftId && !isLocalDraftAttachmentId(item.id)) {
+      readyByDraftId.set(item.draftId.toLowerCase(), item.id);
+    }
+  }
+  if (readyByDraftId.size === 0) return body;
+  return body.replace(ATTACHMENT_REF_RE, (full, bang: string, name: string, id: string) => {
+    const resolved = readyByDraftId.get(id.toLowerCase());
+    return resolved ? `${bang}[${name}](${ATTACHMENT_SCHEME}${resolved})` : full;
+  });
+}
+
+/** Strips all Markdown attachment references matching `attachmentId` from a composer body. */
+export function stripAttachmentRef(body: string, attachmentId: string): string {
+  const target = attachmentId.toLowerCase();
+  return body.replace(ATTACHMENT_REF_RE, (full, _bang: string, _name: string, id: string) =>
+    id.toLowerCase() === target ? "" : full,
+  );
 }

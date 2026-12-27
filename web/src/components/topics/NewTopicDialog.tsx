@@ -17,7 +17,17 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import { agentUsable, type Agent, type Project, type WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { NEW_TOPIC_DRAFT, draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft";
+import {
+  NEW_TOPIC_DRAFT,
+  draftAttachmentsOf,
+  hasLocalDraftAttachment,
+  readDraft,
+  reconcileComposerAttachments,
+  resolveUploadedAttachmentRefs,
+  scopedDraftKey,
+  stripAttachmentRef,
+  writeDraft,
+} from "@/lib/composerDraft";
 import { createTopic, type Topic } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -91,7 +101,9 @@ export function NewTopicDialog({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const attachmentDraft = useAttachmentDraft(config);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
-  const [first, setFirst] = useState("");
+  const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const [syncedDraft, setSyncedDraft] = useState({ open, key: draftKey });
+  const [first, setFirst] = useState(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""));
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -126,15 +138,34 @@ export function NewTopicDialog({
     writeDraft(NEW_TOPIC_DRAFT, next, draftScope);
   };
 
-  // Restore the local draft when the dialog opens; the editor mounts one commit later and loads the body itself.
-  const restored = useMemo(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""), [open, draftScope]);
-
+  // Restore the scoped local draft whenever the dialog opens or the active user/workspace changes.
   useEffect(() => {
-    if (!open) return;
-    setFirst(restored);
-    editorRef.current?.setMarkdown(restored);
-    attachmentDraft.restore(draftAttachmentsOf(restored));
-  }, [open, restored]);
+    if (!open) {
+      setSyncedDraft((cur) => (cur.open ? { open: false, key: draftKey } : cur));
+      return;
+    }
+    const savedBody = readDraft(NEW_TOPIC_DRAFT, draftScope);
+    setFirst(savedBody);
+    setSyncedDraft({ open: true, key: draftKey });
+    attachmentDraft.restore(draftAttachmentsOf(savedBody));
+  }, [open, draftKey]);
+
+  const switchingDraft = open && (!syncedDraft.open || syncedDraft.key !== draftKey);
+  const activeFirst = switchingDraft ? readDraft(NEW_TOPIC_DRAFT, draftScope) : first;
+  const effectiveAttachments = useMemo(
+    () => reconcileComposerAttachments(activeFirst, switchingDraft ? draftAttachmentsOf(activeFirst) : attachmentDraft.items),
+    [activeFirst, switchingDraft, attachmentDraft.items],
+  );
+
+  const handleRemoveAttachment = (id: string) => {
+    attachmentDraft.remove(id);
+    const current = editorRef.current?.getMarkdown() ?? activeFirst;
+    const cleaned = stripAttachmentRef(current, id);
+    if (cleaned !== current) {
+      editorRef.current?.setMarkdown(cleaned);
+      change(cleaned);
+    }
+  };
 
   const people = useMemo(() => {
     const list: Participant[] = agents
@@ -314,10 +345,10 @@ export function NewTopicDialog({
     setSubmitting(false);
   };
 
-  const readyAttachments = attachmentDraft.items.filter((item) => item.status === "ready");
-  const uploadingAttachment = attachmentDraft.items.some((item) => item.status === "uploading");
-  const hasFailedAttachment = attachmentDraft.items.some((item) => item.status === "failed");
-  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
+  const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");
+  const uploadingAttachment = effectiveAttachments.some((item) => item.status === "uploading");
+  const hasFailedAttachment = effectiveAttachments.some((item) => item.status === "failed");
+  const canSubmit = (activeFirst.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -327,6 +358,9 @@ export function NewTopicDialog({
 
   const submit = async () => {
     if (!canSubmit) return;
+    const rawBody = editorRef.current?.getMarkdown() ?? activeFirst;
+    const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments);
+    if (hasLocalDraftAttachment(body)) return;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -344,7 +378,7 @@ export function NewTopicDialog({
         group_id: group?.id || undefined,
         first_message: {
           body_format: "markdown",
-          body: editorRef.current?.getMarkdown() ?? first,
+          body,
         },
       });
       attachmentDraft.reset();
@@ -465,6 +499,7 @@ export function NewTopicDialog({
                   error={failure ? t(failure.messageKey) : undefined}
                 >
                   <ComposerEditor
+                    key={draftKey}
                     ref={editorRef}
                     onChange={change}
                     onMention={() => undefined}
@@ -475,12 +510,12 @@ export function NewTopicDialog({
                     }}
                     onSubmit={() => void submit()}
                     onPasteFiles={(files) => void attachmentDraft.upload(files)}
-                    attachments={attachmentDraft.items}
-                    onRemoveAttachment={attachmentDraft.remove}
+                    attachments={effectiveAttachments}
+                    onRemoveAttachment={handleRemoveAttachment}
                     onOpenAttachment={() => undefined}
                     ariaLabel={t("topic.new.field.first")}
                     placeholder={t("topic.new.placeholder.first")}
-                    defaultValue={restored}
+                    defaultValue={activeFirst}
                     autoFocus
                     maxHeight="40dvh"
                     className="min-h-[126px] px-0.5 pt-1 text-[16px] leading-relaxed desk:text-[15px]"
@@ -526,13 +561,13 @@ export function NewTopicDialog({
           </Popover>
 
           <FailedAttachmentStrip
-            attachments={attachmentDraft.items}
+            attachments={effectiveAttachments}
             onRetry={attachmentDraft.retry}
             onReselect={(id) => {
-              attachmentDraft.remove(id);
+              handleRemoveAttachment(id);
               fileRef.current?.click();
             }}
-            onRemove={attachmentDraft.remove}
+            onRemove={handleRemoveAttachment}
             className="px-0 pt-2"
           />
 

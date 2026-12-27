@@ -32,7 +32,7 @@ export interface ComposerEditorProps {
   /** Files pasted in. */
   onPasteFiles: (files: File[]) => void;
   /** Composer attachments: images render inline, other files as clickable file chips. */
-  attachments: DraftAttachment[];
+  attachments: readonly DraftAttachment[];
   onRemoveAttachment: (id: string) => void;
   onOpenAttachment: (id: string) => void;
   placeholder?: string;
