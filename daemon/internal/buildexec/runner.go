@@ -33,6 +33,8 @@ const (
 	maxCapturedOutputBytes = 1 << 20
 	// maxLineBufferBytes caps a single unterminated line (such as progress output) in memory.
 	maxLineBufferBytes = 64 << 10
+	// maxDiagnosticTailBytes caps the redacted-before-truncation failure diagnostic tail per stream.
+	maxDiagnosticTailBytes = 8 << 10
 )
 
 // Command is a single external command invocation.
@@ -52,6 +54,10 @@ type CommandResult struct {
 	Stdout   string
 	Stderr   string
 	ExitCode int
+	// HasDiag indicates DiagStdout/DiagStderr were captured via streaming redact-before-truncate.
+	HasDiag    bool
+	DiagStdout string
+	DiagStderr string
 }
 
 // LineHandler receives one line of command output (newline stripped). Implementations handle throttling and redaction.
@@ -115,21 +121,26 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	defer close(watchDone)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
+	stdoutDiag := newRedactedTailBuffer(command.Secrets, maxDiagnosticTailBytes)
+	stderrDiag := newRedactedTailBuffer(command.Secrets, maxDiagnosticTailBytes)
 	var wg sync.WaitGroup
-	consume := func(reader io.Reader, target *bytes.Buffer) {
+	consume := func(reader io.Reader, target *bytes.Buffer, diag *redactedTailBuffer) {
 		defer wg.Done()
-		consumeStream(reader, target, maxCapturedOutputBytes, maxLineBufferBytes, command.Secrets, onLine)
+		consumeStream(reader, target, diag, maxCapturedOutputBytes, maxLineBufferBytes, command.Secrets, onLine)
 	}
 	wg.Add(2)
-	go consume(stdout, &stdoutBuf)
-	go consume(stderr, &stderrBuf)
+	go consume(stdout, &stdoutBuf, stdoutDiag)
+	go consume(stderr, &stderrBuf, stderrDiag)
 	// Drain stdout and stderr pipes completely before Wait closes them.
 	wg.Wait()
 	waitErr := process.Wait()
 	result := CommandResult{
-		Stdout:   stdoutBuf.String(),
-		Stderr:   stderrBuf.String(),
-		ExitCode: process.ProcessState.ExitCode(),
+		Stdout:     stdoutBuf.String(),
+		Stderr:     stderrBuf.String(),
+		ExitCode:   process.ProcessState.ExitCode(),
+		HasDiag:    true,
+		DiagStdout: stdoutDiag.Finish(),
+		DiagStderr: stderrDiag.Finish(),
 	}
 	if waitErr != nil {
 		if result.ExitCode == 0 {
@@ -140,12 +151,99 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	return result, nil
 }
 
+// redactedTailBuffer redacts secrets across streaming read boundaries before retaining only the
+// trailing maxTail bytes, preventing a secret spanning the 1 MiB raw cap from leaking in errors.
+type redactedTailBuffer struct {
+	secrets [][]byte
+	overlap int
+	maxTail int
+	pending []byte
+	tail    []byte
+}
+
+func newRedactedTailBuffer(secrets []string, maxTail int) *redactedTailBuffer {
+	if maxTail <= 0 {
+		maxTail = maxDiagnosticTailBytes
+	}
+	rawSecrets := make([][]byte, 0, len(secrets))
+	maxLen := 0
+	for _, s := range secrets {
+		if s == "" {
+			continue
+		}
+		b := []byte(s)
+		rawSecrets = append(rawSecrets, b)
+		if len(b) > maxLen {
+			maxLen = len(b)
+		}
+	}
+	overlap := 0
+	if maxLen > 1 {
+		overlap = maxLen - 1
+	}
+	return &redactedTailBuffer{
+		secrets: rawSecrets,
+		overlap: overlap,
+		maxTail: maxTail,
+	}
+}
+
+func (b *redactedTailBuffer) Write(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	if len(b.secrets) == 0 {
+		b.appendTail(data)
+		return
+	}
+	b.pending = append(b.pending, data...)
+	b.pending = redactBytes(b.pending, b.secrets)
+	commit := len(b.pending) - b.overlap
+	if commit <= 0 {
+		return
+	}
+	b.appendTail(b.pending[:commit])
+	remaining := len(b.pending) - commit
+	copy(b.pending, b.pending[commit:])
+	b.pending = b.pending[:remaining]
+}
+
+func (b *redactedTailBuffer) Finish() string {
+	if len(b.pending) > 0 {
+		b.appendTail(redactBytes(b.pending, b.secrets))
+		b.pending = nil
+	}
+	b.trimTail(b.maxTail)
+	return string(b.tail)
+}
+
+func (b *redactedTailBuffer) appendTail(data []byte) {
+	b.tail = append(b.tail, data...)
+	if len(b.tail) > b.maxTail*2 {
+		b.trimTail(b.maxTail)
+	}
+}
+
+func (b *redactedTailBuffer) trimTail(limit int) {
+	if len(b.tail) <= limit {
+		return
+	}
+	start := len(b.tail) - limit
+	for start < len(b.tail) && !utf8.RuneStart(b.tail[start]) {
+		start++
+	}
+	remaining := len(b.tail) - start
+	copy(b.tail, b.tail[start:])
+	b.tail = b.tail[:remaining]
+}
+
 // consumeStream captures raw bytes into target up to maxCapturedBytes without inserting synthetic
-// newlines, while streaming bounded log lines to onLine (splitting on '\r'/'\n', redacting secrets
-// across chunk boundaries, and preserving multibyte UTF-8 runes across read boundaries).
+// newlines, updates diag with redacted-before-truncated tail output, and streams bounded log lines
+// to onLine (splitting on '\r'/'\n', redacting across chunk boundaries, and preserving UTF-8 runes).
 func consumeStream(
 	reader io.Reader,
 	target *bytes.Buffer,
+	diag *redactedTailBuffer,
 	maxCapturedBytes int,
 	maxLineBytes int,
 	secrets []string,
@@ -194,6 +292,9 @@ func consumeStream(
 		n, readErr := reader.Read(chunk)
 		if n > 0 {
 			data := chunk[:n]
+			if diag != nil {
+				diag.Write(data)
+			}
 			if target != nil && maxCapturedBytes > 0 {
 				if remaining := maxCapturedBytes - target.Len(); remaining > 0 {
 					if len(data) > remaining {

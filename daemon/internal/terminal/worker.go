@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/podgents/podgents/daemon/internal/controlplane"
@@ -134,22 +135,22 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	logger.Info("terminal_started", "tty", session.TTY)
 	defer process.close()
 
-	outputCtx, stopOutput := context.WithCancel(ctx)
-	defer stopOutput()
-
 	outputs := make(chan controlplane.ShellFrame, 64)
+	drainAndFinish := make(chan struct{})
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		w.postOutput(outputCtx, session.ID, outputs, logger)
+		w.postOutput(ctx, session.ID, outputs, drainAndFinish, logger)
 	}()
 
+	pumpStop := make(chan struct{})
+	var pumpState pumpTracker
 	var readers sync.WaitGroup
 	readers.Add(1)
-	go pumpOutput(outputCtx, writerDone, process.stdout, "stdout", outputs, &readers)
+	go pumpOutput(ctx, pumpStop, writerDone, &pumpState, process.stdout, "stdout", outputs, &readers)
 	if process.stderr != nil {
 		readers.Add(1)
-		go pumpOutput(outputCtx, writerDone, process.stderr, "stderr", outputs, &readers)
+		go pumpOutput(ctx, pumpStop, writerDone, &pumpState, process.stderr, "stderr", outputs, &readers)
 	}
 	readersDone := make(chan struct{})
 	go func() {
@@ -174,22 +175,20 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 		}
 	}()
 
-	// Observe the primary shell's exit independently of pipe/PTY EOF so a descendant holding
-	// inherited stdout/stderr/TTY fds cannot pin the session or drain gate indefinitely.
-	waitErr := process.command.Wait()
-	process.markExited()
+	// Wait observes shell exit and kills in-group descendants BEFORE reaping the zombie on Unix
+	// (or closes the Job Object on Windows), avoiding post-reap PID-reuse signals.
+	waitErr := process.wait()
 	close(processDone)
 	stopInput()
 
-	drained := waitForChannel(readersDone, outputDrainGrace)
-	if !drained {
-		process.reapDescendants()
-		drained = waitForChannel(readersDone, outputDrainHardLimit)
-	}
+	// Drain readers without cutting off slow PostShellOutput retries: only enforce a read-side
+	// stall timeout when no reader is waiting on a full outputs channel and no new bytes arrive.
+	drained := waitForReadersDrain(ctx, readersDone, outputs, &pumpState, process.closeReaders)
 	if drained {
 		close(outputs)
 	} else {
-		stopOutput()
+		close(pumpStop)
+		close(drainAndFinish)
 	}
 	<-writerDone
 	select {
@@ -212,20 +211,89 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	logger.Info("terminal_finished", "exit_code", code)
 }
 
+type pumpTracker struct {
+	inSend    atomic.Int32
+	readCount atomic.Int64
+}
+
+// waitForReadersDrain waits for readersDone while distinguishing upload backpressure from a
+// genuinely wedged read fd (e.g. a descendant that escaped the process group via setsid).
+// It never signals any PID; on a true read stall it only closes the local reader fds.
+func waitForReadersDrain(
+	ctx context.Context,
+	readersDone <-chan struct{},
+	outputs chan controlplane.ShellFrame,
+	state *pumpTracker,
+	closeReaders func(),
+) bool {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	lastReads := state.readCount.Load()
+	stallStart := time.Now()
+	closedLocal := false
+
+	for {
+		select {
+		case <-readersDone:
+			return true
+		case <-ctx.Done():
+			closeReaders()
+			return waitForChannel(readersDone, outputDrainHardLimit)
+		case <-ticker.C:
+			currentReads := state.readCount.Load()
+			// Active reads or upload backpressure mean readers are making forward progress or waiting
+			// on PostShellOutput retries; keep waiting so queued tail frames are never truncated.
+			if currentReads != lastReads || state.inSend.Load() > 0 || len(outputs) > 0 {
+				lastReads = currentReads
+				stallStart = time.Now()
+				continue
+			}
+			if !closedLocal {
+				if time.Since(stallStart) >= outputReadStallLimit {
+					closedLocal = true
+					closeReaders()
+					stallStart = time.Now()
+				}
+				continue
+			}
+			if time.Since(stallStart) >= outputDrainHardLimit {
+				return false
+			}
+		}
+	}
+}
+
 // pumpOutput forwards process output to the batching POST loop without blocking after cancellation.
-func pumpOutput(ctx context.Context, writerDone <-chan struct{}, reader interface{ Read([]byte) (int, error) }, stream string, out chan<- controlplane.ShellFrame, group *sync.WaitGroup) {
+func pumpOutput(
+	ctx context.Context,
+	pumpStop <-chan struct{},
+	writerDone <-chan struct{},
+	state *pumpTracker,
+	reader interface{ Read([]byte) (int, error) },
+	stream string,
+	out chan<- controlplane.ShellFrame,
+	group *sync.WaitGroup,
+) {
 	defer group.Done()
 	buffer := make([]byte, 16<<10)
 	for {
 		count, err := reader.Read(buffer)
 		if count > 0 {
+			state.readCount.Add(1)
 			payload := make([]byte, count)
 			copy(payload, buffer[:count])
+			state.inSend.Add(1)
 			select {
 			case out <- controlplane.ShellFrame{Stream: stream, Payload: payload}:
+				state.inSend.Add(-1)
 			case <-ctx.Done():
+				state.inSend.Add(-1)
+				return
+			case <-pumpStop:
+				state.inSend.Add(-1)
 				return
 			case <-writerDone:
+				state.inSend.Add(-1)
 				return
 			}
 		}
@@ -237,7 +305,13 @@ func pumpOutput(ctx context.Context, writerDone <-chan struct{}, reader interfac
 
 // postOutput batches frames to one request per ~16ms or 32KiB, retrying backpressure and
 // transient failures. Terminal output must not be dropped, so a batch is retried until stored.
-func (w *Worker) postOutput(ctx context.Context, sessionID string, frames <-chan controlplane.ShellFrame, logger *slog.Logger) {
+func (w *Worker) postOutput(
+	ctx context.Context,
+	sessionID string,
+	frames <-chan controlplane.ShellFrame,
+	drainAndFinish <-chan struct{},
+	logger *slog.Logger,
+) {
 	batch := make([]controlplane.ShellFrame, 0, 64)
 	bytes := 0
 	flush := func() {
@@ -276,11 +350,33 @@ func (w *Worker) postOutput(ctx context.Context, sessionID string, frames <-chan
 			w.sleep(ctx, delay)
 		}
 	}
+	drainQueued := func() {
+		for {
+			select {
+			case frame, ok := <-frames:
+				if !ok {
+					flush()
+					return
+				}
+				batch = append(batch, frame)
+				bytes += len(frame.Payload)
+				if bytes >= 32<<10 || len(batch) >= 64 {
+					flush()
+				}
+			default:
+				flush()
+				return
+			}
+		}
+	}
 	timer := time.NewTimer(16 * time.Millisecond)
 	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-drainAndFinish:
+			drainQueued()
 			return
 		case frame, ok := <-frames:
 			if !ok {
@@ -370,7 +466,7 @@ func waitForChannel(ch <-chan struct{}, limit time.Duration) bool {
 }
 
 const (
-	outputDrainGrace     = 250 * time.Millisecond
+	outputReadStallLimit = 500 * time.Millisecond
 	outputDrainHardLimit = time.Second
 )
 

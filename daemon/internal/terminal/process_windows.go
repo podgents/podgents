@@ -86,6 +86,16 @@ func startProcess(command *exec.Cmd, tty bool, cols, rows int, env []string) (*s
 
 func (p *shellProcess) resize(cols, rows int) {}
 
+func (p *shellProcess) wait() error {
+	if p == nil || p.command == nil {
+		return nil
+	}
+	err := p.command.Wait()
+	// Closing the Job Object handle kills descendants cleanly without PID-reuse risk.
+	p.markExited()
+	return err
+}
+
 func (p *shellProcess) markExited() {
 	if p == nil {
 		return
@@ -98,20 +108,6 @@ func (p *shellProcess) markExited() {
 	if releaseJob != nil {
 		releaseJob()
 	}
-}
-
-func (p *shellProcess) reapDescendants() {
-	if p == nil {
-		return
-	}
-	p.mu.Lock()
-	releaseJob := p.releaseJob
-	p.releaseJob = nil
-	p.mu.Unlock()
-	if releaseJob != nil {
-		releaseJob()
-	}
-	p.closeReaders()
 }
 
 func (p *shellProcess) closeReaders() {

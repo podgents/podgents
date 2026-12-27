@@ -356,10 +356,16 @@ func (m *Manager) startPrepareFlightLockedOp(
 	return flight, waiterID, waiter, State{}, nil
 }
 
-// CancelPrepare aborts any in-flight runtime or image download.
+// CancelPrepare aborts any in-flight runtime or image download and atomically stops new joiners.
 func (m *Manager) CancelPrepare() bool {
 	m.mu.Lock()
 	cancel := m.prepareCancel
+	if flight := m.activePrepare; flight != nil {
+		flight.mu.Lock()
+		flight.closed = true
+		flight.mu.Unlock()
+		m.activePrepare = nil
+	}
 	m.mu.Unlock()
 	if cancel == nil {
 		return false

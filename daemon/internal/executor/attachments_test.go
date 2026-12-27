@@ -40,7 +40,7 @@ func TestLocalAttachmentNameTruncatesUTF8SafelyForLongCJKNames(t *testing.T) {
 	}
 }
 
-func TestPruneManagedAttachmentsOnlyRemovesDaemonOwnedFilesAndPreservesUserEntries(t *testing.T) {
+func TestPruneManagedAttachmentsChecksFingerprintAndPreservesUserEntries(t *testing.T) {
 	dir := t.TempDir()
 	manifestPath := filepath.Join(t.TempDir(), "manifest.json")
 	outsideDir := t.TempDir()
@@ -50,24 +50,38 @@ func TestPruneManagedAttachmentsOnlyRemovesDaemonOwnedFilesAndPreservesUserEntri
 	}
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 
-	writeAged := func(name string, size int, age time.Duration) {
+	writeAged := func(name string, body []byte, age time.Duration) string {
 		t.Helper()
 		full := filepath.Join(dir, name)
-		if err := os.WriteFile(full, make([]byte, size), 0o600); err != nil {
+		if err := os.WriteFile(full, body, 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
 		}
 		ts := now.Add(-age)
 		if err := os.Chtimes(full, ts, ts); err != nil {
 			t.Fatalf("chtimes %s: %v", name, err)
 		}
+		digest, ok := fileSHA256(full)
+		if !ok {
+			t.Fatalf("hash %s failed", name)
+		}
+		return digest
 	}
 
-	// Daemon-managed files.
-	writeAged("01-expired.png", 10, 48*time.Hour)
-	writeAged("02-oldest.png", 100, 3*time.Hour)
-	writeAged("03-middle.png", 100, 2*time.Hour)
-	writeAged("04-recent.png", 100, 1*time.Hour)
-	writeAged("01-current.png", 100, 0)
+	// Daemon-managed files with recorded SHA-256 fingerprints.
+	dExpired := writeAged("01-expired.png", make([]byte, 10), 48*time.Hour)
+	dOldest := writeAged("02-oldest.png", make([]byte, 100), 3*time.Hour)
+	dEdited := writeAged("03-edited.png", []byte("original-daemon-bytes"), 72*time.Hour)
+	dRecent := writeAged("04-recent.png", make([]byte, 100), 1*time.Hour)
+	dCurrent := writeAged("01-current.png", make([]byte, 100), 0)
+
+	// Simulate the user editing 03-edited.png after download: fingerprint no longer matches.
+	if err := os.WriteFile(filepath.Join(dir, "03-edited.png"), []byte("user-modified-content"), 0o600); err != nil {
+		t.Fatalf("modify 03-edited.png: %v", err)
+	}
+	editedTS := now.Add(-72 * time.Hour)
+	if err := os.Chtimes(filepath.Join(dir, "03-edited.png"), editedTS, editedTS); err != nil {
+		t.Fatalf("chtimes 03-edited.png: %v", err)
+	}
 
 	// User-created subdir, user-created file, and symlink must never be touched.
 	userSubdir := filepath.Join(dir, "user-notes")
@@ -78,27 +92,30 @@ func TestPruneManagedAttachmentsOnlyRemovesDaemonOwnedFilesAndPreservesUserEntri
 	if err := os.WriteFile(userSubFile, []byte("user subdir content"), 0o600); err != nil {
 		t.Fatalf("write user subdir file: %v", err)
 	}
-	writeAged("user-manual.txt", 100, 72*time.Hour)
+	writeAged("user-manual.txt", []byte("manual"), 72*time.Hour)
 	symlinkEntry := filepath.Join(dir, "05-symlink.txt")
 	if err := os.Symlink(outsideTarget, symlinkEntry); err != nil {
 		t.Fatalf("symlink entry: %v", err)
 	}
 
-	managed := map[string]bool{
-		"01-expired.png": true,
-		"02-oldest.png":  true,
-		"03-middle.png":  true,
-		"04-recent.png":  true,
-		"01-current.png": true,
-		"05-symlink.txt": true,
+	managed := map[string]string{
+		"01-expired.png": dExpired,
+		"02-oldest.png":  dOldest,
+		"03-edited.png":  dEdited,
+		"04-recent.png":  dRecent,
+		"01-current.png": dCurrent,
+		"05-symlink.txt": dExpired,
 	}
 	pruneManagedAttachments(dir, manifestPath, managed, map[string]bool{"01-current.png": true}, 2, 250, 24*time.Hour, now)
 
-	// Managed files are bounded to keep + newest managed entry.
-	for _, shouldExist := range []string{"01-current.png", "04-recent.png", "user-manual.txt", "05-symlink.txt"} {
+	// Managed files are bounded to keep + newest managed entry; edited file is preserved and dropped from manifest.
+	for _, shouldExist := range []string{"01-current.png", "04-recent.png", "03-edited.png", "user-manual.txt", "05-symlink.txt"} {
 		if _, err := os.Lstat(filepath.Join(dir, shouldExist)); err != nil {
 			t.Fatalf("expected %s to remain, err=%v", shouldExist, err)
 		}
+	}
+	if _, stillManaged := managed["03-edited.png"]; stillManaged {
+		t.Fatal("user-edited file must be removed from managed manifest")
 	}
 	if _, err := os.Stat(userSubFile); err != nil {
 		t.Fatalf("user subdirectory content was removed: %v", err)
@@ -106,22 +123,47 @@ func TestPruneManagedAttachmentsOnlyRemovesDaemonOwnedFilesAndPreservesUserEntri
 	if _, err := os.Stat(outsideTarget); err != nil {
 		t.Fatalf("symlink target outside dir was removed: %v", err)
 	}
-	for _, shouldBeGone := range []string{"01-expired.png", "02-oldest.png", "03-middle.png"} {
+	for _, shouldBeGone := range []string{"01-expired.png", "02-oldest.png"} {
 		if _, err := os.Lstat(filepath.Join(dir, shouldBeGone)); !os.IsNotExist(err) {
-			t.Fatalf("expected managed file %s to be pruned, stat err=%v", shouldBeGone, err)
+			t.Fatalf("expected unmodified managed file %s to be pruned, stat err=%v", shouldBeGone, err)
 		}
 	}
 }
 
-func TestMaterializeAttachmentsNoItemsPreservesUserDirAndRefusesSymlinkDir(t *testing.T) {
+func TestMaterializeAttachmentsDoesNotOverwriteUnownedOrEditedFilesAndRefusesSymlinkDir(t *testing.T) {
 	client := &fakeControlPlane{attachments: map[string]string{
-		"file-1": "hello",
+		"file-1": "daemon-v1",
+		"file-2": "daemon-v2",
 	}}
 	exec, _ := newTestExecutor(t, client, &fakeEngine{session: newFakeSession()})
 
-	// 1. No-attachment run preserves user directories and files inside attachments/.
+	// 1. First-time download must not overwrite a pre-existing unowned regular file with the same name.
 	workDir := t.TempDir()
-	userSubdir := filepath.Join(workDir, attachmentDir, "custom-folder")
+	attDir := filepath.Join(workDir, attachmentDir)
+	if err := os.MkdirAll(attDir, 0o700); err != nil {
+		t.Fatalf("mkdir attDir: %v", err)
+	}
+	userOriginal := filepath.Join(attDir, "01-note.txt")
+	if err := os.WriteFile(userOriginal, []byte("my-own-file"), 0o600); err != nil {
+		t.Fatalf("write user file: %v", err)
+	}
+	got := exec.materializeAttachments(context.Background(), "run-1", workDir, []v1.RunAttachment{
+		{FileID: "file-1", Name: "note.txt", Size: 9, Sequence: 1, Kind: "text"},
+	})
+	if len(got) != 1 || got[0].Path != "attachments/01-note-2.txt" {
+		t.Fatalf("expected alternate filename for collision with unowned file, got %+v", got)
+	}
+	rawUser, _ := os.ReadFile(userOriginal)
+	if string(rawUser) != "my-own-file" {
+		t.Fatalf("unowned file was overwritten: %q", string(rawUser))
+	}
+	rawDaemon, _ := os.ReadFile(filepath.Join(attDir, "01-note-2.txt"))
+	if string(rawDaemon) != "daemon-v1" {
+		t.Fatalf("downloaded file content = %q, want daemon-v1", string(rawDaemon))
+	}
+
+	// 2. No-attachment run preserves user directories and files inside attachments/.
+	userSubdir := filepath.Join(attDir, "custom-folder")
 	if err := os.MkdirAll(userSubdir, 0o700); err != nil {
 		t.Fatalf("mkdir user subdir: %v", err)
 	}
@@ -129,35 +171,32 @@ func TestMaterializeAttachmentsNoItemsPreservesUserDirAndRefusesSymlinkDir(t *te
 	if err := os.WriteFile(userFile, []byte("keep"), 0o600); err != nil {
 		t.Fatalf("write user file: %v", err)
 	}
-	if got := exec.materializeAttachments(context.Background(), "run-empty", workDir, nil); got != nil {
-		t.Fatalf("expected nil for empty items, got %+v", got)
+	if empty := exec.materializeAttachments(context.Background(), "run-empty", workDir, nil); empty != nil {
+		t.Fatalf("expected nil for empty items, got %+v", empty)
 	}
 	if _, err := os.Stat(userFile); err != nil {
 		t.Fatalf("no-attachment run removed user subdir file: %v", err)
 	}
 
-	// 2. If attachments itself is a symlink pointing outside the workspace, refuse to follow or prune it.
+	// 3. If attachments itself is a symlink pointing outside the workspace, refuse to follow or prune it.
 	outsideDir := t.TempDir()
 	outsideFile := filepath.Join(outsideDir, "01-outside.txt")
 	if err := os.WriteFile(outsideFile, []byte("outside-data"), 0o600); err != nil {
 		t.Fatalf("write outside file: %v", err)
 	}
+	outsideDigest, _ := fileSHA256(outsideFile)
 	linkWorkDir := t.TempDir()
 	if err := os.Symlink(outsideDir, filepath.Join(linkWorkDir, attachmentDir)); err != nil {
 		t.Fatalf("create attachments symlink: %v", err)
 	}
-	// Pre-populate a manifest referencing 01-outside.txt to ensure symlink guard still blocks pruning.
-	saveAttachmentManifest(exec.attachmentManifestPath(linkWorkDir), map[string]bool{"01-outside.txt": true})
+	saveAttachmentManifest(exec.attachmentManifestPath(linkWorkDir), map[string]string{"01-outside.txt": outsideDigest})
 
-	// Empty run must leave outside symlink target untouched.
 	exec.materializeAttachments(context.Background(), "run-link-empty", linkWorkDir, nil)
 	if _, err := os.Stat(outsideFile); err != nil {
 		t.Fatalf("empty run pruned through attachments symlink: %v", err)
 	}
-
-	// Non-empty run must fail attachment materialization without writing into outsideDir.
 	res := exec.materializeAttachments(context.Background(), "run-link-write", linkWorkDir, []v1.RunAttachment{
-		{FileID: "file-1", Name: "doc.txt", Size: 5, Sequence: 1, Kind: "text"},
+		{FileID: "file-2", Name: "doc.txt", Size: 9, Sequence: 1, Kind: "text"},
 	})
 	if len(res) != 1 || res[0].Failure == "" {
 		t.Fatalf("expected symlink attachments dir to fail materialization, got %+v", res)

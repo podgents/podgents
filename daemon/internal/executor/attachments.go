@@ -77,7 +77,7 @@ func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string
 	}
 	managed, _ := loadAttachmentManifest(manifestPath)
 	if managed == nil {
-		managed = map[string]bool{}
+		managed = map[string]string{}
 	}
 	out := make([]materializedAttachment, 0, len(items))
 	used := map[string]bool{}
@@ -96,9 +96,9 @@ func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string
 			})
 			continue
 		}
-		localName := localAttachmentName(index, item.Name, used)
+		localName := resolveAttachmentName(target, index, item.Name, used, managed)
 		path := filepath.Join(target, localName)
-		size, err := e.downloadAttachment(ctx, runID, item.FileID, path)
+		size, digest, err := e.downloadAttachment(ctx, runID, item.FileID, path)
 		if err != nil {
 			e.logger().Warn("attachment_download_failed", "run_id", runID,
 				"file_id", item.FileID, "error", err.Error())
@@ -108,7 +108,7 @@ func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string
 			continue
 		}
 		keep[localName] = true
-		managed[localName] = true
+		managed[localName] = digest
 		out = append(out, materializedAttachment{
 			Name: displayName(item.Name), Kind: item.Kind, Sequence: item.Sequence, Size: size,
 			Path: filepath.ToSlash(filepath.Join(attachmentDir, localName)),
@@ -126,24 +126,24 @@ func appendFailure(items []v1.RunAttachment, reason string) []materializedAttach
 	return out
 }
 
-func (e *Executor) downloadAttachment(ctx context.Context, runID, fileID, path string) (int64, error) {
+func (e *Executor) downloadAttachment(ctx context.Context, runID, fileID, path string) (int64, string, error) {
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return 0, fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
+			return 0, "", fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return 0, err
+		return 0, "", err
 	}
 	downloadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	reader, _, err := e.client.OpenAttachment(downloadCtx, runID, fileID)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer func() { _ = reader.Close() }()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".podgents-att-*.tmp")
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := func() {
@@ -152,35 +152,58 @@ func (e *Executor) downloadAttachment(ctx context.Context, runID, fileID, path s
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		cleanupTmp()
-		return 0, err
+		return 0, "", err
 	}
-	size, err := io.Copy(tmp, io.LimitReader(reader, maxAttachmentBytes+1))
+	hasher := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(reader, maxAttachmentBytes+1))
 	if err != nil {
 		cleanupTmp()
-		return 0, err
+		return 0, "", err
 	}
 	if size > maxAttachmentBytes {
 		cleanupTmp()
-		return 0, fmt.Errorf("attachment exceeds %d bytes", maxAttachmentBytes)
+		return 0, "", fmt.Errorf("attachment exceeds %d bytes", maxAttachmentBytes)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return 0, err
+		return 0, "", err
 	}
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			_ = os.Remove(tmpPath)
-			return 0, fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
+			return 0, "", fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		_ = os.Remove(tmpPath)
-		return 0, err
+		return 0, "", err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		return 0, err
+		return 0, "", err
 	}
-	return size, nil
+	return size, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// resolveAttachmentName picks a local filename that never overwrites an existing unowned or
+// user-modified file in target. Confirmed unmodified daemon-owned files may be replaced in place.
+func resolveAttachmentName(target string, index int, name string, used map[string]bool, managed map[string]string) string {
+	for {
+		candidate := localAttachmentName(index, name, used)
+		fullPath := filepath.Join(target, candidate)
+		_, err := os.Lstat(fullPath)
+		if errors.Is(err, os.ErrNotExist) {
+			return candidate
+		}
+		if err == nil {
+			if expected, ok := managed[candidate]; ok && expected != "" {
+				if isOwnedManagedFile(fullPath, expected) {
+					return candidate
+				}
+				// Content diverged from what the daemon wrote; relinquish ownership so user edits are preserved.
+				delete(managed, candidate)
+			}
+		}
+	}
 }
 
 // localAttachmentName builds a safe, stable, readable local file name:
@@ -223,7 +246,32 @@ func truncateUTF8Bytes(value string, maxBytes int) string {
 }
 
 type attachmentManifest struct {
-	Files []string `json:"files"`
+	Files map[string]string `json:"files"`
+}
+
+func fileSHA256(path string) (string, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), true
+}
+
+func isOwnedManagedFile(path, expectedDigest string) bool {
+	if expectedDigest == "" {
+		return false
+	}
+	actual, ok := fileSHA256(path)
+	return ok && actual == expectedDigest
 }
 
 func (e *Executor) attachmentManifestPath(dir string) string {
@@ -267,7 +315,7 @@ func ensureSafeAttachmentDir(target string, create bool) (bool, error) {
 	return true, nil
 }
 
-func loadAttachmentManifest(path string) (map[string]bool, bool) {
+func loadAttachmentManifest(path string) (map[string]string, bool) {
 	if strings.TrimSpace(path) == "" {
 		return nil, false
 	}
@@ -283,20 +331,26 @@ func loadAttachmentManifest(path string) (map[string]bool, bool) {
 	if err := json.Unmarshal(raw, &manifest); err != nil {
 		return nil, false
 	}
-	managed := make(map[string]bool, len(manifest.Files))
-	for _, name := range manifest.Files {
-		if isSafeAttachmentEntryName(name) {
-			managed[name] = true
+	managed := make(map[string]string, len(manifest.Files))
+	for name, digest := range manifest.Files {
+		if isSafeAttachmentEntryName(name) && strings.TrimSpace(digest) != "" {
+			managed[name] = digest
 		}
 	}
 	return managed, true
 }
 
-func saveAttachmentManifest(path string, managed map[string]bool) {
+func saveAttachmentManifest(path string, managed map[string]string) {
 	if strings.TrimSpace(path) == "" {
 		return
 	}
-	if len(managed) == 0 {
+	filtered := make(map[string]string, len(managed))
+	for name, digest := range managed {
+		if isSafeAttachmentEntryName(name) && strings.TrimSpace(digest) != "" {
+			filtered[name] = digest
+		}
+	}
+	if len(filtered) == 0 {
 		_ = os.Remove(path)
 		return
 	}
@@ -304,14 +358,7 @@ func saveAttachmentManifest(path string, managed map[string]bool) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
-	names := make([]string, 0, len(managed))
-	for name := range managed {
-		if isSafeAttachmentEntryName(name) {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	payload, err := json.Marshal(attachmentManifest{Files: names})
+	payload, err := json.Marshal(attachmentManifest{Files: filtered})
 	if err != nil {
 		return
 	}
@@ -344,12 +391,12 @@ func isSafeAttachmentEntryName(name string) bool {
 	return filepath.Base(name) == name && !strings.ContainsAny(name, `/\`)
 }
 
-// pruneManagedAttachments evicts expired or oldest excess daemon-downloaded files recorded in managed.
-// User-created files, subdirectories, and symlinks are never touched.
+// pruneManagedAttachments evicts expired or oldest excess daemon-downloaded files whose content
+// still matches the recorded digest. User-edited, user-created, directory, and symlink entries are preserved.
 func pruneManagedAttachments(
 	dir string,
 	manifestPath string,
-	managed map[string]bool,
+	managed map[string]string,
 	keep map[string]bool,
 	maxFiles int,
 	maxBytes int64,
@@ -369,8 +416,8 @@ func pruneManagedAttachments(
 	items := make([]candidate, 0, len(managed))
 	totalFiles := 0
 	var totalBytes int64
-	for name := range managed {
-		if !isSafeAttachmentEntryName(name) {
+	for name, expectedDigest := range managed {
+		if !isSafeAttachmentEntryName(name) || expectedDigest == "" {
 			delete(managed, name)
 			continue
 		}
@@ -381,7 +428,11 @@ func pruneManagedAttachments(
 			continue
 		}
 		if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			// Refuse to follow or remove symlinks, directories, or other non-regular entries.
+			delete(managed, name)
+			continue
+		}
+		if !isOwnedManagedFile(fullPath, expectedDigest) {
+			// User edited or replaced the file; remove from manifest and leave it intact.
 			delete(managed, name)
 			continue
 		}

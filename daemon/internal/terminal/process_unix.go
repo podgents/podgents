@@ -31,7 +31,6 @@ type shellProcess struct {
 	exited           bool
 	done             chan struct{}
 	terminateOnce    sync.Once
-	reapOnce         sync.Once
 	closeReadersOnce sync.Once
 }
 
@@ -125,6 +124,25 @@ func (p *shellProcess) resize(cols, rows int) {
 	_ = pty.Setsize(p.master, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 }
 
+// wait observes the primary shell exiting, terminates any lingering descendants in its process
+// group BEFORE reaping the zombie (so the kernel guarantees PGID ownership and prevents PID reuse
+// hazards), and then reaps the shell process.
+func (p *shellProcess) wait() error {
+	if p == nil || p.command == nil {
+		return nil
+	}
+	if p.pgid > 0 && waitExitBeforeReap(p.pgid) {
+		p.mu.Lock()
+		if !p.exited {
+			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+		}
+		p.mu.Unlock()
+	}
+	err := p.command.Wait()
+	p.markExited()
+	return err
+}
+
 // markExited records that the shell process has been reaped so deferred signals never hit a reused PID.
 func (p *shellProcess) markExited() {
 	if p == nil {
@@ -140,21 +158,7 @@ func (p *shellProcess) markExited() {
 	p.mu.Unlock()
 }
 
-// reapDescendants stops any remaining process group members that kept stdout/stderr/PTY open after
-// the main shell exited, then closes the local reader fds. While a descendant still belongs to pgid,
-// POSIX reserves pgid against reuse.
-func (p *shellProcess) reapDescendants() {
-	if p == nil {
-		return
-	}
-	p.reapOnce.Do(func() {
-		if p.pgid > 0 {
-			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
-		}
-		p.closeReaders()
-	})
-}
-
+// closeReaders closes local pipe/PTY read descriptors without signaling any process group.
 func (p *shellProcess) closeReaders() {
 	if p == nil {
 		return

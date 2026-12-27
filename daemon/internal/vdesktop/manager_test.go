@@ -875,4 +875,69 @@ func TestManagerPrepareUnregistersCanceledWaiterAndBlocksJoiningCancelingFlight(
 	if totalCalls != 2 {
 		t.Fatalf("EnsurePrepared calls = %d, want 2", totalCalls)
 	}
+
+	// 3. Explicit CancelPrepare() must also close the flight atomically before the backend exits
+	// so an immediate Prepare() retry starts a fresh prepare instead of joining the canceled one.
+	explicitEntered := make(chan struct{})
+	explicitUnwind := make(chan struct{})
+	var explicitCalls int
+	var explicitMu sync.Mutex
+	fb3 := &fakeBackend{
+		name:  "boxlite",
+		probe: ProbeResult{Supported: true, NeedsDownload: true},
+		prepareHook: func(ctx context.Context, onProgress func(Progress)) error {
+			explicitMu.Lock()
+			explicitCalls++
+			call := explicitCalls
+			explicitMu.Unlock()
+			if call == 1 {
+				close(explicitEntered)
+				<-ctx.Done()
+				<-explicitUnwind
+				return ctx.Err()
+			}
+			onProgress(Progress{Phase: "ready", Percent: 100})
+			return nil
+		},
+	}
+	mgr3, err := NewManager(ManagerOptions{
+		DataDir:  t.TempDir(),
+		GOOS:     "darwin",
+		GOARCH:   "arm64",
+		Config:   Config{Enabled: true, Backend: "boxlite"},
+		Backends: map[string]Backend{"boxlite": fb3},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	firstExplicitErr := make(chan error, 1)
+	go func() {
+		_, e := mgr3.Prepare(context.Background(), nil)
+		firstExplicitErr <- e
+	}()
+	<-explicitEntered
+	if !mgr3.CancelPrepare() {
+		t.Fatal("expected CancelPrepare to report active flight")
+	}
+
+	retryExplicitErr := make(chan error, 1)
+	go func() {
+		_, e := mgr3.Prepare(context.Background(), nil)
+		retryExplicitErr <- e
+	}()
+	time.Sleep(30 * time.Millisecond)
+	close(explicitUnwind)
+
+	if got := <-firstExplicitErr; !errors.Is(got, context.Canceled) {
+		t.Fatalf("canceled prepare err = %v, want context.Canceled", got)
+	}
+	if got := <-retryExplicitErr; got != nil {
+		t.Fatalf("retry after CancelPrepare joined canceled flight: err=%v", got)
+	}
+	explicitMu.Lock()
+	gotExplicitCalls := explicitCalls
+	explicitMu.Unlock()
+	if gotExplicitCalls != 2 {
+		t.Fatalf("EnsurePrepared calls after CancelPrepare = %d, want 2", gotExplicitCalls)
+	}
 }

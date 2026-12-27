@@ -17,7 +17,7 @@ func TestConsumeStreamHandlesCRProgressAndBoundsSingleLineBuffer(t *testing.T) {
 	var raw bytes.Buffer
 	var lines []string
 	input := "10%\r20%\r30%\r\nline-two\r\nfinal"
-	consumeStream(&chunkedReader{data: []byte(input), chunkSize: 5}, &raw, maxCapturedOutputBytes, 64, nil, func(line string) {
+	consumeStream(&chunkedReader{data: []byte(input), chunkSize: 5}, &raw, nil, maxCapturedOutputBytes, 64, nil, func(line string) {
 		lines = append(lines, line)
 	})
 	want := []string{"10%", "20%", "30%", "line-two", "final"}
@@ -44,7 +44,7 @@ func TestConsumeStreamPreservesUTF8JSONAndRedactsSecretsAcross64KiBBoundary(t *t
 	secretInput := prefix + secret + suffix
 	var rawSecret bytes.Buffer
 	var secretChunks []string
-	consumeStream(&chunkedReader{data: []byte(secretInput), chunkSize: 1024}, &rawSecret, maxCapturedOutputBytes, limit, []string{secret}, func(line string) {
+	consumeStream(&chunkedReader{data: []byte(secretInput), chunkSize: 1024}, &rawSecret, nil, maxCapturedOutputBytes, limit, []string{secret}, func(line string) {
 		secretChunks = append(secretChunks, line)
 	})
 	combined := strings.Join(secretChunks, "")
@@ -60,7 +60,7 @@ func TestConsumeStreamPreservesUTF8JSONAndRedactsSecretsAcross64KiBBoundary(t *t
 	chinese := "x" + strings.Repeat("中文日志边界测试", 3000) // > 72 KiB
 	var rawChinese bytes.Buffer
 	var chineseChunks []string
-	consumeStream(&chunkedReader{data: []byte(chinese), chunkSize: 1024}, &rawChinese, maxCapturedOutputBytes, limit, nil, func(line string) {
+	consumeStream(&chunkedReader{data: []byte(chinese), chunkSize: 1024}, &rawChinese, nil, maxCapturedOutputBytes, limit, nil, func(line string) {
 		chineseChunks = append(chineseChunks, line)
 	})
 	if len(chineseChunks) < 2 {
@@ -86,7 +86,7 @@ func TestConsumeStreamPreservesUTF8JSONAndRedactsSecretsAcross64KiBBoundary(t *t
 	// 3. Single-line JSON > 64 KiB must stay valid single-line JSON in captured raw output (no synthetic \n).
 	longJSON := `{"payload":"` + strings.Repeat("j", limit+4096) + `"}`
 	var rawJSON bytes.Buffer
-	consumeStream(&chunkedReader{data: []byte(longJSON), chunkSize: 1024}, &rawJSON, maxCapturedOutputBytes, limit, nil, func(string) {})
+	consumeStream(&chunkedReader{data: []byte(longJSON), chunkSize: 1024}, &rawJSON, nil, maxCapturedOutputBytes, limit, nil, func(string) {})
 	if rawJSON.String() != longJSON {
 		t.Fatalf("raw JSON was altered (len=%d, want %d, hasNewline=%v)", rawJSON.Len(), len(longJSON), strings.Contains(rawJSON.String(), "\n"))
 	}
@@ -113,6 +113,37 @@ func TestExecRunnerTerminatesGrandchildProcessGroupOnTimeout(t *testing.T) {
 	}
 	if elapsed > 3*time.Second {
 		t.Fatalf("execRunner hung waiting on grandchild pipe: elapsed=%s", elapsed)
+	}
+}
+
+func TestBuilderRunRedactsSecretStraddlingOneMiBCapOnNonZeroExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test requires Unix")
+	}
+	secret := "reg_secret_token_crossing_1mib_cap_XYZ9"
+	// Place the secret so its final byte lands right past the 1 MiB raw capture boundary.
+	padLen := maxCapturedOutputBytes - len(secret) + 1
+	payloadFile := t.TempDir() + "/stderr.bin"
+	payload := append([]byte(strings.Repeat("a", padLen)), []byte(secret+"\n")...)
+	if err := (osFS{}).WriteFile(payloadFile, payload, 0o600); err != nil {
+		t.Fatalf("write payload: %v", err)
+	}
+
+	b := newTestBuilder(t, execRunner{}, osFS{})
+	client := &fakeClient{}
+	report := &reporter{client: client, buildID: "b-1mib", stage: "building", secrets: []string{secret}}
+	_, failure := b.run(context.Background(), "building", report, Command{
+		Name: "sh",
+		Args: []string{"-c", `cat "` + payloadFile + `" >&2; exit 1`},
+	}, report.redact)
+	if failure == nil {
+		t.Fatal("expected non-zero command failure")
+	}
+	if strings.Contains(failure.Message, "reg_secret_token") || strings.Contains(failure.Message, "crossing_1mib") || strings.Contains(failure.Message, secret) {
+		t.Fatalf("secret spanning 1 MiB cap leaked into failure message: %q", failure.Message)
+	}
+	if !strings.Contains(failure.Message, "***") {
+		t.Fatalf("expected redacted marker *** in failure message, got %q", failure.Message)
 	}
 }
 

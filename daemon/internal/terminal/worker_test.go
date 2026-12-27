@@ -295,15 +295,61 @@ func TestRunSessionReapsDescendantHoldingPipeAndPTYAfterParentExits(t *testing.T
 	}
 }
 
+func TestRunSessionDeliversTailFramesAfterSlowUploadRetriesRecover(t *testing.T) {
+	// Produce >1.5 MiB with a distinct tail marker so the 64-slot outputs channel fills while
+	// PostShellOutput experiences transient failures lasting longer than the read stall timeout.
+	fake := newFakeClient(controlplane.ShellSession{
+		ID:      "s-slow-retry",
+		Target:  "machine",
+		Command: "yes 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef | head -c 1500000; printf TAIL_MARKER_OK",
+	})
+	var attempts int
+	var mu sync.Mutex
+	fake.postOutputHook = func(_ context.Context, frames []controlplane.ShellFrame) (controlplane.ShellOutputAck, error) {
+		mu.Lock()
+		attempts++
+		call := attempts
+		mu.Unlock()
+		if call <= 3 {
+			// 3 retries * 500ms sleep = ~1.5s (> outputReadStallLimit + outputDrainHardLimit).
+			return controlplane.ShellOutputAck{}, io.ErrUnexpectedEOF
+		}
+		fake.mu.Lock()
+		fake.frames = append(fake.frames, frames...)
+		fake.mu.Unlock()
+		return controlplane.ShellOutputAck{Accepted: true, State: "claimed"}, nil
+	}
+	fake.skipDefaultFrameRecord = true
+
+	worker := New(fake, Options{
+		DataDir: t.TempDir(),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	worker.runSession(context.Background(), fake.session)
+
+	if code := fake.exitStatus(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !strings.HasSuffix(fake.output(), "TAIL_MARKER_OK") {
+		out := fake.output()
+		tail := out
+		if len(tail) > 64 {
+			tail = tail[len(tail)-64:]
+		}
+		t.Fatalf("tail frame lost during slow upload recovery: len=%d tail=%q", len(out), tail)
+	}
+}
+
 type fakeClient struct {
-	mu             sync.Mutex
-	session        controlplane.ShellSession
-	frames         []controlplane.ShellFrame
-	inputs         [][]controlplane.ShellFrame
-	exitCode       int
-	errorCode      string
-	exited         bool
-	postOutputHook func(ctx context.Context, frames []controlplane.ShellFrame) (controlplane.ShellOutputAck, error)
+	mu                     sync.Mutex
+	session                controlplane.ShellSession
+	frames                 []controlplane.ShellFrame
+	inputs                 [][]controlplane.ShellFrame
+	exitCode               int
+	errorCode              string
+	exited                 bool
+	skipDefaultFrameRecord bool
+	postOutputHook         func(ctx context.Context, frames []controlplane.ShellFrame) (controlplane.ShellOutputAck, error)
 }
 
 func newFakeClient(session controlplane.ShellSession) *fakeClient {
@@ -334,7 +380,9 @@ func (f *fakeClient) ShellInput(ctx context.Context, _ string, _ int64, _ time.D
 func (f *fakeClient) PostShellOutput(ctx context.Context, _ string, frames []controlplane.ShellFrame) (controlplane.ShellOutputAck, error) {
 	f.mu.Lock()
 	hook := f.postOutputHook
-	f.frames = append(f.frames, frames...)
+	if !f.skipDefaultFrameRecord {
+		f.frames = append(f.frames, frames...)
+	}
 	f.mu.Unlock()
 	if hook != nil {
 		return hook(ctx, frames)
