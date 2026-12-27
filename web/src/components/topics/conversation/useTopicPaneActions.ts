@@ -24,6 +24,7 @@ import { useTopicMessageActions } from "../useTopicMessageActions";
 
 export interface UseTopicPaneActionsParams {
   config: ClientConfig;
+  draftKey: string;
   topic: Topic | null;
   activeRuns: Run[];
   workStates: WorkProgress[];
@@ -36,6 +37,7 @@ export interface UseTopicPaneActionsParams {
 /** Manages conversation mutations, run controls, inline rename, and approvals for TopicConversationPane. */
 export function useTopicPaneActions({
   config,
+  draftKey,
   topic,
   activeRuns,
   workStates,
@@ -63,7 +65,7 @@ export function useTopicPaneActions({
     sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
     handleSubmitInteraction, handleQuickReply,
   } = useTopicMessageActions({
-    config, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw: topicDecisions.reload,
+    config, draftKey, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw: topicDecisions.reload,
   });
 
   const cancelAll = useCallback(async () => {

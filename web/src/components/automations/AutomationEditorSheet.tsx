@@ -20,6 +20,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { useAgents, useWorkGroups } from "@/hooks/useCatalog";
+import { useBeforeUnloadGuard } from "@/hooks/useBeforeUnloadGuard";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
 import { cn } from "@/lib/cn";
 import { ApiFailure } from "@/lib/errors";
@@ -304,6 +305,7 @@ export function AutomationEditorSheet({
   const groupName = selectedGroup?.name ?? workflow?.work_group_name ?? "";
   const groupMembers = (selectedGroup?.members ?? []).map((member) => ({ id: member.id, name: member.name }));
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(base), [draft, base]);
+  useBeforeUnloadGuard(open && dirty);
   const effectiveNextRunAt = useMemo(() => {
     if (!workflow?.next_run_at || !draft.enabled || draft.trigger.kind !== "schedule") return undefined;
     return JSON.stringify(draft.trigger) === JSON.stringify(workflow.trigger) ? workflow.next_run_at : undefined;

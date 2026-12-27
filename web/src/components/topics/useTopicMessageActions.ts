@@ -12,6 +12,7 @@ import { createClientMessageId, localizeTopicFailure } from "./topicMutations";
 
 interface Params {
   config: ClientConfig;
+  draftKey?: string;
   topic: Topic | null;
   conversation: ReturnType<typeof useConversation>;
   attachmentDraft: ReturnType<typeof useAttachmentDraft>;
@@ -32,27 +33,30 @@ function uncertain(error: unknown) {
 }
 
 export function useTopicMessageActions({
-  config, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw,
+  config, draftKey, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw,
   acknowledge, quickDraft, setQuickDraft, hydrated = true,
 }: Params) {
   const { t } = useI18n();
   const { toast } = useToast();
+  const effectiveKey = draftKey ?? topic?.id ?? "__none__";
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendErrorState, setSendErrorState] = useState<{ key: string; message: string } | null>(null);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [restoreDraftState, setRestoreDraftState] = useState<{ text: string; seq: number; draftKey: string } | null>(null);
   const session = useMemo(() => ({
     active: false, busy: false, draft: "", attachments: attachmentDraft.items,
     retries: new Map<string, { payload: string; id: string }>(),
-  }), [config.baseUrl, config.workspaceId, config.token, topic?.id]);
+  }), [config.baseUrl, config.workspaceId, config.token, topic?.id, effectiveKey]);
   useLayoutEffect(() => {
     session.active = true;
     setSending(false);
-    setSendError(null);
+    setSendErrorState(null);
     setWithdrawingMessageId(null);
-    setRestoreDraftRequest(null);
+    setRestoreDraftState(null);
     return () => { session.active = false; };
   }, [session]);
+  const sendError = sendErrorState?.key === effectiveKey ? sendErrorState.message : null;
+  const restoreDraftRequest = restoreDraftState?.draftKey === effectiveKey ? restoreDraftState : null;
   useLayoutEffect(() => {
     session.draft = quickDraft ?? "";
     session.attachments = attachmentDraft.items;
@@ -74,7 +78,7 @@ export function useTopicMessageActions({
     session.busy = true;
     acknowledge?.();
     setSending(true);
-    setSendError(null);
+    setSendErrorState(null);
     try {
       const result = source === "quick" && (!hydrated || !conversation.topic)
         ? await postMessage(config, topic.id, { body_format: "markdown", body: text, client_message_id: clientMessageId })
@@ -87,7 +91,7 @@ export function useTopicMessageActions({
       const withdrawn = error instanceof ApiFailure && error.code === "not_found" && error.details.reason === "message_withdrawn";
       if (withdrawn || (!resuming && !uncertain(error))) session.retries.delete(key);
       if (typeof source !== "string") throw error;
-      setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+      setSendErrorState({ key: effectiveKey, message: localizeTopicFailure(error, t, "chat.sendFailed") });
       return false;
     } finally {
       session.busy = false;
@@ -101,7 +105,7 @@ export function useTopicMessageActions({
     if (deliveryMode === "interrupt") void conversation.actions.sync("delta");
     onTopicMutated?.();
     return !reselected;
-  }, [session, topic, attachmentDraft, acknowledge, hydrated, conversation, config, quickDraft, setQuickDraft, onTopicMutated, t]);
+  }, [session, effectiveKey, topic, attachmentDraft, acknowledge, hydrated, conversation, config, quickDraft, setQuickDraft, onTopicMutated, t]);
 
   const send = useCallback((text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) =>
     submit("composer", text, mentions, deliveryMode), [submit]);
@@ -130,7 +134,7 @@ export function useTopicMessageActions({
       }
       onWithdraw?.();
       if (message.body?.trim()) {
-        setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+        setRestoreDraftState((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1, draftKey: effectiveKey }));
       }
       onTopicMutated?.();
     } catch (error) {
@@ -140,7 +144,7 @@ export function useTopicMessageActions({
     } finally {
       if (session.active) setWithdrawingMessageId(null);
     }
-  }, [session, topic?.id, withdrawingMessageId, conversation.actions, onWithdraw, onTopicMutated, toast, t]);
+  }, [session, effectiveKey, topic?.id, withdrawingMessageId, conversation.actions, onWithdraw, onTopicMutated, toast, t]);
 
   return { sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest, handleSubmitInteraction, handleQuickReply, submitQuickReply };
 }

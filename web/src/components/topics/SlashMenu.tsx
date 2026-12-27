@@ -5,6 +5,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { PopoverContent } from "@/components/ui/popover";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import { useTouchSafeMenuPress } from "@/lib/touchMenuPress";
 import {
   SLASH_CATEGORY_ORDER,
@@ -93,7 +94,7 @@ export function handleSlashKeyDown(
   },
 ): boolean {
   if (!open) return false;
-  if (event.nativeEvent.isComposing) return false;
+  if (isImeComposing(event)) return false;
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();

@@ -13,7 +13,22 @@ import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
 import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
-import { draftAttachmentsOf, mergeDraftSnippet, readDraft, subscribeDraftFocus, subscribeDraftSnippet, writeDraft } from "@/lib/composerDraft"
+import {
+  draftAttachmentsOf,
+  hasLocalDraftAttachment,
+  mergeDraftSnippet,
+  readDraft,
+  reconcileComposerAttachments,
+  resolveUploadedAttachmentRefs,
+  scopedDraftKey,
+  stripAttachmentRef,
+  subscribeDraftFocus,
+  subscribeDraftSnippet,
+  writeDraft,
+  type DraftScope,
+} from "@/lib/composerDraft"
+import { isImeComposing } from "@/lib/ime"
+import { useOptionalSession } from "@/lib/session"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
 import { useSlashMenuData } from "@/hooks/useSlashMenuData"
@@ -23,6 +38,15 @@ import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
+import { FailedAttachmentStrip } from "./FailedAttachmentStrip"
+import type { MarkdownTextChange } from "@/components/ui/markdown-editor"
+import {
+  extractComposerMentions,
+  hasComposerMention,
+  mapBoundMentions,
+  shiftBoundMentions,
+  type BoundMention,
+} from "./mentionParser"
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu"
 import type { DirectoryEntry, Directory } from "./directory"
 
@@ -42,13 +66,16 @@ export interface ComposerProps {
   activeRuns?: number
   onStop?: () => void
   /** Attachments not yet sent: uploading placeholders, ready and failed all listed in the composer card. */
-  attachments: DraftAttachment[]
+  attachments: readonly DraftAttachment[]
   onUpload: (files: FileList | File[]) => Promise<void>
+  onRetryAttachment?: (id: string) => void | Promise<void>
   onRemoveAttachment: (id: string) => void
   /** Open an attachment in the composer (preview only, does not send). */
   onPreviewAttachment?: (attachment: MessageAttachment) => void
   /** Local draft key: restores the body after switching away, refreshing or a failed send. */
   draftId?: string
+  /** Scope isolating local drafts by user and workspace. */
+  draftScope?: DraftScope
   /** Restore the attachments referenced by the draft into the composer (server files; only id and name needed). */
   onRestoreAttachments?: (items: DraftAttachment[]) => void
   /** Add an already-uploaded server file (e.g. a topic resource chosen from `/`) into the composer draft. */
@@ -64,7 +91,7 @@ export interface ComposerProps {
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
   canInterrupt?: (mentions: string[]) => boolean
   /** Restores withdrawn text into the composer when it is currently empty. */
-  restoreDraftRequest?: { text: string; seq: number } | null
+  restoreDraftRequest?: { text: string; seq: number; draftKey?: string } | null
   onOpenSubtopic: () => void
   /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
   compact?: boolean
@@ -109,9 +136,11 @@ export function Composer({
   onStop,
   attachments,
   onUpload,
+  onRetryAttachment,
   onRemoveAttachment,
   onPreviewAttachment,
   draftId,
+  draftScope,
   onRestoreAttachments,
   onAttachExisting,
   config,
@@ -129,12 +158,27 @@ export function Composer({
   placeholder,
 }: ComposerProps) {
   const { t } = useI18n()
+  const session = useOptionalSession()
   const isMobile = useIsMobile()
-  const [value, setValue] = useState("")
+  const effectiveDraftScope = useMemo<DraftScope>(
+    () => ({
+      userId: draftScope?.userId ?? session?.user?.id,
+      workspaceId: draftScope?.workspaceId ?? config?.workspaceId ?? session?.workspace?.id,
+    }),
+    [draftScope?.userId, draftScope?.workspaceId, session?.user?.id, config?.workspaceId, session?.workspace?.id],
+  )
+  const draftKey = draftId ? scopedDraftKey(draftId, effectiveDraftScope) : "__inline__"
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
+  const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey)
+  const [value, setValue] = useState(() => (draftId ? readDraft(draftId, effectiveDraftScope) : ""))
+  const valueRef = useRef(value)
   const [tall, setTall] = useState(false)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
+  const [boundMentions, setBoundMentions] = useState<BoundMention[]>([])
+  const boundMentionsRef = useRef<BoundMention[]>([])
   const [slashOpen, setSlashOpen] = useState(false)
   const [slashQuery, setSlashQuery] = useState("")
   const [slashTab, setSlashTab] = useState<SlashTab>("all")
@@ -168,43 +212,87 @@ export function Composer({
 
   useEffect(() => clearBlurTimer, [clearBlurTimer])
 
-  // Save as you type: the input is the draft; clearing it deletes this copy.
-  const change = useCallback(
-    (next: string) => {
-      setValue(next)
-      if (draftId) writeDraft(draftId, next)
-    },
-    [draftId],
+  const switchingDraft = draftKey !== syncedDraftKey
+  const activeValue = switchingDraft ? (draftId ? readDraft(draftId, effectiveDraftScope) : "") : value
+  const activeBoundMentions = switchingDraft ? [] : boundMentions
+  const baseAttachments = switchingDraft ? draftAttachmentsOf(activeValue) : attachments
+  const effectiveAttachments = useMemo(
+    () => reconcileComposerAttachments(activeValue, baseAttachments),
+    [activeValue, baseAttachments],
   )
 
-  // Restore the local body and attachments when switching to this draft key.
+  // Map explicit mention bindings against exact CodeMirror change ranges before React state updates.
+  const handleDocChange = useCallback((next: string, changes: readonly MarkdownTextChange[]) => {
+    const prev = valueRef.current
+    if (prev === next) return
+    const mapped = mapBoundMentions(boundMentionsRef.current, changes, next)
+    boundMentionsRef.current = mapped
+    setBoundMentions(mapped)
+    valueRef.current = next
+  }, [])
+
+  // Save as you type: fall back to text diff only for programmatic changes outside CodeMirror edits.
+  const change = useCallback(
+    (next: string) => {
+      const prev = valueRef.current
+      if (prev !== next) {
+        const mapped = shiftBoundMentions(boundMentionsRef.current, prev, next)
+        boundMentionsRef.current = mapped
+        setBoundMentions(mapped)
+        valueRef.current = next
+      }
+      setValue(next)
+      if (draftId) writeDraft(draftId, next, effectiveDraftScope)
+    },
+    [draftId, effectiveDraftScope],
+  )
+
+  // Restore the local body and attachments when switching to this draft key or account/workspace scope.
   useEffect(() => {
+    setSyncedDraftKey(draftKey)
     if (!draftId) return
-    const body = readDraft(draftId)
+    const body = readDraft(draftId, effectiveDraftScope)
+    valueRef.current = body
+    boundMentionsRef.current = []
     setValue(body)
+    setBoundMentions([])
     onRestoreAttachments?.(draftAttachmentsOf(body))
-    editorRef.current?.setMarkdown(body)
-  }, [draftId])
+  }, [draftKey])
 
   // Receive source-attributed review citations pushed from run details, topic changes, or diff blocks.
   useEffect(() => {
     if (!draftId) return
     const unsubSnippet = subscribeDraftSnippet(draftId, (snippet) => {
-      const current = editorRef.current?.getMarkdown() ?? readDraft(draftId)
+      const current = editorRef.current?.getMarkdown() ?? readDraft(draftId, effectiveDraftScope)
       const next = mergeDraftSnippet(current, snippet)
       if (next === current) return
+      // Map bound mentions across exact prefix/suffix insertions so simultaneous quote + mention prepend keeps bindings intact.
+      const trimmed = current.trimEnd()
+      const snippetText = snippet.text.trimEnd()
+      const mentionPrefix = snippet.mentionName && !hasComposerMention(current, snippet.mentionName) ? `@${snippet.mentionName} ` : ""
+      if (trimmed) {
+        const ranges: MarkdownTextChange[] = []
+        if (mentionPrefix) ranges.push({ fromA: 0, toA: 0, fromB: 0, toB: mentionPrefix.length })
+        const suffixFromB = mentionPrefix.length + trimmed.length
+        const suffixInsert = `\n\n${snippetText}\n`
+        ranges.push({ fromA: trimmed.length, toA: current.length, fromB: suffixFromB, toB: suffixFromB + suffixInsert.length })
+        const mapped = mapBoundMentions(boundMentionsRef.current, ranges, next)
+        boundMentionsRef.current = mapped
+        setBoundMentions(mapped)
+        valueRef.current = next
+      }
       editorRef.current?.setMarkdown(next, next.length)
       change(next)
       editorRef.current?.focus()
-    })
+    }, effectiveDraftScope)
     const unsubFocus = subscribeDraftFocus(draftId, () => {
       editorRef.current?.focus()
-    })
+    }, effectiveDraftScope)
     return () => {
       unsubSnippet()
       unsubFocus()
     }
-  }, [draftId, change])
+  }, [draftId, effectiveDraftScope, change])
 
   const autoMentionAppliedRef = useRef(false)
   useEffect(() => {
@@ -222,7 +310,7 @@ export function Composer({
     lastMentionSeqRef.current = mentionRequest.seq
     const token = `@${mentionRequest.name} `
     const current = editorRef.current?.getMarkdown() ?? ""
-    if (!current.includes(`@${mentionRequest.name}`)) {
+    if (!hasComposerMention(current, mentionRequest.name, directory.participants)) {
       const next = current.trim().length === 0 ? token : `${current}${current.endsWith(" ") ? "" : " "}${token}`
       editorRef.current?.setMarkdown(next, next.length)
       change(next)
@@ -230,16 +318,19 @@ export function Composer({
     editorRef.current?.focus()
   }, [mentionRequest, change])
 
-  const lastRestoreSeqRef = useRef<number>(0)
+  const lastRestoreTokenRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!restoreDraftRequest || restoreDraftRequest.seq === lastRestoreSeqRef.current) return
-    lastRestoreSeqRef.current = restoreDraftRequest.seq
+    if (!restoreDraftRequest) return
+    if (restoreDraftRequest.draftKey && restoreDraftRequest.draftKey !== draftKey) return
+    const token = `${restoreDraftRequest.draftKey ?? draftKey}:${restoreDraftRequest.seq}`
+    if (token === lastRestoreTokenRef.current) return
+    lastRestoreTokenRef.current = token
     const current = (editorRef.current?.getMarkdown() ?? "").trim()
     if (current.length > 0 || !restoreDraftRequest.text.trim()) return
     editorRef.current?.setMarkdown(restoreDraftRequest.text, restoreDraftRequest.text.length)
     change(restoreDraftRequest.text)
     editorRef.current?.focus()
-  }, [restoreDraftRequest, change])
+  }, [restoreDraftRequest, draftKey, change])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
@@ -282,30 +373,51 @@ export function Composer({
   }, [slashOpen])
 
 
-  const mentionsInText = useMemo(() => {
-    const found = new Set<string>()
-    for (const entry of directory.participants) {
-      if (value.includes(`@${entry.name}`)) found.add(entry.id)
-    }
-    return [...found]
-  }, [directory.participants, value])
+  const mentionsInText = useMemo(
+    () => extractComposerMentions(activeValue, directory.participants, activeBoundMentions),
+    [directory.participants, activeValue, activeBoundMentions],
+  )
 
   // Attachments without text are allowed: the references in the body are content.
-  const uploading = attachments.some((item) => item.status === "uploading")
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !uploading && !sending
+  // Block submission while any tracked or body-embedded attachment is uploading, failed, or expired.
+  const uploading = effectiveAttachments.some((item) => item.status === "uploading")
+  const hasFailedAttachments = effectiveAttachments.some((item) => item.status === "failed")
+  const canSend = (activeValue.trim().length > 0 || effectiveAttachments.length > 0) && !uploading && !hasFailedAttachments && !sending
   const showInterrupt = canSend && Boolean(canInterrupt?.(mentionsInText))
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      onRemoveAttachment(id)
+      const current = editorRef.current?.getMarkdown() ?? valueRef.current
+      const cleaned = stripAttachmentRef(current, id)
+      if (cleaned !== current) {
+        editorRef.current?.setMarkdown(cleaned)
+        change(cleaned)
+      }
+    },
+    [onRemoveAttachment, change],
+  )
 
   const submit = async (deliveryMode?: MessageDeliveryMode) => {
     if (!canSend) return
-    // The body is already Markdown with references (attachments in place); send it as is.
-    const body = editorRef.current?.getMarkdown() ?? value
-    const result = deliveryMode ? onSend(body, mentionsInText, deliveryMode) : onSend(body, mentionsInText)
+    // The body is already Markdown with references (attachments in place); finalize any just-completed upload IDs.
+    const targetDraftKey = draftKeyRef.current
+    const rawBody = editorRef.current?.getMarkdown() ?? activeValue
+    const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments)
+    if (hasLocalDraftAttachment(body)) return
+    const mentions = extractComposerMentions(body, directory.participants, boundMentionsRef.current)
+    const result = deliveryMode ? onSend(body, mentions, deliveryMode) : onSend(body, mentions)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
+    if (draftKeyRef.current !== targetDraftKey) return
     // Text typed while awaiting the receipt must not be cleared with it.
-    if ((editorRef.current?.getMarkdown() ?? "") !== body) return
+    const currentBody = editorRef.current?.getMarkdown() ?? ""
+    if (currentBody !== rawBody && currentBody !== body) return
     editorRef.current?.clear()
+    valueRef.current = ""
+    boundMentionsRef.current = []
     setValue("")
+    setBoundMentions([])
     setMentionOpen(false)
     setMentionQuery("")
     setSlashOpen(false)
@@ -319,16 +431,31 @@ export function Composer({
   // is not content, and the button must not vanish mid-typing.
   // Stop stays clickable: if the executor stalls, a second click finalizes the abort
   // instead of leaving the UI stuck mid-abort.
-  const showStop = Boolean(onStop) && activeRuns > 0 && value.trim().length === 0 && attachments.length === 0
+  const showStop = Boolean(onStop) && activeRuns > 0 && activeValue.trim().length === 0 && effectiveAttachments.length === 0
   const stopLabel = activeRuns > 1 ? t("chat.stopAll") : t("chat.stop")
 
   const insertMention = (entry: DirectoryEntry) => {
     const editor = editorRef.current
-    const before = (editor?.textBeforeCaret() ?? "").replace(/@[\p{L}\p{N}_.-]*$/u, "")
-    const tail = (editor?.getMarkdown() ?? "").slice((editor?.textBeforeCaret() ?? "").length)
+    const beforeCaret = editor?.textBeforeCaret() ?? ""
+    const before = beforeCaret.replace(/@[\p{L}\p{N}_.-]*$/u, "")
+    const full = editor?.getMarkdown() ?? valueRef.current
+    const tail = full.slice(beforeCaret.length)
+    const token = `@${entry.name}`
+    const inserted = `${token} `
+    const nextText = `${before}${inserted}${tail}`
+    const start = before.length
+    const shifted = mapBoundMentions(
+      boundMentionsRef.current,
+      [{ fromA: start, toA: beforeCaret.length, fromB: start, toB: start + inserted.length }],
+      nextText,
+    )
+    const nextBound = [...shifted, { start, length: token.length, id: entry.id, name: entry.name }]
+    boundMentionsRef.current = nextBound
+    setBoundMentions(nextBound)
+    valueRef.current = nextText
     setMentionOpen(false)
     setMentionQuery("")
-    editor?.setMarkdown(`${before}@${entry.name} ${tail}`, `${before}@${entry.name} `.length)
+    editor?.setMarkdown(nextText, start + inserted.length)
     editor?.focus()
   }
 
@@ -456,9 +583,12 @@ export function Composer({
             )}
 
             <ComposerEditor
+              key={draftKey}
               ref={editorRef}
+              defaultValue={activeValue}
               autoFocus={autoFocus}
               onChange={change}
+              onDocChange={handleDocChange}
               onMention={(query) => {
                 if (query !== null) clearBlurTimer()
                 setMentionQuery(query ?? "")
@@ -473,10 +603,10 @@ export function Composer({
               }}
               onSubmit={submit}
               onPasteFiles={(files) => void onUpload(files)}
-              attachments={attachments}
-              onRemoveAttachment={onRemoveAttachment}
+              attachments={effectiveAttachments}
+              onRemoveAttachment={handleRemoveAttachment}
               onOpenAttachment={(id) => {
-                const item = attachments.find((entry) => entry.id === id)
+                const item = effectiveAttachments.find((entry) => entry.id === id)
                 if (!item?.previewUrl) return
                 onPreviewAttachment?.({
                   file_id: item.id,
@@ -506,6 +636,8 @@ export function Composer({
               )}
               maxHeight={compact ? "136px" : tall ? "46dvh" : "220px"}
               onKeyDownCapture={(event) => {
+                // Ignore IME composition keys so confirming CJK input never triggers mention/slash selection.
+                if (isImeComposing(event)) return;
                 // While the mention or slash panel is open, arrows and Enter belong to it, not the body.
                 if (mentionOpen) {
                   if (event.key === "Escape") {
@@ -551,6 +683,16 @@ export function Composer({
                   setSlashOpen(false)
                 }, 120)
               }}
+            />
+
+            <FailedAttachmentStrip
+              attachments={effectiveAttachments}
+              onRetry={onRetryAttachment}
+              onReselect={(id) => {
+                handleRemoveAttachment(id)
+                fileRef.current?.click()
+              }}
+              onRemove={handleRemoveAttachment}
             />
 
             <InputGroupAddon align="block-end" className="flex-wrap justify-start gap-0.5 px-2.5 pb-2.5 pt-0.5">

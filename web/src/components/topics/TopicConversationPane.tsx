@@ -12,7 +12,7 @@ import { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { cn } from "@/lib/cn";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, scopedDraftKey } from "@/lib/composerDraft";
 import type { Message, Operation, Run, TopicStatus, TopicVisibility } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
@@ -62,13 +62,18 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
 
   const { t } = useI18n();
   const { toast } = useToast();
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+  const draftKey = topicId ? scopedDraftKey(topicId, draftScope) : "__none__";
   const conversation = useConversation(config, topicId, stream);
   const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
-  const attachmentDraft = useAttachmentDraft(config);
+  const attachmentDraft = useAttachmentDraft(config, draftKey);
   const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
-  const topic = conversation.topic;
+  const topic = conversation.topic?.id === topicId ? conversation.topic : null;
   const isCreating = !topicId && creating;
   const parentTopicId = topic?.parent_topic_id ?? null;
 
@@ -132,7 +137,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const actions = useTopicPaneActions({
-    config, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
+    config, draftKey, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
     attachmentDraft, topicDecisions, onTopicMutated,
   });
 
@@ -172,11 +177,11 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const quoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }, closeDrawer = false) => {
       if (!topic) return;
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       toast({ message: t("run.changes.quotedToast") });
       if (closeDrawer) setDrawerOpen(false);
     },
-    [topic, toast, t],
+    [topic, draftScope, toast, t],
   );
   const handleQuoteInline = useCallback((s: { text: string; mentionName?: string }) => quoteToDraft(s), [quoteToDraft]);
   const handleReviewed = useCallback(() => toast({ message: t("run.changes.reviewedToast") }), [toast, t]);
@@ -307,6 +312,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}
             onQuoteToDraft={handleQuoteInline} onUpload={attachmentDraft.upload}
+            onRetryAttachment={attachmentDraft.retry}
             onRemoveAttachment={attachmentDraft.remove} onRestoreAttachments={attachmentDraft.restore}
             onAttachExisting={attachmentDraft.attach} onSend={actions.send}
             canInterruptComposer={vm.canInterruptComposer} onOpenSubtopic={() => setSubtopicOpen(true)}

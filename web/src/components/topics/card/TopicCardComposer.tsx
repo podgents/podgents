@@ -6,14 +6,16 @@ import { Composer } from "@/components/topics/Composer";
 import type { Directory } from "@/components/topics/directory";
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
 import type { ClientConfig } from "@/lib/api";
-import { readDraft } from "@/lib/composerDraft";
+import { readDraft, type DraftScope } from "@/lib/composerDraft";
 import type { MessageAttachment, MessageDeliveryMode, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import type { PresenceEntry } from "@/lib/presence";
 
 export interface TopicCardComposerProps {
   topic: Topic;
   config: ClientConfig;
+  draftScope?: DraftScope;
   directory: Directory;
   presence: Map<string, PresenceEntry>;
   composerWrapRef: RefObject<HTMLDivElement | null>;
@@ -26,7 +28,7 @@ export interface TopicCardComposerProps {
   sendError: string | null;
   activeRunCount: number;
   attachments: DraftAttachment[];
-  restoreDraftRequest: { text: string; seq: number } | null;
+  restoreDraftRequest: { text: string; seq: number; draftKey?: string } | null;
   quickReplyAriaLabel?: string;
   sendAriaLabel?: string;
   onQuickDraftChange: (value: string) => void;
@@ -34,6 +36,7 @@ export interface TopicCardComposerProps {
   onExpandComposer: (opts?: { mention?: boolean; targetName?: string | null }) => void;
   onCollapseComposer: () => void;
   onUpload: (files: FileList | File[]) => Promise<void>;
+  onRetryAttachment?: (id: string) => void | Promise<void>;
   onRemoveAttachment: (id: string) => void;
   onRestoreAttachments: (items: DraftAttachment[]) => void;
   onAttachExisting: (item: DraftAttachment) => void;
@@ -50,6 +53,7 @@ export interface TopicCardComposerProps {
 export const TopicCardComposer = memo(function TopicCardComposer({
   topic,
   config,
+  draftScope,
   directory,
   presence,
   composerWrapRef,
@@ -70,6 +74,7 @@ export const TopicCardComposer = memo(function TopicCardComposer({
   onExpandComposer,
   onCollapseComposer,
   onUpload,
+  onRetryAttachment,
   onRemoveAttachment,
   onRestoreAttachments,
   onAttachExisting,
@@ -89,8 +94,9 @@ export const TopicCardComposer = memo(function TopicCardComposer({
       className="tc-composer-wrap"
       data-expanded={composerActive ? "true" : undefined}
       onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
         if (!composerActive || event.key !== "Escape" || event.defaultPrevented || sending) return;
-        if (readDraft(topic.id).trim().length > 0 || attachments.length > 0) return;
+        if (readDraft(topic.id, draftScope).trim().length > 0 || attachments.length > 0) return;
         onCollapseComposer();
       }}
     >
@@ -123,9 +129,11 @@ export const TopicCardComposer = memo(function TopicCardComposer({
             onStop={onStopActiveRuns}
             attachments={attachments}
             onUpload={onUpload}
+            onRetryAttachment={onRetryAttachment}
             onRemoveAttachment={onRemoveAttachment}
             onPreviewAttachment={(att) => onPreviewAttachment(att)}
             draftId={topic.id}
+            draftScope={draftScope}
             onRestoreAttachments={onRestoreAttachments}
             onAttachExisting={onAttachExisting}
             config={config}
@@ -173,6 +181,7 @@ export const TopicCardComposer = memo(function TopicCardComposer({
               }}
               onChange={(event) => onQuickDraftChange(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
                   void onSubmitQuickReply();

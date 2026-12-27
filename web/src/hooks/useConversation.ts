@@ -31,15 +31,24 @@ export function applyPendingOperations(entries: Map<string, PresenceEntry>, ops:
 export interface TopicListOptions { running?: boolean; }
 export function useTopicList(config: ClientConfig, events: readonly EventEnvelope[], streamCursor: number, options: TopicListOptions = {}) {
   const running = options.running ?? false, seenRef = useRef(0);
-  const feed = useCursorFeed<conv.Topic>(`${config.baseUrl}|${config.workspaceId}|${config.token}|${running ? "running" : "all"}`, isCatalogReady(config), async (cursor) => { const p = await conv.listTopics(config, { limit: 50, ...(cursor ? { cursor } : {}), running: running || undefined }); return { items: p.items, nextCursor: p.next_cursor ?? null, hasMore: p.has_more }; }, { replaceOnRefresh: running, rawFailure: true });
-  useEffect(() => { if (streamCursor <= seenRef.current) return; seenRef.current = streamCursor; if (!events.some((e) => e.subject?.topic_id)) return; const t = window.setTimeout(() => void feed.reload(), 600); return () => window.clearTimeout(t); }, [events, streamCursor, feed.reload]);
+  const connKey = `${config.baseUrl}|${config.workspaceId}|${config.token}`;
+  const connRef = useRef(connKey);
+  if (connRef.current !== connKey) { connRef.current = connKey; seenRef.current = 0; }
+  const feed = useCursorFeed<conv.Topic>(`${connKey}|${running ? "running" : "all"}`, isCatalogReady(config), async (cursor) => { const p = await conv.listTopics(config, { limit: 50, ...(cursor ? { cursor } : {}), running: running || undefined }); return { items: p.items, nextCursor: p.next_cursor ?? null, hasMore: p.has_more }; }, { replaceOnRefresh: running, rawFailure: true });
+  useEffect(() => { if (streamCursor <= seenRef.current) return; seenRef.current = streamCursor; if (!events.some((e) => e.subject?.topic_id)) return; const t = window.setTimeout(() => void feed.reload(), 600); return () => window.clearTimeout(t); }, [connKey, events, streamCursor, feed.reload]);
   return { topics: feed.items, loading: useMinimumVisible(feed.loading), failure: feed.failure, hasMore: feed.hasMore, loadingMore: useMinimumVisible(feed.loadingMore), reload: feed.reload, loadMore: feed.loadMore, remove: feed.remove };
 }
 
-const EMPTY_CONV = { topic: null as conv.Topic | null, messages: [] as conv.Message[], workItems: [] as conv.WorkItem[], runs: [] as conv.Run[], operations: [] as conv.Operation[], loading: false, failure: null as ApiFailure | null, hasEarlier: false, loadingEarlier: false };
+const EMPTY_CONV = { scope: "", topic: null as conv.Topic | null, messages: [] as conv.Message[], workItems: [] as conv.WorkItem[], runs: [] as conv.Run[], operations: [] as conv.Operation[], loading: false, failure: null as ApiFailure | null, hasEarlier: false, loadingEarlier: false };
 
 export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null; resetCount?: number }) {
-  const [st, setSt] = useState(EMPTY_CONV);
+  const scopeKey = topicId ? `${config.baseUrl}|${config.workspaceId}|${config.token}|${topicId}` : "";
+  const [st, setSt] = useState(() => ({ ...EMPTY_CONV, scope: scopeKey }));
+  const activeSt = st.scope === scopeKey
+    ? st
+    : (topicId && isCatalogReady(config)
+      ? { ...EMPTY_CONV, scope: scopeKey, loading: true }
+      : { ...EMPTY_CONV, scope: scopeKey });
   // Each committed connection has its own cursors and callbacks, even after A → B → A.
   const rt = useMemo(() => ({
     active: false, gen: 0, readEpoch: 0, seen: 0, previousStream: stream, earlier: false,
@@ -60,8 +69,8 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       } else messages.push(m);
     }
     rt.msgs = messages;
-    setSt((p) => ({ ...p, ...patch, messages, hasEarlier: rt.before > 0 }));
-  }, [rt, topicId]);
+    setSt((p) => (p.scope === scopeKey ? { ...p, ...patch, messages, hasEarlier: rt.before > 0 } : { ...EMPTY_CONV, ...patch, scope: scopeKey, messages, hasEarlier: rt.before > 0 }));
+  }, [rt, topicId, scopeKey]);
 
   const loadOps = useCallback(async (list: conv.Run[]) => {
     if (!isCatalogReady(config)) return [] as conv.Operation[];
@@ -109,7 +118,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       }, 0);
     };
     rt.syncing = scan().catch((err) => {
-      if (gen === rt.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
     }).finally(() => {
       if (gen !== rt.gen) return;
       rt.syncing = null;
@@ -118,7 +127,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (pending) return sync(pending);
     });
     return rt.syncing;
-  }, [rt, topicId, loadOps, setMsgs]);
+  }, [rt, topicId, scopeKey, loadOps, setMsgs]);
 
   const loadHistory = useCallback(async (target?: number): Promise<boolean> => {
     if (!rt.active || !isCatalogReady(config) || !topicId) return false;
@@ -127,7 +136,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     const gen = rt.gen, epoch = rt.readEpoch;
     const current = () => gen === rt.gen && epoch === rt.readEpoch;
     rt.earlier = true;
-    setSt((p) => ({ ...p, loadingEarlier: true }));
+    setSt((p) => (p.scope === scopeKey ? { ...p, loadingEarlier: true } : p));
     try {
       while (rt.before > 0) {
         const end = rt.before, limit = target === undefined ? PAGE : 200;
@@ -141,15 +150,15 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       }
       return rt.msgs.some((m) => m.sequence === target);
     } catch (err) {
-      if (current()) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (current()) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
       return false;
     } finally {
       if (current()) {
         rt.earlier = false;
-        setSt((p) => ({ ...p, loadingEarlier: false }));
+        setSt((p) => (p.scope === scopeKey ? { ...p, loadingEarlier: false } : p));
       }
     }
-  }, [rt, topicId, setMsgs]);
+  }, [rt, topicId, scopeKey, setMsgs]);
   const loadEarlier = useCallback(async () => { await loadHistory(); }, [loadHistory]);
   const loadUntilSequence = useCallback((target: number) => loadHistory(target), [loadHistory]);
 
@@ -157,17 +166,17 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!rt.active || !isCatalogReady(config)) return;
     const gen = rt.gen;
     const operations = await loadOps(rt.runs);
-    if (gen === rt.gen) setSt((p) => ({ ...p, operations }));
-  }, [rt, loadOps]);
+    if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, operations } : p));
+  }, [rt, scopeKey, loadOps]);
 
   useLayoutEffect(() => {
     const gen = ++rt.gen;
     rt.active = true;
     const ready = !!topicId && isCatalogReady(config);
-    setSt({ ...EMPTY_CONV, loading: ready });
+    setSt({ ...EMPTY_CONV, scope: scopeKey, loading: ready });
     if (ready) void sync("full").finally(() => {
       if (gen !== rt.gen) return;
-      setSt((p) => ({ ...p, loading: false }));
+      setSt((p) => (p.scope === scopeKey ? { ...p, loading: false } : p));
     });
     return () => {
       rt.active = false;
@@ -177,7 +186,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (rt.catchUp !== null) window.clearTimeout(rt.catchUp);
       if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
     };
-  }, [rt, topicId, sync]);
+  }, [rt, topicId, scopeKey, sync]);
 
   useLayoutEffect(() => {
     // The initial full scan covers resets already present at mount. Later resets must queue behind it.
@@ -270,12 +279,12 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!rt.active || !isCatalogReady(config)) return null;
     const gen = rt.gen;
     const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note);
-    if (gen === rt.gen) setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) }));
+    if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) } : p));
     return u;
-  }, [rt]);
+  }, [rt, scopeKey]);
 
   useEffect(() => { if (!topicId) return; const onVis = () => { if (document.visibilityState !== "hidden") void refreshOperations(); }; window.addEventListener("focus", onVis); document.addEventListener("visibilitychange", onVis); return () => { window.removeEventListener("focus", onVis); document.removeEventListener("visibilitychange", onVis); }; }, [topicId, refreshOperations]);
 
-  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, st.runs), st.operations, topicId), [stream.events, topicId, st.runs, st.operations]);
-  return { ...st, presence, loading: useMinimumVisible(st.loading), loadingEarlier: useMinimumVisible(st.loadingEarlier), actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence } };
+  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, activeSt.runs), activeSt.operations, topicId), [stream.events, topicId, activeSt.runs, activeSt.operations]);
+  return { ...activeSt, presence, loading: useMinimumVisible(activeSt.loading), loadingEarlier: useMinimumVisible(activeSt.loadingEarlier), actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence } };
 }

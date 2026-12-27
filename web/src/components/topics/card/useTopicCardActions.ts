@@ -4,7 +4,7 @@ import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, scopedDraftKey, type DraftScope } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -22,6 +22,7 @@ import { useTopicMessageActions } from "../useTopicMessageActions";
 
 export interface UseTopicCardActionsParams {
   config: ClientConfig;
+  draftScope?: DraftScope;
   topic: Topic;
   hydrated: boolean;
   canManage: boolean;
@@ -43,6 +44,7 @@ export interface UseTopicCardActionsParams {
 /** Manages API mutations and async action state for a TopicCard with stable callbacks. */
 export function useTopicCardActions({
   config,
+  draftScope,
   topic,
   hydrated,
   canManage,
@@ -63,6 +65,7 @@ export function useTopicCardActions({
   const { t } = useI18n();
   const { toast } = useToast();
 
+  const draftKey = scopedDraftKey(topic.id, draftScope);
   const [cancellingAll, setCancellingAll] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -130,7 +133,7 @@ export function useTopicCardActions({
     sending, sendError, send: sendMessage, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
     handleSubmitInteraction, handleQuickReply, submitQuickReply,
   } = useTopicMessageActions({
-    config, topic, conversation, attachmentDraft, acknowledge, hydrated, quickDraft, setQuickDraft,
+    config, draftKey, topic, conversation, attachmentDraft, acknowledge, hydrated, quickDraft, setQuickDraft,
     onTopicMutated: onTopicUpdated, onWithdraw: () => setComposerActive(true),
   });
 
@@ -242,11 +245,11 @@ export function useTopicCardActions({
 
   const handleQuoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }) => {
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       setComposerActive(true);
       toast({ message: t("run.changes.quotedToast") });
     },
-    [topic.id, setComposerActive, toast, t],
+    [topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive, toast, t],
   );
 
   return {
