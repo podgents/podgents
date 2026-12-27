@@ -11,7 +11,7 @@ import type { Message } from "@/lib/conversation";
 import { PreferencesProvider } from "@/providers/preferences";
 import { UnreadProvider, useUnread } from "@/providers/unread";
 import { makeEnvelope, makeMessage, makeTopic, TEST_CONFIG, TEST_NOW } from "./fixtures";
-import { installFetchMock, jsonResponse, renderApp } from "./harness";
+import { apiErrorResponse, installFetchMock, jsonResponse, renderApp } from "./harness";
 
 function makeMessages(startSeq: number, endSeq: number, topicId = "t1", skipSeqs: number[] = []): Message[] {
   const skip = new Set(skipSeqs);
@@ -172,6 +172,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Background tab never advances read progress even after dwell time.
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 6,
         maxVisibleSequence: 8,
         userDriven: false,
         didScroll: false,
@@ -196,6 +197,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.reading.unreadJumpTarget).toBeNull();
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 10,
         maxVisibleSequence: 12,
         userDriven: true,
         didScroll: true,
@@ -217,6 +219,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     });
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 6,
         maxVisibleSequence: 8,
         userDriven: false,
         didScroll: false,
@@ -235,6 +238,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Scrolling up to older messages (#3) does not clear remaining unread (#9..#12).
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 1,
         maxVisibleSequence: 3,
         userDriven: true,
         didScroll: true,
@@ -247,6 +251,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Reaching bottom advances to #12 and clears unread.
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 9,
         maxVisibleSequence: 12,
         userDriven: true,
         didScroll: true,
@@ -276,6 +281,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Passive dwell, zero-scroll click, and upward scroll must NOT advance unread on a card.
     act(() => {
       nearCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 5,
         maxVisibleSequence: 8,
         userDriven: false,
         didScroll: false,
@@ -284,6 +290,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       });
       vi.advanceTimersByTime(2000);
       nearCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 5,
         maxVisibleSequence: 8,
         userDriven: true,
         didScroll: false,
@@ -291,6 +298,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
         scrollDirection: "none",
       });
       nearCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 5,
         maxVisibleSequence: 8,
         userDriven: true,
         didScroll: true,
@@ -303,6 +311,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Genuine downward scroll inside the card advances read progress when unread is loaded.
     act(() => {
       nearCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 5,
         maxVisibleSequence: 8,
         userDriven: true,
         didScroll: true,
@@ -327,6 +336,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
 
     act(() => {
       farCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 245,
         maxVisibleSequence: 250,
         userDriven: true,
         didScroll: true,
@@ -334,6 +344,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
         scrollDirection: "up",
       });
       farCard.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 245,
         maxVisibleSequence: 250,
         userDriven: true,
         didScroll: true,
@@ -373,6 +384,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
 
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 7,
         maxVisibleSequence: 9,
         userDriven: true,
         didScroll: true,
@@ -418,6 +430,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.unread.getReadWatermark("t1")).toBe(10);
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 245,
         maxVisibleSequence: 250,
         userDriven: true,
         didScroll: true,
@@ -489,6 +502,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.reading.unreadDividerMessageId).toBe("m-12");
     act(() => {
       result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 12,
         maxVisibleSequence: 18,
         userDriven: true,
         didScroll: true,
@@ -497,6 +511,60 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       });
     });
     expect(result.current.unread.getReadWatermark("t1")).toBe(18);
+  });
+
+  it("keeps far-unread gate engaged after loadEarlier prepends first unread offscreen until first unread enters viewport", () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 10 } }));
+    const topic = makeTopic({ id: "t1", watermark: 180 });
+    const initialTail = makeMessages(81, 180, "t1");
+    const fullAfterLoadEarlier = makeMessages(1, 180, "t1");
+
+    const { result, rerender } = renderProgress({
+      topic,
+      messages: initialTail,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+    });
+
+    // User scrolls up near #81, triggering loadEarlier which prepends [1..80] (including #11) offscreen above.
+    rerender({
+      topic,
+      messages: fullAfterLoadEarlier,
+      loading: false,
+      searching: false,
+      hasEarlier: false,
+      hasLater: false,
+    });
+    expect(result.current.reading.unreadJumpTarget).toEqual({ kind: "loaded", messageId: "m-11", sequence: 11 });
+
+    // Viewport is still at #81..#85 (#11 is not visible yet); dwelling or scrolling there must NOT clear #11..#80.
+    act(() => {
+      result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 81,
+        maxVisibleSequence: 85,
+        userDriven: false,
+        didScroll: false,
+        reachedEnd: false,
+        scrollDirection: "none",
+      });
+      vi.advanceTimersByTime(1500);
+    });
+    expect(result.current.unread.getReadWatermark("t1")).toBe(10);
+
+    // Once the user scrolls up until #11 actually enters the viewport (#10..#14), gate lifts and advances only to #14.
+    act(() => {
+      result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 10,
+        maxVisibleSequence: 14,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+    });
+    expect(result.current.unread.getReadWatermark("t1")).toBe(14);
   });
 
   it("does not enter a render loop when card and drawer observe stale and fresh watermarks for the same topic", () => {
@@ -664,6 +732,113 @@ describe("useConversation range loading and detached window contiguity", () => {
       await act(async () => {
         await result.current.actions.jumpToLatest();
       });
+      expect(result.current.hasLater).toBe(false);
+      expect(result.current.messages.at(-1)?.sequence).toBe(251);
+    } finally {
+      fetcher.restore();
+    }
+  });
+
+  it("ignores stale live delta responses after switching to detached window and preserves detached paging when jumpToLatest fails", async () => {
+    const allMessages = makeMessages(1, 250, "t1");
+    let watermark = 250;
+    let holdLiveDelta = false;
+    let releaseLiveDelta: (() => void) | null = null;
+    let failNextFullTopic = false;
+    const messageCalls: string[] = [];
+
+    const fetcher = installFetchMock([
+      [
+        /\/topics\/t1$/,
+        () => {
+          if (failNextFullTopic) {
+            failNextFullTopic = false;
+            return apiErrorResponse("unavailable", "error.unavailable", 503);
+          }
+          return jsonResponse(makeTopic({ id: "t1", watermark }));
+        },
+      ],
+      [
+        /\/topics\/t1\/messages(\?|$)/,
+        async (call) => {
+          messageCalls.push(call.url);
+          const url = new URL(call.url);
+          const after = Number(url.searchParams.get("after_sequence") ?? "0");
+          const limit = Number(url.searchParams.get("limit") ?? "100");
+          if (holdLiveDelta && after === 250) {
+            holdLiveDelta = false;
+            await new Promise<void>((resolve) => {
+              releaseLiveDelta = resolve;
+            });
+          }
+          const filtered = allMessages.filter((m) => m.sequence > after);
+          const items = filtered.slice(0, limit);
+          return jsonResponse({
+            items,
+            after_sequence: items.at(-1)?.sequence ?? after,
+            has_more: filtered.length > limit,
+          });
+        },
+      ],
+      [/\/topics\/t1\/work-items$/, () => jsonResponse([])],
+      [/\/topics\/t1\/runs(\?|$)/, () => jsonResponse([])],
+    ]);
+
+    try {
+      const stream = { events: [] as EventEnvelope[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+      const { result } = renderHook(() => useConversation(TEST_CONFIG, "t1", stream));
+
+      await waitFor(() => expect(result.current.messages).toHaveLength(100));
+      expect(result.current.messages[0]?.sequence).toBe(151);
+
+      // Start an in-flight live delta sync while still on the live tail.
+      watermark = 251;
+      allMessages.push(makeMessage({ id: "m-251", topic_id: "t1", sequence: 251, body: "Message #251" }));
+      holdLiveDelta = true;
+      let deltaPromise!: Promise<boolean>;
+      act(() => {
+        deltaPromise = result.current.actions.sync("delta");
+      });
+      await waitFor(() => expect(releaseLiveDelta).not.toBeNull());
+
+      // Switch to detached history window [6..105] BEFORE the live delta resolves.
+      await act(async () => {
+        const res = await result.current.actions.loadRangeAfterSequence(10);
+        expect(res.status).toBe("found");
+      });
+      expect(result.current.hasLater).toBe(true);
+      expect(result.current.messages.at(-1)?.sequence).toBe(105);
+
+      // Now let the stale live delta resolve: it must NOT merge #251 or clear hasLater.
+      await act(async () => {
+        releaseLiveDelta?.();
+        await deltaPromise;
+      });
+      expect(result.current.hasLater).toBe(true);
+      expect(result.current.messages.some((m) => m.sequence === 251)).toBe(false);
+      expect(result.current.messages.at(-1)?.sequence).toBe(105);
+
+      // Fail jumpToLatest once: detached paging and retry must both stay intact!
+      failNextFullTopic = true;
+      let jumpOk = true;
+      await act(async () => {
+        jumpOk = await result.current.actions.jumpToLatest();
+      });
+      expect(jumpOk).toBe(false);
+      expect(result.current.hasLater).toBe(true);
+
+      // loadLater still works from windowEndSeq=105 after the failed jumpToLatest.
+      await act(async () => {
+        await result.current.actions.loadLater();
+      });
+      expect(messageCalls.at(-1)).toContain("after_sequence=105");
+      expect(result.current.messages.some((m) => m.sequence === 106)).toBe(true);
+
+      // Retrying jumpToLatest now succeeds and restores the live tail.
+      await act(async () => {
+        jumpOk = await result.current.actions.jumpToLatest();
+      });
+      expect(jumpOk).toBe(true);
       expect(result.current.hasLater).toBe(false);
       expect(result.current.messages.at(-1)?.sequence).toBe(251);
     } finally {

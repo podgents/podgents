@@ -41,7 +41,7 @@ export interface BotWorkbenchConversationActions {
   loadEarlier: () => Promise<unknown> | void;
   loadLater?: () => Promise<unknown> | void;
   loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
-  jumpToLatest?: () => Promise<void>;
+  jumpToLatest?: () => Promise<boolean | void>;
   withdraw: (messageId: string) => Promise<unknown>;
   decide: (operation: Operation, decision: "approved" | "rejected") => Promise<unknown>;
   refreshOperations: () => Promise<unknown> | void;

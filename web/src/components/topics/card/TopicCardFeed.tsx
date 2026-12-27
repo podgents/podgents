@@ -50,7 +50,7 @@ export interface TopicCardFeedProps {
   onLoadEarlier: () => void;
   onLoadLater?: () => void;
   onLoadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
-  onJumpToLatestRange?: () => Promise<void>;
+  onJumpToLatestRange?: () => Promise<boolean | void>;
   onWithdrawMessage: (message: Message) => void;
   onInterruptForMessage: (runIds: string[]) => void;
   onSubmitInteraction: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;

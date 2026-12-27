@@ -63,6 +63,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     msgs: [] as conv.Message[],
     runs: [] as conv.Run[],
     gen: 0,
+    windowGen: 0,
     seen: 0,
     opRuns: new Set<string>(),
     earlier: false,
@@ -74,7 +75,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     initDone: false,
     catchUp: null as number | null,
     evTimer: null as number | null,
-    sync: null as ((m?: "full" | "delta") => Promise<void>) | null,
+    sync: null as ((m?: "full" | "delta") => Promise<boolean>) | null,
   });
   rt.current.msgs = st.messages;
   rt.current.runs = st.runs;
@@ -91,9 +92,11 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     return (await Promise.all([...ids].map((id) => conv.listOperations(config, id).catch(() => [] as conv.Operation[])))).flat().sort((a, b) => (a.requested_at ?? "").localeCompare(b.requested_at ?? ""));
   }, [config.baseUrl, config.workspaceId, config.token]);
 
-  const sync = useCallback(async (mode: "full" | "delta" = "delta") => {
-    if (!isCatalogReady(config) || !topicId) return;
-    const gen = rt.current.gen; rt.current.inFlight += 1;
+  const sync = useCallback(async (mode: "full" | "delta" = "delta"): Promise<boolean> => {
+    if (!isCatalogReady(config) || !topicId) return false;
+    const gen = rt.current.gen;
+    const startWindowGen = rt.current.windowGen;
+    rt.current.inFlight += 1;
     try {
       const nextTopic = await conv.getTopic(config, topicId);
       const detached = mode === "delta" && rt.current.detached;
@@ -101,8 +104,6 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       let incoming: conv.Message[] = [], more = false;
       let windowAfter = 0;
       if (windowed) {
-        rt.current.detached = false;
-        rt.current.windowEndSeq = 0;
         windowAfter = Math.max(0, nextTopic.watermark - PAGE);
         incoming = (await conv.listMessages(config, topicId, { afterSequence: windowAfter, limit: PAGE })).items;
       } else if (!detached) {
@@ -116,11 +117,21 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
         }
       }
       const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
-      const operations = await loadOps(runs); if (gen !== rt.current.gen) return;
-      if (detached) {
-        const windowEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
-        setSt((p) => ({ ...p, topic: nextTopic, hasLater: nextTopic.watermark > windowEnd, workItems, runs, operations, failure: null }));
-        return;
+      const operations = await loadOps(runs);
+      if (gen !== rt.current.gen) return false;
+
+      if (mode === "delta" && (detached || rt.current.detached || rt.current.windowGen !== startWindowGen)) {
+        if (rt.current.detached) {
+          const windowEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
+          setSt((p) => ({ ...p, topic: nextTopic, hasLater: nextTopic.watermark > windowEnd, workItems, runs, operations, failure: null }));
+        }
+        return true;
+      }
+
+      if (windowed) {
+        if (rt.current.detached) rt.current.windowGen += 1;
+        rt.current.detached = false;
+        rt.current.windowEndSeq = 0;
       }
       const messages = windowed ? mergeMsgs([], incoming) : mergeMsgs(rt.current.msgs, incoming);
       const hasEarlier = windowed
@@ -128,7 +139,11 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
         : rt.current.hasEarlier && (messages[0]?.sequence ?? 0) > 1;
       setMsgs(messages, { topic: nextTopic, hasEarlier, hasLater: false, workItems, runs, operations, failure: null });
       if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen) void rt.current.sync?.("delta"); }, 0); }
-    } catch (err) { if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) })); } finally { rt.current.inFlight -= 1; }
+      return true;
+    } catch (err) {
+      if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      return false;
+    } finally { rt.current.inFlight -= 1; }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, loadOps, setMsgs]);
   rt.current.sync = sync;
 
@@ -142,10 +157,11 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     const oldest = rt.current.msgs[0]?.sequence ?? 0;
     if (!isCatalogReady(config) || !topicId || rt.current.earlier || !rt.current.msgs.length) return;
     if (oldest <= 1) { setSt((p) => ({ ...p, hasEarlier: false })); return; }
+    const startWindowGen = rt.current.windowGen;
     await runEarlier(async (gen) => {
       const after = Math.max(0, oldest - 1 - PAGE);
       const page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: oldest - 1, limit: PAGE });
-      if (gen === rt.current.gen) {
+      if (gen === rt.current.gen && rt.current.windowGen === startWindowGen) {
         const msgs = mergeMsgs(rt.current.msgs, page.items);
         setMsgs(msgs, { hasEarlier: after > 0 && (msgs[0]?.sequence ?? 0) > 1, failure: null });
       }
@@ -155,17 +171,21 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   const loadLater = useCallback(async () => {
     if (!isCatalogReady(config) || !topicId || !rt.current.detached || rt.current.later || !rt.current.msgs.length) return;
     const gen = rt.current.gen;
+    const startWindowGen = rt.current.windowGen;
     rt.current.later = true;
     setSt((p) => ({ ...p, loadingLater: true }));
     try {
       const curEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
       const page = await conv.listMessages(config, topicId, { afterSequence: curEnd, limit: PAGE });
-      if (gen !== rt.current.gen) return;
+      if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return;
       const msgs = mergeMsgs(rt.current.msgs, page.items);
       const nextEnd = Math.max(curEnd, maxSeq(page.items));
       const reachedEnd = !page.has_more;
       rt.current.windowEndSeq = reachedEnd ? 0 : nextEnd;
-      if (reachedEnd) rt.current.detached = false;
+      if (reachedEnd) {
+        rt.current.detached = false;
+        rt.current.windowGen += 1;
+      }
       setMsgs(msgs, { hasLater: !reachedEnd, failure: null });
       if (reachedEnd) void rt.current.sync?.("delta");
     } catch (err) {
@@ -186,11 +206,12 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (local) return { status: "found", message: local };
     }
     const gen = rt.current.gen;
+    const startWindowGen = rt.current.windowGen;
     setSt((p) => ({ ...p, loadingRange: true }));
     try {
       const after = Math.max(0, afterSequence - RANGE_CONTEXT_BEFORE);
       const page = await conv.listMessages(config, topicId, { afterSequence: after, limit: PAGE });
-      if (gen !== rt.current.gen) return { status: "stale" };
+      if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return { status: "stale" };
       const firstUnread = page.items.find((x) => x.sequence > afterSequence) ?? null;
       if (!firstUnread) {
         return page.has_more ? { status: "error" } : { status: "empty" };
@@ -209,6 +230,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
         });
       } else {
         const ranged = mergeMsgs([], page.items);
+        rt.current.windowGen += 1;
         rt.current.detached = page.has_more;
         rt.current.windowEndSeq = page.has_more ? fetchedMax : 0;
         setMsgs(ranged, {
@@ -226,11 +248,9 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
 
-  const jumpToLatest = useCallback(async () => {
-    if (!rt.current.detached) return;
-    rt.current.detached = false;
-    rt.current.windowEndSeq = 0;
-    await sync("full");
+  const jumpToLatest = useCallback(async (): Promise<boolean> => {
+    if (!rt.current.detached) return true;
+    return sync("full");
   }, [sync]);
 
   const loadUntilSequence = useCallback(async (target: number): Promise<boolean> => {
@@ -254,6 +274,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
 
   useEffect(() => {
     const gen = ++rt.current.gen;
+    rt.current.windowGen += 1;
     rt.current.msgs = [];
     rt.current.seen = 0;
     rt.current.opRuns = new Set();
@@ -289,12 +310,13 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)));
     if (interacted.size && isCatalogReady(config) && topicId) {
       const gen = rt.current.gen;
+      const startWindowGen = rt.current.windowGen;
       const targetIds = rt.current.detached
         ? [...interacted].filter((id) => rt.current.msgs.some((x) => x.id === id))
         : [...interacted];
       if (targetIds.length) {
         void Promise.all(targetIds.map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => {
-          if (gen !== rt.current.gen) return;
+          if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return;
           const valid = res.filter((x): x is conv.Message => Boolean(x));
           if (!valid.length) return;
           if (rt.current.detached) {
@@ -314,8 +336,6 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
     if (rt.current.detached) {
-      rt.current.detached = false;
-      rt.current.windowEndSeq = 0;
       void sync("full");
     } else {
       setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) }));

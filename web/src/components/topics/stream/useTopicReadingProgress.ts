@@ -8,6 +8,7 @@ import { useUnread } from "@/providers/unread";
 const OPEN_DWELL_MS = 650;
 
 export interface VisibleReadSnapshot {
+  minVisibleSequence: number;
   maxVisibleSequence: number;
   userDriven: boolean;
   didScroll: boolean;
@@ -37,7 +38,7 @@ export interface UseTopicReadingProgressParams {
   /** Suppresses initial unread auto-landing when an explicit jump target is active. */
   hasExternalJump?: boolean;
   loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
-  jumpToLatest?: () => Promise<void>;
+  jumpToLatest?: () => Promise<boolean | void>;
 }
 
 /**
@@ -230,12 +231,11 @@ export function useTopicReadingProgress({
     }
   }, [topic, loading, messages.length, searching, passive, hasExternalJump, unreadJumpTarget]);
 
-  // Keep far-unread protection aligned with whether the unread boundary is outside the loaded window.
+  // Engage far-unread protection whenever the unread boundary lies above the loaded window;
+  // it clears only when the first unread actually enters the viewport or on explicit jump.
   useEffect(() => {
     if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
       farUnreadGateRef.current = true;
-    } else if (unreadJumpTarget?.kind === "loaded") {
-      farUnreadGateRef.current = false;
     }
   }, [unreadJumpTarget]);
 
@@ -244,7 +244,15 @@ export function useTopicReadingProgress({
       if (!topic || searching || searchingRef.current || snapshot.maxVisibleSequence <= 0) return;
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       if (passive && (!snapshot.userDriven || !snapshot.didScroll || snapshot.scrollDirection !== "down")) return;
-      if (farUnreadGateRef.current) return;
+      if (farUnreadGateRef.current) {
+        const firstUnreadEnteredView =
+          unreadJumpTarget?.kind === "loaded" &&
+          snapshot.minVisibleSequence > 0 &&
+          snapshot.minVisibleSequence <= unreadJumpTarget.sequence &&
+          snapshot.maxVisibleSequence >= unreadJumpTarget.sequence;
+        if (!firstUnreadEnteredView) return;
+        farUnreadGateRef.current = false;
+      }
 
       if (!openSettledRef.current) {
         if (snapshot.userDriven && snapshot.didScroll) {
@@ -274,7 +282,7 @@ export function useTopicReadingProgress({
       }
       markRead(topic.id, targetSeq);
     },
-    [topic, searching, passive, hasLater, messages, markRead, clearDwellTimer],
+    [topic, searching, passive, hasLater, messages, unreadJumpTarget, markRead, clearDwellTimer],
   );
 
   const handleVisibleReadProgress = useCallback(
@@ -355,13 +363,23 @@ export function useTopicReadingProgress({
   }, [topic, unreadJumpTarget, jumpingToUnread, reducedMotion, loadRangeAfterSequence, markRead]);
 
   const handleJumpToLatest = useCallback(() => {
+    if (hasLater && jumpToLatest) {
+      const requestTopicId = topic?.id ?? null;
+      pendingScrollToEndRef.current = true;
+      void jumpToLatest().then((ok) => {
+        if (activeTopicIdRef.current !== requestTopicId) return;
+        if (ok === false) {
+          pendingScrollToEndRef.current = false;
+          return;
+        }
+        farUnreadGateRef.current = false;
+        openSettledRef.current = true;
+      });
+      return;
+    }
     farUnreadGateRef.current = false;
     openSettledRef.current = true;
-    if (hasLater && jumpToLatest) {
-      pendingScrollToEndRef.current = true;
-      void jumpToLatest();
-    }
-  }, [hasLater, jumpToLatest]);
+  }, [topic?.id, hasLater, jumpToLatest]);
 
   return {
     currentReadWatermark: currentRead,

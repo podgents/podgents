@@ -221,6 +221,7 @@ export function ReadingProgressTracker({
     }
 
     const visibleBottom = Math.max(vpRect.top + 16, vpRect.bottom - bottomInset);
+    let minVisibleSequence = Infinity;
     let maxVisibleSequence = 0;
     const rows = root.querySelectorAll<HTMLElement>('[data-slot="message-group"] > [data-message-id]');
     for (const row of rows) {
@@ -232,6 +233,7 @@ export function ReadingProgressTracker({
       if (rect.height <= 0) continue;
       const margin = Math.min(VIEWPORT_MARGIN_PX, rect.height / 3);
       if (rect.bottom > vpRect.top + margin && rect.top < visibleBottom - margin) {
+        if (seq < minVisibleSequence) minVisibleSequence = seq;
         if (seq > maxVisibleSequence) maxVisibleSequence = seq;
       }
     }
@@ -242,7 +244,14 @@ export function ReadingProgressTracker({
     const reachedEnd = contentHeight - scrollTop - root.clientHeight <= EDGE_TOLERANCE_PX;
 
     if (!searching && maxVisibleSequence > 0) {
-      onVisibleReadProgress?.({ maxVisibleSequence, userDriven, didScroll, reachedEnd, scrollDirection });
+      onVisibleReadProgress?.({
+        minVisibleSequence: Number.isFinite(minVisibleSequence) ? minVisibleSequence : maxVisibleSequence,
+        maxVisibleSequence,
+        userDriven,
+        didScroll,
+        reachedEnd,
+        scrollDirection,
+      });
     }
 
     if (searching || !unreadJumpTarget) {
