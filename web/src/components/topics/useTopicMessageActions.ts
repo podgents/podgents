@@ -42,8 +42,8 @@ export function useTopicMessageActions({
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
   const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
   const session = useMemo(() => ({
-    active: false, busy: false, draft: "",
-    retry: null as { payload: string; id: string } | null,
+    active: false, busy: false, draft: "", attachments: attachmentDraft.items,
+    retries: new Map<string, { payload: string; id: string }>(),
   }), [config.baseUrl, config.workspaceId, config.token, topic?.id]);
   useLayoutEffect(() => {
     session.active = true;
@@ -53,16 +53,21 @@ export function useTopicMessageActions({
     setRestoreDraftRequest(null);
     return () => { session.active = false; };
   }, [session]);
-  useLayoutEffect(() => { session.draft = quickDraft ?? ""; }, [session, quickDraft]);
+  useLayoutEffect(() => {
+    session.draft = quickDraft ?? "";
+    session.attachments = attachmentDraft.items;
+  }, [session, quickDraft, attachmentDraft.items]);
 
   const submit = useCallback(async (source: "composer" | "quick" | Message, text: string, mentions?: string[], deliveryMode?: MessageDeliveryMode) => {
     if (!topic || !session.active || session.busy) return false;
     const refs = new Set(referencedAttachmentIds(text));
     const submitted = source === "composer" ? attachmentDraft.items.filter((item) => item.status === "ready" && refs.has(item.id.toLowerCase())) : [];
     const attachmentIds = submitted.map((item) => item.id);
-    const payload = JSON.stringify([typeof source === "string" ? source : source.id, text, mentions, attachmentIds, deliveryMode]);
-    const clientMessageId = session.retry?.payload === payload ? session.retry.id : createClientMessageId();
-    session.retry = null;
+    const key = typeof source === "string" ? source : `reply:${source.id}`;
+    const payload = JSON.stringify([text, mentions, attachmentIds, deliveryMode]);
+    const retry = session.retries.get(key);
+    if (retry && retry.payload !== payload) session.retries.delete(key);
+    const clientMessageId = retry?.payload === payload ? retry.id : createClientMessageId();
     session.busy = true;
     acknowledge?.();
     setSending(true);
@@ -72,9 +77,11 @@ export function useTopicMessageActions({
         ? await postMessage(config, topic.id, { body_format: "markdown", body: text, client_message_id: clientMessageId })
         : await conversation.actions.send(text, { mentions, clientMessageId, deliveryMode, attachmentIds: attachmentIds.length ? attachmentIds : undefined });
       if (!session.active || result.topic_id !== topic.id) return false;
+      session.retries.delete(key);
     } catch (error) {
       if (!session.active) return false;
-      if (uncertain(error)) session.retry = { payload, id: clientMessageId };
+      // A rejected retry says nothing about whether the first request committed.
+      if (uncertain(error)) session.retries.set(key, { payload, id: clientMessageId });
       if (typeof source !== "string") throw error;
       setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
       return false;
@@ -82,11 +89,14 @@ export function useTopicMessageActions({
       session.busy = false;
       if (session.active) setSending(false);
     }
+    // Reselecting a file can reproduce the exact same Markdown with a new draft instance.
+    const reselected = source === "composer" && session.attachments.some((item) =>
+      refs.has(item.id.toLowerCase()) && !submitted.some((sent) => sent.draftId === item.draftId));
     if (source === "composer") attachmentDraft.removeSubmitted(submitted);
     if (source === "quick" && session.draft === quickDraft) setQuickDraft?.("");
     if (deliveryMode === "interrupt") void conversation.actions.sync("delta");
     onTopicMutated?.();
-    return true;
+    return !reselected;
   }, [session, topic, attachmentDraft, acknowledge, hydrated, conversation, config, quickDraft, setQuickDraft, onTopicMutated, t]);
 
   const send = useCallback((text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) =>

@@ -3,6 +3,7 @@ package topic
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -230,7 +231,7 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 		if err := s.ensureMessageUnreadTx(ctx, tx, workspaceID, topicID, msg); err != nil {
 			return txOut{}, err
 		}
-		now := s.now().UTC()
+		now := s.now().UTC().Truncate(time.Microsecond)
 		batch := &pgx.Batch{}
 		batch.Queue(`
 			UPDATE topic_work_items SET state = 'cancelled', completed_at = $3

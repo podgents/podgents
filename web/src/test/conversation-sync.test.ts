@@ -75,6 +75,33 @@ describe("conversation synchronization", () => {
     expect(vi.mocked(api.listMessages).mock.calls.at(-1)?.[2]?.afterSequence).toBe(10);
   });
 
+  it("queues a new reset while the first scan is waiting on runs", async () => {
+    const runs = deferred<api.Run[]>();
+    vi.mocked(api.listTopicRuns).mockReturnValueOnce(runs.promise);
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(api.listTopicRuns).toHaveBeenCalledOnce());
+    vi.mocked(api.listMessages).mockResolvedValue(page(msg(11)));
+    const reset = { ...idle, cursor: 101, resetReason: "cursor_expired", resetCount: 1 };
+    rerender({ ...initialProps, stream: reset });
+    await act(async () => { runs.resolve([]); });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([11]);
+    expect(vi.mocked(api.listMessages).mock.calls.map(([, , o]) => o?.afterSequence)).toEqual([0, 0]);
+    vi.mocked(api.listMessages).mockResolvedValue(page(msg(12)));
+    await act(async () => { rerender({ ...initialProps, stream: { ...reset, cursor: 102, resetCount: 2 } }); });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([12]);
+  });
+
+  it("accepts smaller event sequences after cursor_ahead", async () => {
+    const { result, rerender } = renderConversation({ ...initialProps, stream: { ...idle, cursor: 500 } });
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const reset = { ...idle, cursor: 2, resetReason: "cursor_ahead" };
+    await act(async () => { rerender({ ...initialProps, stream: reset }); });
+    const event = makeEnvelope({ type: "message.withdrawn", sequence: 3, subject: { message_id: "m10" } });
+    rerender({ ...initialProps, stream: { ...reset, cursor: 3, events: [event] } });
+    expect(result.current.messages).toEqual([]);
+    expect(api.listMessages).toHaveBeenCalledTimes(2);
+  });
+
   it("shows a receipt ahead of a missing message without advancing the scan cursor", async () => {
     const { result } = renderConversation();
     await waitFor(() => expect(result.current.messages).toHaveLength(1));
@@ -166,6 +193,37 @@ describe("message retries", () => {
     vi.mocked(api.postMessage).mockRejectedValueOnce(new ApiFailure({ schema_version: "v1", code: "invalid_argument", message_key: "error.invalid_argument", retryable: false }));
     await act(async () => { await result.current.ui.send("bad", []); await result.current.ui.send("bad", []); });
     expect(sent().at(-1)).not.toBe(sent().at(-2));
+  });
+
+  it("keeps the original ID through rate limiting until the send succeeds", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const limited = new ApiFailure({ schema_version: "v1", code: "rate_limited", message_key: "error.rate_limited", retryable: true, details: { status: 429 } });
+    vi.mocked(api.postMessage).mockRejectedValueOnce(new TypeError("lost response")).mockRejectedValueOnce(limited);
+    await act(async () => {
+      for (const success of [false, false, true, true]) expect(await result.current.ui.send("one", [])).toBe(success);
+    });
+    const [first, retry, confirmed, next] = sent();
+    expect([retry, confirmed]).toEqual([first, first]);
+    expect(next).not.toBe(first);
+  });
+
+  it("keeps independent retries for the composer, card and each reply target", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const lost = new TypeError("lost response");
+    vi.mocked(api.postMessage).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost);
+    await act(async () => {
+      await result.current.ui.send("reply", []);
+      await result.current.ui.submitQuickReply();
+      await expect(result.current.ui.handleQuickReply("reply", msg(9))).rejects.toBe(lost);
+      await result.current.ui.handleQuickReply("reply", msg(10));
+      await result.current.ui.handleQuickReply("reply", msg(9));
+      await result.current.ui.submitQuickReply();
+      await result.current.ui.send("reply", []);
+    });
+    expect(new Set(sent().slice(0, 4)).size).toBe(4);
+    expect(sent().slice(4)).toEqual(sent().slice(0, 3).reverse());
   });
 
   it("keeps later attachments including a reselected copy of the same file", async () => {

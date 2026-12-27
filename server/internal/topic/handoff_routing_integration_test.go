@@ -3,6 +3,7 @@ package topic
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRoutingContextExcludesWithdrawnMessages(t *testing.T) {
@@ -23,8 +24,16 @@ func TestRoutingContextExcludesWithdrawnMessages(t *testing.T) {
 		}
 	}
 	check(true)
-	if _, err := f.svc.WithdrawMessage(f.ctx, f.workspace, id, msg.ID, actor, RequestMeta{}); err != nil {
-		t.Fatal(err)
+	now := time.Now().UTC().Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	f.svc.now = func() time.Time { return now }
+	for range 2 {
+		receipt, err := f.svc.WithdrawMessage(f.ctx, f.workspace, id, msg.ID, actor, RequestMeta{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if receipt.WithdrawnAt == nil || !receipt.WithdrawnAt.Equal(now.Truncate(time.Microsecond)) {
+			t.Fatalf("unexpected withdrawal timestamp: %v", receipt.WithdrawnAt)
+		}
 	}
 	check(false)
 }

@@ -38,11 +38,11 @@ export function useTopicList(config: ClientConfig, events: readonly EventEnvelop
 
 const EMPTY_CONV = { topic: null as conv.Topic | null, messages: [] as conv.Message[], workItems: [] as conv.WorkItem[], runs: [] as conv.Run[], operations: [] as conv.Operation[], loading: false, failure: null as ApiFailure | null, hasEarlier: false, loadingEarlier: false };
 
-export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null }) {
+export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null; resetCount?: number }) {
   const [st, setSt] = useState(EMPTY_CONV);
   // Each committed connection has its own cursors and callbacks, even after A → B → A.
   const rt = useMemo(() => ({
-    active: false, gen: 0, seen: 0, initDone: false, earlier: false,
+    active: false, gen: 0, seen: 0, previousStream: stream, earlier: false,
     before: 0, through: null as number | null, withdrawn: new Set<string>(),
     msgs: [] as conv.Message[], runs: [] as conv.Run[], opRuns: new Set<string>(),
     syncing: null as Promise<void> | null, pending: null as "full" | "delta" | null,
@@ -96,7 +96,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
       if (gen !== rt.gen) return;
       const operations = await loadOps(runs);
-      if (gen !== rt.gen) return;
+      if (gen !== rt.gen || rt.pending === "full") return;
       if (windowed) rt.before = start;
       rt.through = through;
       rt.runs = runs;
@@ -166,7 +166,6 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     setSt({ ...EMPTY_CONV, loading: ready });
     if (ready) void sync("full").finally(() => {
       if (gen !== rt.gen) return;
-      rt.initDone = true;
       setSt((p) => ({ ...p, loading: false }));
     });
     return () => {
@@ -180,12 +179,19 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   }, [rt, topicId, sync]);
 
   useEffect(() => {
-    if (stream.status === "open" && rt.initDone && (stream.attempts > 1 || stream.resetReason)) {
-      void sync(stream.resetReason ? "full" : "delta");
+    // The initial full scan covers resets already present at mount. Later resets must queue behind it.
+    const previous = rt.previousStream;
+    rt.previousStream = stream;
+    const reset = (stream.resetCount ?? 0) > (previous.resetCount ?? 0) ||
+      (stream.resetReason && stream.resetReason !== previous.resetReason) ||
+      (stream.resetReason === "cursor_ahead" && stream.cursor < rt.seen);
+    if (reset) {
+      rt.seen = 0;
+      void sync("full");
+    } else if (stream.status === "open" && stream.attempts > 1 &&
+      (previous.status !== "open" || previous.attempts !== stream.attempts)) {
+      void sync("delta");
     }
-  }, [stream.status, stream.attempts, stream.resetReason, rt, sync]);
-
-  useEffect(() => {
     if (stream.cursor <= rt.seen) return;
     const fresh = stream.events.filter((e) => e.sequence > rt.seen);
     rt.seen = stream.cursor;
@@ -215,7 +221,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
       rt.evTimer = window.setTimeout(() => { rt.evTimer = null; void sync("delta"); }, 300);
     }
-  }, [stream.events, stream.cursor, rt, topicId, sync, setMsgs]);
+  }, [stream, rt, topicId, sync, setMsgs]);
 
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!rt.active || !isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
