@@ -178,13 +178,17 @@ func (s *Service) loadGrant(ctx context.Context, db sqlkit.Querier, workspaceID,
 
 // membership reads the member's effective role, permissions, and app grants.
 func (s *Service) membership(ctx context.Context, workspaceID, userID string) (v1.UserRole, []v1.PermissionPoint, []string, bool, error) {
+	return membership(ctx, s.pool, workspaceID, userID)
+}
+
+func membership(ctx context.Context, q sqlkit.Querier, workspaceID, userID string) (v1.UserRole, []v1.PermissionPoint, []string, bool, error) {
 	if userID == "" {
 		return "", nil, nil, false, nil
 	}
 	var role, roleID string
 	var appIDs []string
 	var points []string
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT m.role, coalesce(m.role_id::text, ''), m.app_ids, coalesce(r.permission_points, '{}')
 		FROM workspace_members m
 		LEFT JOIN workspace_roles r ON r.id = m.role_id AND r.workspace_id = m.workspace_id

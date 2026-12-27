@@ -243,11 +243,11 @@ func loadAgentBriefs(ctx context.Context, q sqlkit.Querier, workspaceID string, 
 }
 
 // canUse reports whether userID may currently trigger agentID.
-func (d deps) canUse(ctx context.Context, workspaceID, agentID, userID string, arranged bool) (bool, error) {
+func (d deps) canUse(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string, arranged bool) (bool, error) {
 	if d.usage == nil {
 		return false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "agent_usage_unavailable"})
 	}
-	decision, err := d.usage.CheckUsage(ctx, workspaceID, agentID, userID, arranged)
+	decision, err := d.usage.CheckUsageWith(ctx, q, workspaceID, agentID, userID, arranged)
 	if err != nil {
 		var apiErr v1.APIError
 		if errors.As(err, &apiErr) && (apiErr.Code == v1.ErrNotFound || apiErr.Code == v1.ErrAgentUsageDenied) {

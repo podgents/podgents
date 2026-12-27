@@ -33,6 +33,7 @@ import (
 	"github.com/podgents/podgents/server/internal/pgtest"
 	"github.com/podgents/podgents/server/internal/run"
 	"github.com/podgents/podgents/server/internal/skill"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/store"
 	"github.com/podgents/podgents/server/internal/team"
 	"github.com/podgents/podgents/server/internal/topic"
@@ -73,8 +74,8 @@ type testBotMemoryRecaller struct {
 	bots *bot.Service
 }
 
-func (r testBotMemoryRecaller) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]run.BotRecalledMemory, error) {
-	items, err := r.bots.RecallForPrompt(ctx, workspaceID, agentID, cue, limit)
+func (r testBotMemoryRecaller) RecallForPrompt(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, cue string, limit int) ([]run.BotRecalledMemory, error) {
+	items, err := r.bots.RecallForPrompt(ctx, q, workspaceID, agentID, cue, limit)
 	if err != nil {
 		return nil, err
 	}

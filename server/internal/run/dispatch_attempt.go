@@ -40,7 +40,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		*archiveJobs = append(*archiveJobs, *archiveJob)
 	}
 
-	inputsForPrompt, err := s.pendingInputs(ctx, m.WorkspaceID, run.ID)
+	inputsForPrompt, err := s.pendingInputs(ctx, tx, m.WorkspaceID, run.ID)
 	if err != nil {
 		return nil, events, err
 	}
@@ -79,7 +79,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 		return nil, events, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 
-	leaseInputs, err := s.inputsForLease(ctx, m.WorkspaceID, run.ID)
+	leaseInputs, err := s.inputsForLease(ctx, tx, m.WorkspaceID, run.ID)
 	if err != nil {
 		return nil, events, err
 	}
@@ -129,7 +129,7 @@ func (s *Service) startAttemptTx(ctx context.Context, tx pgx.Tx, m machine.Crede
 	}
 
 	execPayload := executionPayload(execution)
-	execPayload.VirtualDesktop = s.resolveRunVirtualDesktop(ctx, m.WorkspaceID, run.AgentID, m.MachineID)
+	execPayload.VirtualDesktop = s.resolveRunVirtualDesktop(ctx, tx, m.WorkspaceID, run.AgentID, m.MachineID)
 
 	browserSession := v1.TopicBrowserSessionName(run.TopicID, run.AgentID)
 	if assembled.TopicKind == "bot_home" || assembled.BotEnabled {

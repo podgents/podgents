@@ -6,6 +6,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/modelcfg"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 type fakeModelService struct {
@@ -17,7 +18,7 @@ func (f fakeModelService) Get(context.Context, string) (modelcfg.View, error) {
 	return f.view, f.err
 }
 
-func (f fakeModelService) Resolve(context.Context, string) (modelcfg.Resolved, error) {
+func (f fakeModelService) Resolve(context.Context, sqlkit.Querier, string) (modelcfg.Resolved, error) {
 	return modelcfg.Resolved{}, f.err
 }
 

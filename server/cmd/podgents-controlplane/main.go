@@ -58,6 +58,7 @@ import (
 	runsvc "github.com/podgents/podgents/server/internal/run"
 	"github.com/podgents/podgents/server/internal/shell"
 	"github.com/podgents/podgents/server/internal/skill"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/sshgw"
 	"github.com/podgents/podgents/server/internal/stats"
 	"github.com/podgents/podgents/server/internal/store"
@@ -812,8 +813,8 @@ type botMemoryRecallerAdapter struct {
 	bots *bot.Service
 }
 
-func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]runsvc.BotRecalledMemory, error) {
-	items, err := a.bots.RecallForPrompt(ctx, workspaceID, agentID, cue, limit)
+func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, cue string, limit int) ([]runsvc.BotRecalledMemory, error) {
+	items, err := a.bots.RecallForPrompt(ctx, q, workspaceID, agentID, cue, limit)
 	if err != nil {
 		return nil, err
 	}
