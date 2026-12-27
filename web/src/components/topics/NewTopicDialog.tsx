@@ -413,10 +413,13 @@ export function NewTopicDialog({
       ) {
         return;
       }
-      attachmentDraft.reset();
-      reset();
-      editorRef.current?.clear();
-      setFirst("");
+      const currentBody = editorRef.current?.getMarkdown() ?? "";
+      if (currentBody === rawBody || currentBody === body) {
+        attachmentDraft.reset();
+        reset();
+        editorRef.current?.clear();
+        setFirst("");
+      }
       onCreated(topic);
     } catch (error) {
       if (

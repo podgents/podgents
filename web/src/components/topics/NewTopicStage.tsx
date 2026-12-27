@@ -370,9 +370,12 @@ export function NewTopicStage({
         writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
       }
       if (!mountedRef.current || activeDraftKeyRef.current !== targetKey || submitGenRef.current !== gen) return;
-      attachmentDraft.reset();
-      editorRef.current?.clear();
-      setFirst("");
+      const currentBody = editorRef.current?.getMarkdown() ?? "";
+      if (currentBody === rawBody || currentBody === body) {
+        attachmentDraft.reset();
+        editorRef.current?.clear();
+        setFirst("");
+      }
       onCreated(topic);
     } catch (error) {
       if (mountedRef.current && activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {

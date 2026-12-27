@@ -751,6 +751,84 @@ describe("Draft isolation and local attachment recovery", () => {
     expect(onCreatedOld).not.toHaveBeenCalled();
     expect(onCreatedNew).not.toHaveBeenCalled();
     secondDialog.unmount();
+
+    // 5. Same instance stays open while createTopic is in flight and user keeps typing:
+    // late resolution must not clear the newly typed editor/draft in either NewTopicDialog or NewTopicStage.
+    window.localStorage.clear();
+    let resolveSameDialog: ((t: ReturnType<typeof makeTopic>) => void) | null = null;
+    apiMocks.createTopic.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSameDialog = resolve; }),
+    );
+    const sameDialog = renderZh(
+      <NewTopicDialog
+        open
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={noop}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "initial text");
+    fireEvent.click(screen.getByRole("button", { name: /创建并发送/ }));
+    await waitFor(() => expect(apiMocks.createTopic).toHaveBeenCalledTimes(4));
+    typeInto(screen.getByRole("textbox"), " + continued typing");
+    await act(async () => {
+      resolveSameDialog?.(makeTopic({ id: "t-same-dialog" }));
+      await Promise.resolve();
+    });
+    expect(editorText(screen.getByRole("textbox"))).toBe("initial text + continued typing");
+    expect(readDraft(NEW_TOPIC_DRAFT, { userId: "u1", workspaceId: "ws-a" })).toBe("initial text + continued typing");
+    sameDialog.unmount();
+
+    // Reopening restores the preserved continued draft.
+    const restoredDialog = renderZh(
+      <NewTopicDialog
+        open
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={noop}
+      />,
+    );
+    expect(editorText(screen.getByRole("textbox"))).toBe("initial text + continued typing");
+    restoredDialog.unmount();
+
+    // Same check for NewTopicStage.
+    window.localStorage.clear();
+    let resolveSameStage: ((t: ReturnType<typeof makeTopic>) => void) | null = null;
+    apiMocks.createTopic.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSameStage = resolve; }),
+    );
+    const sameStage = renderZh(
+      <NewTopicStage
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onCreated={noop}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "stage initial");
+    fireEvent.click(screen.getByRole("button", { name: /创建并发送/ }));
+    await waitFor(() => expect(apiMocks.createTopic).toHaveBeenCalledTimes(5));
+    typeInto(screen.getByRole("textbox"), " + more");
+    await act(async () => {
+      resolveSameStage?.(makeTopic({ id: "t-same-stage" }));
+      await Promise.resolve();
+    });
+    expect(editorText(screen.getByRole("textbox"))).toBe("stage initial + more");
+    expect(readDraft(NEW_TOPIC_DRAFT, { userId: "u1", workspaceId: "ws-a" })).toBe("stage initial + more");
+    sameStage.unmount();
   });
 });
 
