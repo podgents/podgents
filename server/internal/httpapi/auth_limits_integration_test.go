@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"testing"
+	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/auth"
@@ -82,6 +84,71 @@ func TestOAuthSubjectAndBindingGuards(t *testing.T) {
 			t.Fatalf("%s: expected original owner, got %q, %v", code, user.Email, err)
 		}
 		checkCounts(2, i+1)
+	}
+}
+
+func TestPasswordResetConcurrentIssuers(t *testing.T) {
+	env := newT02Env(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := env.pool.Exec(ctx, `INSERT INTO users (email, display_name) VALUES ('owner@example.dev','owner')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the first issuer after token insertion but before commit. The second
+	// must wait on the account row, not insert a second token and reach the audit.
+	gate, err := env.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = gate.Rollback(t.Context()) }()
+	if _, err := gate.Exec(ctx, `LOCK TABLE audit_log IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	type result struct {
+		found, hasToken, hasUser bool
+		err                      error
+	}
+	results := make(chan result, 2)
+	for range 2 {
+		svc := identity.New(env.pool, cfg.Auth, cfg.I18N.Locales, cfg.I18N.DefaultLocale)
+		go func() {
+			token, user, found, err := svc.CreatePasswordReset(ctx, "owner@example.dev", identity.RequestMeta{})
+			results <- result{found, token != "", user.ID != "", err}
+		}()
+	}
+	for {
+		var blocked int
+		if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	issued := 0
+	for range 2 {
+		r := <-results
+		if r.err != nil || r.found != r.hasToken || r.found != r.hasUser {
+			t.Fatalf("inconsistent reset result: %+v", r)
+		}
+		if r.found {
+			issued++
+		}
+	}
+	var tokens, audits int
+	if err := env.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM password_resets),
+		(SELECT count(*) FROM audit_log WHERE action = 'auth.password.reset_requested')`).Scan(&tokens, &audits); err != nil {
+		t.Fatal(err)
+	}
+	if issued != 1 || tokens != 1 || audits != 1 {
+		t.Fatalf("concurrent resets: issued=%d tokens=%d audits=%d", issued, tokens, audits)
 	}
 }
 
