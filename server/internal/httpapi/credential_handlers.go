@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -91,7 +90,8 @@ func (s *Server) handleCreateCLISession(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	code, err := s.Identity.CreateCLILoginCode(r.Context(), principal.UserID, body.Challenge, body.RedirectURI, clientIP(r), requestMeta(r))
+	meta := s.authRequestMeta(r)
+	code, err := s.Identity.CreateCLILoginCode(r.Context(), principal.UserID, body.Challenge, body.RedirectURI, meta.ClientIP, meta)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -114,7 +114,8 @@ func (s *Server) handleExchangeCLISession(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	user, session, err := s.Identity.ExchangeCLILoginCode(r.Context(), body.Code, body.Verifier, body.RedirectURI, clientIP(r), requestMeta(r))
+	meta := s.authRequestMeta(r)
+	user, session, err := s.Identity.ExchangeCLILoginCode(r.Context(), body.Code, body.Verifier, body.RedirectURI, meta.ClientIP, meta)
 	if err != nil {
 		s.failErr(w, r, err)
 		return
@@ -125,12 +126,4 @@ func (s *Server) handleExchangeCLISession(w http.ResponseWriter, r *http.Request
 		"expires_at": session.ExpiresAt.UTC(),
 		"user":       user,
 	})
-}
-
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

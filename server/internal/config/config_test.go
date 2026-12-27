@@ -10,6 +10,41 @@ import (
 	"github.com/podgents/podgents/server/internal/config"
 )
 
+func TestTrustedProxyCIDRs(t *testing.T) {
+	if len(config.Default().HTTP.TrustedProxyCIDRs) != 0 {
+		t.Fatal("proxy trust must be opt-in")
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("http:\n  trusted_proxy_cidrs: [192.0.2.0/24, '2001:db8::/48']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const key = "PODGENTS_HTTP_TRUSTED_PROXY_CIDRS"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil || len(cfg.HTTP.TrustedProxyCIDRs) != 2 || cfg.HTTP.TrustedProxyCIDRs[1].String() != "2001:db8::/48" {
+		t.Fatalf("YAML prefixes = %v, err = %v", cfg.HTTP.TrustedProxyCIDRs, err)
+	}
+	t.Setenv(key, "127.0.0.1/32, ::1/128")
+	cfg, err = config.Load(path)
+	if err != nil || len(cfg.HTTP.TrustedProxyCIDRs) != 2 || cfg.HTTP.TrustedProxyCIDRs[0].String() != "127.0.0.1/32" {
+		t.Fatalf("env prefixes = %v, err = %v", cfg.HTTP.TrustedProxyCIDRs, err)
+	}
+	t.Setenv(key, "")
+	cfg, err = config.Load(path)
+	if err != nil || len(cfg.HTTP.TrustedProxyCIDRs) != 0 {
+		t.Fatalf("empty override must disable forwarding: %v, %v", cfg.HTTP.TrustedProxyCIDRs, err)
+	}
+	for _, bad := range []string{"not-a-cidr", "127.0.0.1", "::/0", "0.0.0.0/0", "192.0.2.1/24", "::ffff:192.0.2.0/120"} {
+		t.Setenv(key, bad)
+		if _, err := config.Load(path); err == nil {
+			t.Errorf("accepted unsafe prefix %q", bad)
+		}
+	}
+}
+
 func TestDefaultConfigIsValid(t *testing.T) {
 	cfg := config.Default()
 	if err := cfg.Validate(); err != nil {

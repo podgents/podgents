@@ -224,7 +224,7 @@ func (s *Service) userByEmail(ctx context.Context, tx pgx.Tx, email string) (Use
 	var disabledAt *time.Time
 	err := tx.QueryRow(ctx, `
 		SELECT id, email, display_name, locale, timezone, coalesce(avatar, ''), coalesce(avatar_color, ''), disabled_at
-		FROM users WHERE lower(email) = $1`, email,
+		FROM users WHERE lower(email) = $1 FOR SHARE`, email,
 	).Scan(&user.ID, &user.Email, &user.DisplayName, &user.Locale, &user.Timezone, &user.Avatar, &user.AvatarColor, &disabledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, false, false, nil
