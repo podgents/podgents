@@ -118,7 +118,7 @@ func newT05EnvWithSchema(t *testing.T, schema string) *t05Env {
 			HeartbeatTimeout:    cfg.Limits.RunHeartbeatTimeout,
 			ReconcileTimeout:    cfg.Limits.RunReconcileTimeout,
 			ContextBudgetTokens: cfg.Limits.RunContextBudgetTokens,
-			RetryBackoffBase:    time.Millisecond,
+			RetryBackoffBase:    time.Nanosecond, // Retry claims in this fixture are immediate.
 		})
 	agentService.SetRunVisibility(topicService.NewRunVisibility(runService))
 	machineService := machine.New(pool, machine.Options{Installer: testInstaller(t, cfg)})

@@ -373,7 +373,7 @@ export function NewTopicStage({
       data-slot="new-topic-stage"
       className="flex flex-1 flex-col items-center overflow-y-auto bg-surface px-4 pb-[calc(2rem+var(--safe-bottom))] pt-6 desk:px-8 desk:py-10"
     >
-      <div className="my-auto flex w-full max-w-[680px] flex-col items-center gap-5 animate-stage-in desk:-translate-y-[4vh] desk:gap-6">
+      <div className="my-auto flex w-full max-w-[680px] flex-col items-center gap-5 animate-stage-in desk:-translate-y-[4dvh] desk:gap-6">
         <h1 className="m-0 text-center text-[26px] font-semibold leading-tight tracking-[-0.025em] text-ink desk:text-[31px]">
           {greeting}
         </h1>

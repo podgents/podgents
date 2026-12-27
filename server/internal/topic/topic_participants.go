@@ -155,7 +155,7 @@ func (s *Service) normalizeParticipants(ctx context.Context, tx pgx.Tx, workspac
 				"reason": "agent_disabled", "agent_id": item.ID,
 			})
 		}
-		usable, err := s.canUse(ctx, workspaceID, item.ID, actorUserID, brief.CreatedBy == actorUserID)
+		usable, err := s.canUse(ctx, tx, workspaceID, item.ID, actorUserID, brief.CreatedBy == actorUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +287,7 @@ func (s *Service) loadGroupSnapshot(ctx context.Context, tx pgx.Tx, workspaceID,
 				"field": "agent_id", "reason": "agent_not_found", "agent_id": agentID,
 			})
 		}
-		usable, err := s.canUse(ctx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
+		usable, err := s.canUse(ctx, tx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
 		if err != nil {
 			return GroupSnapshot{}, err
 		}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/bot"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
@@ -19,7 +20,7 @@ type pausedUsage struct {
 	release chan struct{}
 }
 
-func (u *pausedUsage) CheckUsage(ctx context.Context, _, _, _ string, _ bool) (authz.Decision, error) {
+func (u *pausedUsage) CheckUsageWith(ctx context.Context, _ sqlkit.Querier, _, _, _ string, _ bool) (authz.Decision, error) {
 	u.once.Do(func() {
 		close(u.entered)
 		select {

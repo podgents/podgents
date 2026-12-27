@@ -451,6 +451,9 @@ func (b *builder) run(ctx context.Context, stage string, report *reporter,
 	if command.Timeout == 0 {
 		command.Timeout = b.opts.CommandTimeout
 	}
+	if redact != nil && report != nil && len(report.secrets) > 0 && len(command.Secrets) == 0 {
+		command.Secrets = report.secrets
+	}
 	handler := func(line string) {
 		if redact != nil {
 			line = redact(line)
@@ -462,8 +465,14 @@ func (b *builder) run(ctx context.Context, stage string, report *reporter,
 		if ctx.Err() != nil {
 			return result, &Failure{Stage: stage, Code: "build_interrupted", Message: "构建被中断"}
 		}
-		stderr := strings.TrimSpace(result.Stderr)
-		stdout := strings.TrimSpace(result.Stdout)
+		var stderr, stdout string
+		if result.HasDiag {
+			stderr = strings.TrimSpace(result.DiagStderr)
+			stdout = strings.TrimSpace(result.DiagStdout)
+		} else {
+			stderr = strings.TrimSpace(result.Stderr)
+			stdout = strings.TrimSpace(result.Stdout)
+		}
 		var message string
 		switch {
 		case stderr != "" && stdout != "":

@@ -144,7 +144,7 @@ export function SitePlaygroundPalette({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-[max(1rem,calc(8vh+var(--safe-top)))] backdrop-blur-sm sm:px-4 sm:pt-[14vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-[max(1rem,calc(8dvh+var(--safe-top)))] backdrop-blur-sm sm:px-4 sm:pt-[14dvh]"
       style={{ backgroundColor: "color-mix(in srgb, var(--brand-950) 45%, transparent)" }}
       onClick={onClose}
       role="dialog"

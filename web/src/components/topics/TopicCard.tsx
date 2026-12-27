@@ -177,7 +177,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         onMouseLeave();
         if (familyRootId) onFamilyHover?.(null);
       }}
-      onPointerDown={vm.acknowledge}
       onDragEnter={composerState.handleCardDragEnter}
       onDragOver={composerState.handleCardDragOver}
       onDragLeave={composerState.handleCardDragLeave}
@@ -230,7 +229,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         progress={vm.progress}
         subtopics={vm.subtopics}
         onPointerDown={handleHeaderPointerDown}
-        onAcknowledge={vm.acknowledge}
         onTitleDraftChange={actions.setTitleDraft}
         onStartRename={actions.startRename}
         onCancelRename={actions.cancelRename}

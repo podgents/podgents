@@ -43,7 +43,7 @@ const executionMachineColumns = `
 	revoked_at, runtime_skills`
 
 // resolveSlotExecution loads the execution machine once and resolves tool, model, and options.
-func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID string,
+func (s *Service) resolveSlotExecution(ctx context.Context, q sqlkit.Querier, workspaceID, ownerID string,
 	slot RuntimeSlot, slotCfg storedConfig) (slotExecutionRuntime, error) {
 
 	runtimeKind := slot.RuntimeKind
@@ -57,7 +57,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 
 	switch runtimeKind {
 	case RuntimeKindOfficial:
-		m, err := sqlkit.QueryOne(ctx, s.pool, `
+		m, err := sqlkit.QueryOne(ctx, q, `
 			SELECT `+executionMachineColumns+` FROM machines
 			WHERE workspace_id = $1 AND kind = 'official' AND revoked_at IS NULL`,
 			scanExecutionMachine, workspaceID)
@@ -71,7 +71,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 		if err != nil {
 			return slotExecutionRuntime{}, err
 		}
-		modelService, model, reasoning, err := s.officialExecutionModel(ctx, workspaceID, slotCfg)
+		modelService, model, reasoning, err := s.officialExecutionModel(ctx, q, workspaceID, slotCfg)
 		if err != nil {
 			return slotExecutionRuntime{}, err
 		}
@@ -88,7 +88,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 		return res, nil
 
 	case RuntimeKindLocal:
-		m, err := s.loadLocalExecutionMachine(ctx, workspaceID, ownerID, slot.MachineID)
+		m, err := s.loadLocalExecutionMachine(ctx, q, workspaceID, ownerID, slot.MachineID)
 		if err != nil {
 			return slotExecutionRuntime{}, err
 		}
@@ -96,7 +96,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 		if err != nil {
 			return slotExecutionRuntime{}, err
 		}
-		modelService, model, reasoning, err := s.officialExecutionModel(ctx, workspaceID, slotCfg)
+		modelService, model, reasoning, err := s.officialExecutionModel(ctx, q, workspaceID, slotCfg)
 		if err != nil {
 			return slotExecutionRuntime{}, err
 		}
@@ -112,7 +112,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 		return res, nil
 
 	default:
-		m, err := sqlkit.QueryOne(ctx, s.pool, `
+		m, err := sqlkit.QueryOne(ctx, q, `
 			SELECT `+executionMachineColumns+` FROM machines
 			WHERE workspace_id = $1 AND id = $2`,
 			scanExecutionMachine, workspaceID, slot.MachineID)
@@ -132,7 +132,7 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 		res.runtimeSkillsJSON = m.runtimeSkillsJSON
 		res.hasRuntimeSkills = true
 		if legacyDesktopPi(m.kind, m.hasBundledCatalog, slotCfg.Tool) {
-			modelService, model, reasoning, err := s.officialExecutionModel(ctx, workspaceID, slotCfg)
+			modelService, model, reasoning, err := s.officialExecutionModel(ctx, q, workspaceID, slotCfg)
 			if err != nil {
 				return slotExecutionRuntime{}, err
 			}
@@ -148,18 +148,18 @@ func (s *Service) resolveSlotExecution(ctx context.Context, workspaceID, ownerID
 	}
 }
 
-func (s *Service) loadLocalExecutionMachine(ctx context.Context, workspaceID, userID, targetMachineID string) (executionMachineRow, error) {
+func (s *Service) loadLocalExecutionMachine(ctx context.Context, q sqlkit.Querier, workspaceID, userID, targetMachineID string) (executionMachineRow, error) {
 	var (
 		m   executionMachineRow
 		err error
 	)
 	if targetMachineID != "" {
-		m, err = sqlkit.QueryOne(ctx, s.pool, `
+		m, err = sqlkit.QueryOne(ctx, q, `
 			SELECT `+executionMachineColumns+` FROM machines
 			WHERE workspace_id = $1 AND id = $2 AND kind = 'desktop' AND owner_user_id = $3 AND revoked_at IS NULL`,
 			scanExecutionMachine, workspaceID, targetMachineID, userID)
 	} else {
-		m, err = sqlkit.QueryOne(ctx, s.pool, `
+		m, err = sqlkit.QueryOne(ctx, q, `
 			SELECT `+executionMachineColumns+` FROM machines
 			WHERE workspace_id = $1 AND kind = 'desktop' AND owner_user_id = $2 AND revoked_at IS NULL
 			ORDER BY (daemon_state = 'online') DESC, last_seen_at DESC NULLS LAST, created_at DESC
@@ -238,11 +238,11 @@ func (s *Service) legacyDesktopPiRun(ctx context.Context, q sqlkit.Querier, work
 }
 
 // officialExecutionModel builds the model payload for a bundled-Pi run and resolves the active model.
-func (s *Service) officialExecutionModel(ctx context.Context, workspaceID string, cfg storedConfig) (*v1.RunModelService, string, bool, error) {
+func (s *Service) officialExecutionModel(ctx context.Context, q sqlkit.Querier, workspaceID string, cfg storedConfig) (*v1.RunModelService, string, bool, error) {
 	if s.models == nil {
 		return nil, "", false, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "model_service_unconfigured"})
 	}
-	service, err := s.models.Resolve(ctx, workspaceID)
+	service, err := s.models.Resolve(ctx, q, workspaceID)
 	if err != nil {
 		return nil, "", false, err
 	}

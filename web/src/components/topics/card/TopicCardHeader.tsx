@@ -59,7 +59,6 @@ export interface TopicCardHeaderProps {
   progress?: { done: number; total: number };
   subtopics: readonly SubtopicSummary[];
   onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onAcknowledge: () => void;
   onTitleDraftChange: (value: string) => void;
   onStartRename: () => void;
   onCancelRename: () => void;
@@ -116,7 +115,6 @@ export const TopicCardHeader = memo(function TopicCardHeader({
   progress,
   subtopics,
   onPointerDown,
-  onAcknowledge,
   onTitleDraftChange,
   onStartRename,
   onCancelRename,
@@ -208,10 +206,7 @@ export const TopicCardHeader = memo(function TopicCardHeader({
               <button
                 type="button"
                 className="tc-title-btn"
-                onClick={() => {
-                  onAcknowledge();
-                  onOpenFocus(topic.id);
-                }}
+                onClick={() => onOpenFocus(topic.id)}
               >
                 {topic.title}
               </button>
@@ -275,10 +270,7 @@ export const TopicCardHeader = memo(function TopicCardHeader({
             title={t("chat.detail")}
             aria-label={t("chat.detail")}
             aria-expanded={detailOpen}
-            onClick={() => {
-              onAcknowledge();
-              onOpenDetail(topic);
-            }}
+            onClick={() => onOpenDetail(topic)}
           >
             <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

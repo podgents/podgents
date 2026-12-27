@@ -315,7 +315,10 @@ export function createDesktopServices(deps: CreateDesktopServicesDeps): DesktopS
           });
         });
       updater.start();
-      appTray.start();
+      if (!appTray.start()) {
+        // Fall back to quitting on window close for this session so the app cannot vanish without a tray icon.
+        closeBehavior.setTrayAvailable(false);
+      }
     },
     dispose() {
       appTray.dispose();

@@ -218,6 +218,9 @@ func parseLogStreamCursor(raw string) (time.Time, int64, bool) {
 }
 
 func (s *Server) streamUnifiedLogs(w http.ResponseWriter, r *http.Request, q logstore.Query) {
+	r, finish := s.streamRequest(w, r)
+	defer finish()
+
 	if !supportsStreaming(w) {
 		s.fail(w, r, codeUnsupported, map[string]any{
 			"reason":       v1.DetailsReasonStreamingUnsupported,

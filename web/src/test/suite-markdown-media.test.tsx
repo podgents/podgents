@@ -31,6 +31,7 @@ import { MessageBody } from "@/components/topics/MessageBody";
 import { MessageItem } from "@/components/topics/MessageItem";
 import { TopicResources } from "@/components/topics/TopicResources";
 import { MermaidDiagram } from "@/components/topics/blocks/MermaidDiagram";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { renderMermaidSvg } from "@/components/topics/blocks/mermaid";
 import { buildDirectory } from "@/components/topics/directory";
 import { clearFileCache } from "@/lib/fileCache";
@@ -116,17 +117,42 @@ describe("native Mermaid engine and MermaidDiagram component", () => {
     expect(writeText).toHaveBeenCalledWith(MERMAID_SAMPLES.flowchart);
 
     const inlineId = document.querySelector('[data-rich-block="mermaid"] svg[role="img"]')?.id;
-    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const expandBtn = screen.getByRole("button", { name: "Expand" });
+    fireEvent.click(expandBtn);
     const dialog = screen.getByRole("dialog", { name: "mermaid" });
     expect(dialog.querySelector('svg[role="img"]')?.id).not.toBe(inlineId);
+    expect(dialog.closest('[data-rich-block="mermaid"]')).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Close" })));
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "mermaid" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(expandBtn));
 
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     expect(document.querySelector('[data-rich-block="mermaid"] pre')).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Diagram" }));
     expect(document.querySelector('[data-rich-block="mermaid"] svg[role="img"]')).not.toBeNull();
     view.unmount();
+
+    const onOuterOpenChange = vi.fn();
+    const nested = renderApp(
+      <Sheet open onOpenChange={onOuterOpenChange}>
+        <SheetContent side="right">
+          <SheetTitle>Outer</SheetTitle>
+          <div className="tc-card" data-testid="contained-card">
+            <MermaidDiagram source={MERMAID_SAMPLES.flowchart!} />
+          </div>
+        </SheetContent>
+      </Sheet>,
+      { locale: "en", withSession: false },
+    );
+    await waitFor(() => expect(document.querySelector('[data-rich-block="mermaid"] svg[role="img"]')).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const portalDlg = screen.getByRole("dialog", { name: "mermaid" });
+    expect(screen.getByTestId("contained-card").contains(portalDlg)).toBe(false);
+    fireEvent.keyDown(portalDlg, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "mermaid" })).toBeNull());
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    nested.unmount();
 
     renderApp(<MermaidDiagram source={"unknownDiagram\nA -> B"} />, { locale: "en", withSession: false });
     await waitFor(() => {

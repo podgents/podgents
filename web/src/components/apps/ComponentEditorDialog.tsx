@@ -184,7 +184,7 @@ export function ComponentEditorDialog({
         }
       }}
     >
-      <DialogContent className="flex max-h-[88vh] max-w-[680px] flex-col overflow-hidden">
+      <DialogContent className="flex max-h-[88dvh] max-w-[680px] flex-col overflow-hidden">
         <DialogHeader>
           <DialogTitle>
             {editor.index === null ? t("apps.config.addComponent") : t("apps.config.editComponent")}

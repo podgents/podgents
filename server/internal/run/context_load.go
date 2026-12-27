@@ -46,10 +46,10 @@ type promptRepositoryList struct {
 
 const maxPromptRepositories = 8
 
-func (s *Service) loadTopicPromptRow(ctx context.Context, workspaceID, topicID string) (topicPromptRow, error) {
+func (s *Service) loadTopicPromptRow(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string) (topicPromptRow, error) {
 	var row topicPromptRow
 	var rulesRaw []byte
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT kind, title, visibility, mode, status, background, group_name, group_prompt, group_routing_rules
 		FROM topics WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, topicID,
@@ -70,8 +70,8 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, workspaceID, topicID s
 }
 
 // loadPromptParticipants loads the topic's current members, excluding removed ones.
-func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topicID string) ([]promptParticipant, error) {
-	out, err := sqlkit.QueryAllCap(ctx, s.pool, 8, `
+func (s *Service) loadPromptParticipants(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string) ([]promptParticipant, error) {
+	out, err := sqlkit.QueryAllCap(ctx, q, 8, `
 		SELECT p.participant_kind, p.participant_id::text, p.role, coalesce(u.display_name, a.name, ''),
 		       coalesce(a.description, ''), coalesce(ab.enabled, false)
 		FROM topic_participants p
@@ -94,8 +94,8 @@ func (s *Service) loadPromptParticipants(ctx context.Context, workspaceID, topic
 }
 
 // loadPromptRepositories lists remote workspace repositories reported by daemons in deterministic order.
-func (s *Service) loadPromptRepositories(ctx context.Context, workspaceID string) (promptRepositoryList, error) {
-	rows, err := s.pool.Query(ctx, `
+func (s *Service) loadPromptRepositories(ctx context.Context, q sqlkit.Querier, workspaceID string) (promptRepositoryList, error) {
+	rows, err := q.Query(ctx, `
 		SELECT name, url, default_branch FROM workspace_repos
 		WHERE workspace_id = $1
 		ORDER BY name, url`, workspaceID)
@@ -140,8 +140,8 @@ func remoteRepositoryURL(value string) bool {
 	return true
 }
 
-func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID string, maxSequence int64) ([]promptSource, error) {
-	out, err := sqlkit.QueryAllCap(ctx, s.pool, 64, `
+func (s *Service) loadPromptMessages(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string, maxSequence int64) ([]promptSource, error) {
+	out, err := sqlkit.QueryAllCap(ctx, q, 64, `
 		SELECT id, sequence, author_kind, author_id, body, blocks, created_at
 		FROM topic_messages
 		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3 AND withdrawn_at IS NULL
@@ -162,7 +162,7 @@ func (s *Service) loadPromptMessages(ctx context.Context, workspaceID, topicID s
 	return out, nil
 }
 
-func (s *Service) loadPendingInputMessages(ctx context.Context, workspaceID, topicID string, messageIDs []string) ([]string, []string, error) {
+func (s *Service) loadPendingInputMessages(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string, messageIDs []string) ([]string, []string, error) {
 	if len(messageIDs) == 0 {
 		return nil, nil, nil
 	}
@@ -172,7 +172,7 @@ func (s *Service) loadPendingInputMessages(ctx context.Context, workspaceID, top
 		Body      string
 		BlocksRaw []byte
 	}
-	rows, err := sqlkit.QueryAllCap(ctx, s.pool, len(messageIDs), `
+	rows, err := sqlkit.QueryAllCap(ctx, q, len(messageIDs), `
 		SELECT id, body_format, body, blocks FROM topic_messages
 		WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
 		func(sc sqlkit.Scanner) (inputRow, error) {
@@ -194,11 +194,11 @@ func (s *Service) loadPendingInputMessages(ctx context.Context, workspaceID, top
 	return bodies, rawTexts, nil
 }
 
-func (s *Service) loadAttachments(ctx context.Context, workspaceID string, messageIDs []string) (map[string][]attachmentRef, error) {
+func (s *Service) loadAttachments(ctx context.Context, q sqlkit.Querier, workspaceID string, messageIDs []string) (map[string][]attachmentRef, error) {
 	if len(messageIDs) == 0 {
 		return map[string][]attachmentRef{}, nil
 	}
-	out, err := sqlkit.QueryGrouped(ctx, s.pool, `
+	out, err := sqlkit.QueryGrouped(ctx, q, `
 		SELECT a.message_id, f.id, f.name, f.content_type, f.size_bytes, coalesce(m.sequence, 0),
 		       f.deleted_at IS NULL
 		FROM topic_message_attachments a
@@ -219,8 +219,8 @@ func (s *Service) loadAttachments(ctx context.Context, workspaceID string, messa
 }
 
 // pendingInputs returns inputs delivered to this run but not yet consumed, in watermark order.
-func (s *Service) pendingInputs(ctx context.Context, workspaceID, runID string) ([]RunInput, error) {
-	out, err := sqlkit.QueryAll(ctx, s.pool, `
+func (s *Service) pendingInputs(ctx context.Context, q sqlkit.Querier, workspaceID, runID string) ([]RunInput, error) {
+	out, err := sqlkit.QueryAll(ctx, q, `
 		SELECT `+inputColumns+` FROM run_inputs
 		WHERE workspace_id = $1 AND run_id = $2 AND state = 'delivered'
 		ORDER BY watermark, created_at`, scanInput, workspaceID, runID)
@@ -230,12 +230,12 @@ func (s *Service) pendingInputs(ctx context.Context, workspaceID, runID string) 
 	return out, nil
 }
 
-// firstRunOnTopic reports whether this is the topic's first run (committed runs only).
-func (s *Service) firstRunOnTopic(ctx context.Context, workspaceID, topicID string) (bool, error) {
-	first, err := sqlkit.QueryScalar[bool](ctx, s.pool, `
+// firstRunOnTopic excludes the run just inserted by this claim.
+func (s *Service) firstRunOnTopic(ctx context.Context, q sqlkit.Querier, workspaceID, topicID, runID string) (bool, error) {
+	first, err := sqlkit.QueryScalar[bool](ctx, q, `
 		SELECT NOT EXISTS (
-			SELECT 1 FROM runs WHERE workspace_id = $1 AND topic_id = $2
-		)`, workspaceID, topicID)
+			SELECT 1 FROM runs WHERE workspace_id = $1 AND topic_id = $2 AND id <> $3
+		)`, workspaceID, topicID, runID)
 	if err != nil {
 		return false, unavailable()
 	}

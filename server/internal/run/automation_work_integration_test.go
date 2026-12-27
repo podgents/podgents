@@ -15,6 +15,7 @@ import (
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/pgtest"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/store"
 	"github.com/podgents/podgents/server/internal/topic"
 )
@@ -22,7 +23,7 @@ import (
 // automationUsage lets every trigger through: these tests are about queue hygiene, not eligibility.
 type automationUsage struct{}
 
-func (automationUsage) CheckUsage(context.Context, string, string, string, bool) (authz.Decision, error) {
+func (automationUsage) CheckUsageWith(context.Context, sqlkit.Querier, string, string, string, bool) (authz.Decision, error) {
 	return authz.Decision{Allowed: true}, nil
 }
 

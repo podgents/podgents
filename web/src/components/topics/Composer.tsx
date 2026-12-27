@@ -593,8 +593,8 @@ export function Composer({
               className={cn(
                 "leading-relaxed transition-[min-height] duration-200 ease-ease",
                 compact
-                  ? "min-h-[38px] pe-3 ps-3.5 pb-1 pt-2 text-[13.5px]"
-                  : cn("ps-4 pt-3 pb-2 text-[14.5px]", tall ? "min-h-[180px] pe-3.5 desk:pe-11" : "min-h-[60px] pe-3.5 desk:pe-11"),
+                  ? "min-h-[38px] pe-3 ps-3.5 pb-1 pt-2 text-[16px] desk:text-[13.5px]"
+                  : cn("ps-4 pt-3 pb-2 text-[16px] desk:text-[14.5px]", tall ? "min-h-[180px] pe-3.5 desk:pe-11" : "min-h-[60px] pe-3.5 desk:pe-11"),
               )}
               maxHeight={compact ? "136px" : tall ? "46dvh" : "220px"}
               onKeyDownCapture={(event) => {
