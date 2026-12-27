@@ -142,13 +142,13 @@ export function RunLogPanel({
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
       <div className="flex flex-none flex-wrap items-center gap-1.5 px-4 py-2">
-        <InputGroup className="h-7 min-w-[150px] flex-1 rounded-md bg-surface-2">
+        <InputGroup className="h-8 min-w-[150px] flex-1 rounded-md bg-surface-2 desk:h-7">
           <InputGroupInput
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("chat.run.search")}
             aria-label={t("chat.run.search")}
-            className="h-7 text-tiny"
+            className="h-8 text-[16px] desk:h-7 desk:text-tiny"
           />
           <InputGroupAddon align="inline-start" className="py-0 ps-2 [&_svg]:size-3.5"><Search className="ic text-ink-3" aria-hidden="true" /></InputGroupAddon>
           {query ? (

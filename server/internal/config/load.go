@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -262,6 +263,16 @@ func applyEnv(cfg *Config) error {
 	} {
 		if value, ok := os.LookupEnv(b.key); ok {
 			*b.dst = splitList(value)
+		}
+	}
+	if value, ok := os.LookupEnv("PODGENTS_HTTP_TRUSTED_PROXY_CIDRS"); ok {
+		cfg.HTTP.TrustedProxyCIDRs = nil
+		for _, item := range splitList(value) {
+			prefix, err := netip.ParsePrefix(item)
+			if err != nil {
+				return fmt.Errorf("PODGENTS_HTTP_TRUSTED_PROXY_CIDRS: %w", err)
+			}
+			cfg.HTTP.TrustedProxyCIDRs = append(cfg.HTTP.TrustedProxyCIDRs, prefix)
 		}
 	}
 	return nil

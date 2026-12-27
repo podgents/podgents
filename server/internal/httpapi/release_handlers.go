@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -280,6 +279,9 @@ func logQueryFrom(r *http.Request) (release.LogQuery, error) {
 
 // streamPodLogs emits instance logs over SSE using timestamps as event IDs for resumption.
 func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID string, query release.LogQuery) {
+	r, finish := s.streamRequest(w, r)
+	defer finish()
+
 	if !supportsStreaming(w) {
 		s.fail(w, r, codeUnsupported, map[string]any{
 			"reason":       v1.DetailsReasonStreamingUnsupported,
@@ -308,20 +310,19 @@ func (s *Server) streamPodLogs(w http.ResponseWriter, r *http.Request, appID str
 		}
 		return controller.Flush()
 	}
-	streamCtx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	streamCtx := r.Context()
+	workspaceID, environmentID := pathParam(r, "workspace_id"), pathParam(r, "environment_id")
 	lines := make(chan release.LogLine, 64)
 	streamErr := make(chan error, 1)
 	go func() {
-		streamErr <- s.Release.StreamLogs(streamCtx, pathParam(r, "workspace_id"), appID,
-			pathParam(r, "environment_id"), query, func(line release.LogLine) error {
-				select {
-				case lines <- line:
-					return nil
-				case <-streamCtx.Done():
-					return streamCtx.Err()
-				}
-			})
+		streamErr <- s.Release.StreamLogs(streamCtx, workspaceID, appID, environmentID, query, func(line release.LogLine) error {
+			select {
+			case lines <- line:
+				return nil
+			case <-streamCtx.Done():
+				return streamCtx.Err()
+			}
+		})
 		close(lines)
 	}()
 	heartbeat := time.NewTicker(s.Config.EffectiveEventStreamHeartbeat())

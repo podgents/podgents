@@ -18,10 +18,14 @@ const configColumns = `version, name, runtime_kind, visibility, machine_id::text
 	mcp_servers, variables, created_by, created_at`
 
 func (s *Service) loadAgent(ctx context.Context, workspaceID, agentID string) (agentRow, error) {
+	return loadAgent(ctx, s.pool, workspaceID, agentID)
+}
+
+func loadAgent(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string) (agentRow, error) {
 	if _, err := uuid.Parse(agentID); err != nil {
 		return agentRow{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
-	row, err := sqlkit.QueryOne(ctx, s.pool, `
+	row, err := sqlkit.QueryOne(ctx, q, `
 		SELECT id, workspace_id, name, description, runtime_kind, visibility, machine_id::text, tool, enabled, avatar,
 		       config_version, created_by, created_at, updated_at, archived_at
 		FROM agents

@@ -72,7 +72,7 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		if !ok {
 			return false, nil
 		}
-		return s.canUse(ctx, topic.WorkspaceID, agentID, originUser, p.CreatedBy == originUser)
+		return s.canUse(ctx, tx, topic.WorkspaceID, agentID, originUser, p.CreatedBy == originUser)
 	}
 
 	if !automation && msg.Sequence == 1 && topic.GroupFirstHandlerID != "" && containsString(topic.GroupRoster, topic.GroupFirstHandlerID) {

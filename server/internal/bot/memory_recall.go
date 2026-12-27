@@ -31,16 +31,16 @@ func (s *Service) RecallMemory(ctx context.Context, workspaceID, agentID string,
 	if in.Reinforce != nil {
 		reinforce = *in.Reinforce
 	}
-	return s.recallMemoryCore(ctx, workspaceID, agentID, in, reinforce)
+	return s.recallMemoryCore(ctx, s.pool, workspaceID, agentID, in, reinforce)
 }
 
 // RecallForPrompt retrieves top-K associative memories for automatic prompt injection.
-func (s *Service) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]MemoryRecallItem, error) {
+func (s *Service) RecallForPrompt(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, cue string, limit int) ([]MemoryRecallItem, error) {
 	if limit <= 0 {
 		limit = DefaultPromptRecallLimit
 	}
 	trimmedCue := strings.TrimSpace(cue)
-	res, err := s.recallMemoryCore(ctx, workspaceID, agentID, MemoryRecallInput{
+	res, err := s.recallMemoryCore(ctx, q, workspaceID, agentID, MemoryRecallInput{
 		Query: trimmedCue,
 		Limit: limit,
 	}, true)
@@ -51,7 +51,7 @@ func (s *Service) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue
 		return res.Items, nil
 	}
 	now := s.now().UTC()
-	pinned, pErr := sqlkit.QueryAllCap(ctx, s.pool, maxPromptPinnedMemories, `
+	pinned, pErr := sqlkit.QueryAllCap(ctx, q, maxPromptPinnedMemories, `
 		SELECT `+memoryEntryColumns+`
 		FROM agent_bot_memory_entries
 		WHERE workspace_id = $1 AND agent_id = $2 AND status = 'active' AND pinned = true
@@ -136,7 +136,7 @@ func mergePinnedPromptMemories(recalled []MemoryRecallItem, pinned []MemoryEntry
 	return out
 }
 
-func (s *Service) recallMemoryCore(ctx context.Context, workspaceID, agentID string, in MemoryRecallInput, reinforce bool) (MemoryRecallResult, error) {
+func (s *Service) recallMemoryCore(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string, in MemoryRecallInput, reinforce bool) (MemoryRecallResult, error) {
 	limit := sqlkit.ClampLimit(in.Limit, DefaultMemoryRecallLimit, MaxMemoryRecallLimit)
 	kind := strings.ToLower(strings.TrimSpace(in.Kind))
 	if kind != "" && kind != "all" && !validMemoryKind[kind] {
@@ -162,7 +162,7 @@ func (s *Service) recallMemoryCore(ctx context.Context, workspaceID, agentID str
 	limitArg := w.AddArg(maxMemoryCandidateScan)
 
 	now := s.now().UTC()
-	loaded, err := sqlkit.QueryAllCap(ctx, s.pool, 64, `
+	loaded, err := sqlkit.QueryAllCap(ctx, q, 64, `
 		SELECT `+memoryEntryWithVecColumns+`
 		FROM agent_bot_memory_entries
 		`+w.Clause()+`
@@ -212,7 +212,7 @@ func (s *Service) recallMemoryCore(ctx context.Context, workspaceID, agentID str
 	}
 
 	if reinforce && len(reinforceIDs) > 0 {
-		if _, err := s.pool.Exec(ctx, `
+		if _, err := q.Exec(ctx, `
 			UPDATE agent_bot_memory_entries
 			SET recall_count = recall_count + 1, last_recalled_at = $3
 			WHERE workspace_id = $1 AND agent_id = $2 AND id = ANY($4::uuid[])

@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,7 +48,10 @@ type launchItem struct {
 // control-plane instances and the unique active-run index is the second guard.
 func (s *Service) scanDue(ctx context.Context) error {
 	now := s.now().UTC()
+	var afterCommit []func()
 	launch, err := sqlkit.WithTxValue(ctx, s.pool, func(tx pgx.Tx) ([]launchItem, error) {
+		// A manual run needs a foreign-key KEY SHARE lock before its insert can
+		// commit. Serialize scanners without blocking that lock on the unique-index race.
 		items, err := sqlkit.QueryAll(ctx, tx, `
 			SELECT id::text, workspace_id::text, trigger, steps, enabled, created_by::text,
 			       coalesce(bot_agent_id::text, ''), name
@@ -59,7 +64,7 @@ func (s *Service) scanDue(ctx context.Context) error {
 			  AND next_run_at IS NOT NULL AND next_run_at <= $1
 			ORDER BY next_run_at
 			LIMIT 5
-			FOR UPDATE SKIP LOCKED`, func(r sqlkit.Scanner) (dueWorkflow, error) {
+			FOR NO KEY UPDATE SKIP LOCKED`, func(r sqlkit.Scanner) (dueWorkflow, error) {
 			var item dueWorkflow
 			var raw, stepsRaw []byte
 			var enabled bool
@@ -96,6 +101,13 @@ func (s *Service) scanDue(ctx context.Context) error {
 			activeSet[id] = true
 		}
 
+		// Gate locks survive savepoint release. Order only the claimed batch so
+		// scanners lock bots consistently and each bot keeps its due order.
+		if s.botHook != nil {
+			slices.SortStableFunc(items, func(a, b dueWorkflow) int {
+				return cmp.Or(cmp.Compare(a.workspaceID, b.workspaceID), cmp.Compare(a.botAgentID, b.botAgentID))
+			})
+		}
 		out := make([]launchItem, 0, len(items))
 		for _, item := range items {
 			active := activeSet[item.id]
@@ -110,10 +122,13 @@ func (s *Service) scanDue(ctx context.Context) error {
 				if prompt == "" {
 					prompt = item.name
 				}
-				effectiveUser, allowed, deferUntil, gateErr := s.botHook.BeforeScheduledRoutine(ctx, item.workspaceID, item.id, item.botAgentID, item.createdBy, prompt, now)
+				effectiveUser, allowed, deferUntil, publish, gateErr := s.botHook.BeforeScheduledRoutine(ctx, tx, item.workspaceID, item.id, item.botAgentID, item.createdBy, prompt, now)
 				if gateErr != nil {
 					s.logger().Warn("workflow_bot_gate_failed", "workflow_id", item.id, "agent_id", item.botAgentID, "error", gateErr)
 					continue
+				}
+				if publish != nil {
+					afterCommit = append(afterCommit, publish)
 				}
 				if deferUntil != nil {
 					// Cooldown active: keep enabled and retry once the bot's cooldown clears.
@@ -145,9 +160,10 @@ func (s *Service) scanDue(ctx context.Context) error {
 				INSERT INTO workflow_runs (workspace_id, workflow_id, status, trigger, created_by, definition_version, definition)
 				SELECT $1, $2, 'queued', 'schedule', NULLIF($3,'')::uuid, w.version, `+workflowDefinitionJSON+`
 				FROM workflows w WHERE w.id = $2
+				ON CONFLICT (workflow_id) WHERE status IN ('queued', 'running') DO NOTHING
 				RETURNING id::text`, item.workspaceID, item.id, runUser)
 			if err != nil {
-				if sqlkit.IsUniqueViolation(err) {
+				if sqlkit.IsNotFound(err) {
 					continue
 				}
 				return nil, err
@@ -161,6 +177,9 @@ func (s *Service) scanDue(ctx context.Context) error {
 	})
 	if err != nil {
 		return err
+	}
+	for _, publish := range afterCommit {
+		publish()
 	}
 	for _, item := range launch {
 		s.launchExecute(item.runID, item.workflowID, item.workspaceID)

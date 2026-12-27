@@ -23,8 +23,8 @@ type activeRunInputTarget struct {
 }
 
 // inputsForLease returns inputs not yet consumed by this run (including message bodies), for the Daemon to append or resume.
-func (s *Service) inputsForLease(ctx context.Context, workspaceID, runID string) ([]v1.RunInput, error) {
-	out, err := sqlkit.QueryAll(ctx, s.pool, `
+func (s *Service) inputsForLease(ctx context.Context, q sqlkit.Querier, workspaceID, runID string) ([]v1.RunInput, error) {
+	out, err := sqlkit.QueryAll(ctx, q, `
 		SELECT i.work_item_id::text, coalesce(i.message_id::text, ''), i.watermark, i.mode, i.created_at,
 		       coalesce(m.author_kind, ''), coalesce(m.author_id::text, ''),
 		       coalesce(u.display_name, a.name, ''),

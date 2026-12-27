@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"container/list"
 	"sync"
 	"time"
 
@@ -22,99 +23,89 @@ type windowLimiter struct {
 	mu       sync.Mutex
 	window   time.Duration
 	limit    int
-	counters map[string]windowCounter
+	counters map[[32]byte]*list.Element
+	recent   list.List
 }
 
+const maxWindowCounters = 4096
+
 type windowCounter struct {
+	key     [32]byte
 	count   int
 	resetAt time.Time
 }
 
 func newWindowLimiter(window time.Duration, limit int) *windowLimiter {
-	return &windowLimiter{window: window, limit: limit, counters: map[string]windowCounter{}}
+	return &windowLimiter{window: window, limit: limit, counters: make(map[[32]byte]*list.Element)}
 }
 
-// allow reports whether the request is allowed; if denied, returns the
-// suggested retry delay in seconds.
+// allow atomically checks and charges a request, returning the retry delay on denial.
 func (l *windowLimiter) allow(key string, now time.Time) (bool, int) {
-	if l == nil || l.limit <= 0 {
-		return true, 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	counter, ok := l.counters[key]
-	if !ok || !now.Before(counter.resetAt) {
-		counter = windowCounter{resetAt: now.Add(l.window)}
-	}
-	if counter.count >= l.limit {
-		seconds := int(counter.resetAt.Sub(now).Seconds())
-		if seconds < 1 {
-			seconds = 1
-		}
-		l.counters[key] = counter
-		return false, seconds
-	}
-	counter.count++
-	l.counters[key] = counter
-	l.evictExpiredLocked(now)
-	return true, 0
+	retry := l.check(key, now, true)
+	return retry == 0, retry
 }
 
-// isLimited reports whether key has already reached the window limit without incrementing.
+// isLimited checks the failure budget without charging a successful login.
 func (l *windowLimiter) isLimited(key string, now time.Time) (bool, int) {
-	if l == nil || l.limit <= 0 || key == "" {
-		return false, 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	counter, ok := l.counters[key]
-	if !ok || !now.Before(counter.resetAt) {
-		return false, 0
-	}
-	if counter.count >= l.limit {
-		seconds := int(counter.resetAt.Sub(now).Seconds())
-		if seconds < 1 {
-			seconds = 1
-		}
-		return true, seconds
-	}
-	return false, 0
+	retry := l.check(key, now, false)
+	return retry > 0, retry
 }
 
-// record increments the counter for key within the active window.
 func (l *windowLimiter) record(key string, now time.Time) {
-	if l == nil || l.limit <= 0 || key == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	counter, ok := l.counters[key]
-	if !ok || !now.Before(counter.resetAt) {
-		counter = windowCounter{resetAt: now.Add(l.window)}
-	}
-	counter.count++
-	l.counters[key] = counter
-	l.evictExpiredLocked(now)
+	l.check(key, now, true)
 }
 
-// reset removes the counter for key (for example, after a successful login).
+func (l *windowLimiter) check(key string, now time.Time, charge bool) int {
+	if l == nil || l.limit <= 0 || key == "" {
+		return 0
+	}
+	// Hash outside the lock so even oversized login inputs cost fixed storage.
+	digest := tokenDigestArray(key)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// Expire lazily. At capacity recycle one LRU slot rather than scanning the map.
+	e := l.counters[digest]
+	if e != nil && !now.Before(e.Value.(*windowCounter).resetAt) {
+		l.recent.Remove(e)
+		delete(l.counters, digest)
+		e = nil
+	}
+	if e == nil {
+		if !charge {
+			return 0
+		}
+		if len(l.counters) == maxWindowCounters {
+			e = l.recent.Back()
+			delete(l.counters, e.Value.(*windowCounter).key)
+		} else {
+			e = l.recent.PushFront(&windowCounter{})
+		}
+		*e.Value.(*windowCounter) = windowCounter{key: digest, resetAt: now.Add(l.window)}
+		l.counters[digest] = e
+	}
+	l.recent.MoveToFront(e)
+	counter := e.Value.(*windowCounter)
+	if counter.count >= l.limit {
+		return int((counter.resetAt.Sub(now) + time.Second - 1) / time.Second)
+	}
+	if charge {
+		counter.count++
+	}
+	return 0
+}
+
+// reset removes a failure counter after a successful login.
 func (l *windowLimiter) reset(key string) {
 	if l == nil || key == "" {
 		return
 	}
+	digest := tokenDigestArray(key)
 	l.mu.Lock()
-	delete(l.counters, key)
-	l.mu.Unlock()
-}
-
-func (l *windowLimiter) evictExpiredLocked(now time.Time) {
-	// Evict expired windows to bound memory in long-running processes.
-	if len(l.counters) > 1024 {
-		for candidate, item := range l.counters {
-			if !now.Before(item.resetAt) {
-				delete(l.counters, candidate)
-			}
-		}
+	defer l.mu.Unlock()
+	if e := l.counters[digest]; e != nil {
+		l.recent.Remove(e)
+		delete(l.counters, digest)
 	}
 }
 

@@ -106,13 +106,14 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   background: var(--surface-2); border: 1px solid var(--line-soft);
   opacity: 0; pointer-events: none; transition: opacity 0.14s var(--ease);
 }
+.tl-actions:not(:has(button)) { display: none; }
 .tl-item.on .tl-actions { background: var(--surface); }
 .tl-item:is(:hover, :has(:focus-visible)) .tl-actions { opacity: 1; pointer-events: auto; }
 .tl-item .tl-actions .icon-btn { width: 24px; height: 24px; border-radius: 6px; }
 .tl-item .tl-actions .icon-btn:hover { background: var(--surface-3); }
 
 .tl-item .t :is(.time, .vis-ic) { transition: opacity 0.12s var(--ease); }
-.tl-item:is(:hover, :has(:focus-visible)) .t :is(.time, .vis-ic) { opacity: 0; }
+.tl-item:has(.tl-actions button):is(:hover, :has(:focus-visible)) .t :is(.time, .vis-ic) { opacity: 0; }
 .tl-item .t { font-size: 13.5px; font-weight: 500; color: var(--ink); display: flex; align-items: center; gap: 6px; }
 .tl-item.on .t { font-weight: 600; }
 .tl-item .t .ellipsis { flex: 1; }
@@ -310,15 +311,9 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
 .attach-preview { display: grid; place-items: center; min-height: 160px; padding: 10px; border-radius: 10px; background: var(--surface-2); }
 .attach-preview[data-kind="text"] { place-items: stretch; padding: 0; overflow: hidden; }
 .attach-preview[data-kind="pdf"] { display: block; min-height: 0; padding: 0; background: transparent; }
-.attachment-lightbox {
-  --yarl__color_backdrop: rgba(11, 32, 27, 0.94); --yarl__color_button: rgba(245, 246, 242, 0.78);
-  --yarl__color_button_active: #f5f6f2; --yarl__color_button_disabled: rgba(245, 246, 242, 0.32);
-  --yarl__icon_size: 24px; --yarl__toolbar_padding: 12px; --yarl__counter_color: rgba(245, 246, 242, 0.72);
-  --yarl__counter_margin: 12px; --yarl__counter_padding: 8px; --yarl__counter_line_height: 24px;
-}
-.attach-markdown { width: 100%; max-height: min(64vh, 620px); overflow: auto; background: var(--surface); }
+.attach-markdown { width: 100%; max-height: min(64dvh, 620px); overflow: auto; background: var(--surface); }
 .attach-text {
-  margin: 0; max-height: min(64vh, 620px); overflow: auto; padding: 14px 16px;
+  margin: 0; max-height: min(64dvh, 620px); overflow: auto; padding: 14px 16px;
   background: var(--surface); color: var(--ink); font-family: var(--mono);
   font-size: 12.5px; line-height: 1.75; white-space: pre-wrap; word-break: break-word;
 }
@@ -470,6 +465,7 @@ a.ppl-chip:focus-visible { outline: none; border-color: var(--brand-400); box-sh
   .chat-title > .chat-nav-btn { order: 1; flex: none; }
   .chat-title-name, .chat-title-input { order: 1; flex: 1 1 0; min-width: 0; }
   .chat-title-input { font-size: 16px; }
+  .search-box input { font-size: 16px; }
   .chat-title h1 { font-size: 15.5px; }
   .chat-title .right { order: 2; margin-left: auto; gap: 2px; }
   .chat-title > .chat-row-break { display: block; order: 3; flex: 0 0 100%; height: 0; margin: -2px 0; }
@@ -486,8 +482,10 @@ a.ppl-chip:focus-visible { outline: none; border-color: var(--brand-400); box-sh
 @media (hover: none) {
   .tl-filters-nav, .tl-item .tl-grip { display: none; }
   .tl-item .tl-actions { opacity: 1; pointer-events: auto; }
-  .tl-item:has(.tl-actions button) .t :is(.time, .vis-ic) { margin-right: 56px; }
-  .tl-item:hover .t :is(.time, .vis-ic) { opacity: 1; }
+  .tl-item .tl-actions:not(:has(button:not(.tl-grip))) { display: none; }
+  .tl-item:has(.tl-actions button:not(.tl-grip)) .t { padding-right: 30px; }
+  .tl-item:has(.tl-actions button:not(.tl-grip) ~ button:not(.tl-grip)) .t { padding-right: 56px; }
+  .tl-item:has(.tl-actions button):is(:hover, :has(:focus-visible)) .t :is(.time, .vis-ic) { opacity: 1; }
   .chat-title-edit { opacity: 0.72; width: 28px; height: 28px; }
   .detail-chip .chev { opacity: 0.72; }
 }
