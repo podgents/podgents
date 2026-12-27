@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type RefObject } from "react";
 
-import { readDraft } from "@/lib/composerDraft";
+import { readDraft, readDraftQuote } from "@/lib/composerDraft";
 
 function hasDraggedFiles(event: ReactDragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -24,7 +24,7 @@ export function useTopicCardComposerState({
   onAcknowledge,
   onUploadFiles,
 }: UseTopicCardComposerStateParams) {
-  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId)));
+  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId) || readDraftQuote(listTopicId)));
   const [autoMention, setAutoMention] = useState(false);
   const [mentionRequest, setMentionRequest] = useState<{ name: string; seq: number } | null>(null);
   const [quickDraft, setQuickDraft] = useState("");
@@ -80,7 +80,7 @@ export function useTopicCardComposerState({
           return;
         }
       }
-      if (readDraft(topicId).trim().length > 0 || attachmentCount > 0) return;
+      if (readDraft(topicId).trim().length > 0 || readDraftQuote(topicId) || attachmentCount > 0) return;
       collapseComposer();
     };
     const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);

@@ -223,18 +223,11 @@ func (s *Service) SubmitInteraction(
 		}
 
 		actorName, _ := sqlkit.QueryScalar[string](ctx, tx, `SELECT coalesce(display_name, '') FROM users WHERE id = $1`, actorUserID)
-		attachments, err := s.attachments(ctx, tx, workspaceID, []string{msg.ID})
-		if err != nil {
+		hydrated := []Message{msg}
+		if err := s.hydrateMessages(ctx, tx, workspaceID, actorUserID, hydrated); err != nil {
 			return txOut{}, err
 		}
-		if list := attachments[msg.ID]; list != nil {
-			msg.Attachments = list
-		}
-		interactionsMap, err := s.interactions(ctx, tx, workspaceID, []string{msg.ID})
-		if err != nil {
-			return txOut{}, err
-		}
-		msg.Interactions = interactionsMap[msg.ID]
+		msg = hydrated[0]
 
 		interaction := MessageInteraction{
 			ID: interactionID, MessageID: msg.ID, BlockID: blockID, Kind: kind,

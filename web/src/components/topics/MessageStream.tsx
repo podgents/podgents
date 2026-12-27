@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/message-scroller"
 import type { ClientConfig } from "@/lib/api"
 import { cn } from "@/lib/cn"
-import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation"
+import type { Message, MessageAttachment, MessageQuote, Operation, Run, Topic } from "@/lib/conversation"
 import { useI18n } from "@/lib/i18n"
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
@@ -99,6 +99,8 @@ export interface MessageStreamProps {
   /** Message ID currently highlighted after jumping to provenance. */
   highlightedMessageId?: string | null
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
+  onQuoteReply?: (message: Message) => void
+  onJumpToQuote?: (quote: MessageQuote) => void
 }
 
 /**
@@ -149,6 +151,8 @@ export const MessageStream = memo(function MessageStream({
   jumpTarget,
   highlightedMessageId,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
 }: MessageStreamProps) {
   const { t } = useI18n()
 
@@ -300,6 +304,8 @@ export const MessageStream = memo(function MessageStream({
                           onOpenDecisions={onOpenDecisions}
                           highlighted={highlightedMessageId === message.id}
                           onQuoteToDraft={onQuoteToDraft}
+                          onQuoteReply={onQuoteReply}
+                          onJumpToQuote={onJumpToQuote}
                         />
                       )}
                     </MessageScrollerItem>

@@ -766,6 +766,23 @@ func TestFormatPendingInputIncludesBlockSummary(t *testing.T) {
 	if !strings.HasSuffix(plain, "\nhello") {
 		t.Fatalf("plain pending input unexpected format: %q", plain)
 	}
+
+	replied := formatPendingInputWithReply("11111111-2222-3333-4444-555555555555", "markdown", "Agreed", nil, 4)
+	if !strings.Contains(replied, "回复 #4") {
+		t.Fatalf("replied pending input missing reply tag: %q", replied)
+	}
+
+	quotedLine := messageLine(promptSource{
+		Sequence:        9,
+		AuthorKind:      "user",
+		AuthorID:        "u1",
+		Body:            "Looks good",
+		ReplyToSequence: 3,
+		CreatedAt:       time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC),
+	}, map[string]string{"user:u1": "Alice"})
+	if !strings.Contains(quotedLine, "Alice（回复 #3）：Looks good") {
+		t.Fatalf("messageLine with reply = %q", quotedLine)
+	}
 }
 
 func TestBuildMemoryRecallCue(t *testing.T) {

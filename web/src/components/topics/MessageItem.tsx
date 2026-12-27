@@ -1,20 +1,22 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { BookmarkCheck, BookmarkPlus, Bot, Check, Clock, Copy, Undo2, Zap } from "lucide-react"
+import { BookmarkCheck, BookmarkPlus, Bot, Check, Clock, Copy, CornerUpLeft, MoreHorizontal, Undo2, Zap } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
 import { EntityLink } from "@/components/ui/entity-link"
+import { Menu, MenuItem } from "@/components/ui/menu"
 import { Message, MessageAvatar, MessageCard, MessageContent, MessageHeader } from "@/components/ui/message"
 import type { ClientConfig } from "@/lib/api"
 import { cn } from "@/lib/cn"
 import { useI18n } from "@/lib/i18n"
 import { useFormat } from "@/lib/useFormat"
-import { isActiveRun, type Message as MessageModel, type MessageAttachment, type Run } from "@/lib/conversation"
+import { isActiveRun, type Message as MessageModel, type MessageAttachment, type MessageQuote, type Run } from "@/lib/conversation"
 import { referencedAttachmentIds } from "@/lib/attachmentRef"
 import type { Directory } from "./directory"
 import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
 import { MessageBlocks } from "./MessageBlocks"
 import { MessageBody } from "./MessageBody"
+import { MessageQuoteCard } from "./MessageQuoteBar"
 import type { MessageDelivery } from "./messageDelivery"
 import { RunActivity } from "./RunActivity"
 
@@ -63,6 +65,10 @@ export interface MessageItemProps {
   /** Briefly highlights this message when jumped to from decision provenance. */
   highlighted?: boolean
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
+  /** Attaches this message as a structured quote reply in the composer draft. */
+  onQuoteReply?: (message: MessageModel) => void
+  /** Jumps to and briefly highlights the original message referenced by a quote card. */
+  onJumpToQuote?: (quote: MessageQuote) => void
 }
 
 /**
@@ -97,10 +103,13 @@ export const MessageItem = memo(function MessageItem({
   onOpenDecisions,
   highlighted = false,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
 }: MessageItemProps) {
   const { t } = useI18n()
   const format = useFormat()
   const [copied, setCopied] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const copyTimer = useRef<number | null>(null)
   const author = directory.get(message.author_kind, message.author_id)
   const mine = message.author_kind === "user" && message.author_id === currentUserId
@@ -132,6 +141,9 @@ export const MessageItem = memo(function MessageItem({
   )
 
   const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
+  const canQuote = !failure && Boolean(onQuoteReply) && (message.author_kind === "user" || message.author_kind === "agent")
+  const canRecordDecision = !failure && Boolean(onRecordDecision)
+  const hasActions = canQuote || canRecordDecision || Boolean(copyableText)
   const copyMessage = useCallback(async () => {
     if (!copyableText || !navigator.clipboard?.writeText) return
     try {
@@ -171,6 +183,7 @@ export const MessageItem = memo(function MessageItem({
           className={cn(
             mine &&
               "opacity-75 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:hover)]:opacity-0",
+            menuOpen && "opacity-100 [@media(hover:hover)]:opacity-100",
           )}
         >
           {mine ? null : isAgent ? (
@@ -209,37 +222,117 @@ export const MessageItem = memo(function MessageItem({
               {decisionCount > 1 ? <span className="tabular-nums">{decisionCount}</span> : null}
             </button>
           ) : null}
-          {!failure && onRecordDecision ? (
-            <button
-              type="button"
-              data-slot="message-record-decision"
-              onClick={() => onRecordDecision(message)}
-              aria-label={t("decision.record")}
-              title={t("decision.record")}
-              className={cn(
-                "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
-                "opacity-75 transition-[opacity,color,background-color] duration-150 [@media(hover:hover)]:opacity-0",
-                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
-              )}
-            >
-              <BookmarkPlus className="size-3.5" aria-hidden="true" />
-            </button>
-          ) : null}
-          {copyableText ? (
-            <button
-              type="button"
-              onClick={() => void copyMessage()}
-              aria-label={copied ? t("common.copied") : t("common.copy")}
-              title={copied ? t("common.copied") : t("common.copy")}
-              className={cn(
-                "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
-                "transition-[opacity,color,background-color] duration-150",
-                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
-                copied ? "text-ok opacity-100" : "opacity-75 [@media(hover:hover)]:opacity-0",
-              )}
-            >
-              {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-            </button>
+          {hasActions ? (
+            <>
+              <span className="msg-actions-inline">
+                {canQuote ? (
+                  <button
+                    type="button"
+                    data-slot="message-quote-reply"
+                    onClick={() => onQuoteReply?.(message)}
+                    aria-label={t("chat.quote.reply")}
+                    title={t("chat.quote.reply")}
+                    className={cn(
+                      "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                      "opacity-75 transition-[opacity,color,background-color] duration-150 [@media(hover:hover)]:opacity-0",
+                      "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+                    )}
+                  >
+                    <CornerUpLeft className="size-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {canRecordDecision ? (
+                  <button
+                    type="button"
+                    data-slot="message-record-decision"
+                    onClick={() => onRecordDecision?.(message)}
+                    aria-label={t("decision.record")}
+                    title={t("decision.record")}
+                    className={cn(
+                      "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                      "opacity-75 transition-[opacity,color,background-color] duration-150 [@media(hover:hover)]:opacity-0",
+                      "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+                    )}
+                  >
+                    <BookmarkPlus className="size-3.5" aria-hidden="true" />
+                  </button>
+                ) : null}
+                {copyableText ? (
+                  <button
+                    type="button"
+                    onClick={() => void copyMessage()}
+                    aria-label={copied ? t("common.copied") : t("common.copy")}
+                    title={copied ? t("common.copied") : t("common.copy")}
+                    className={cn(
+                      "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
+                      "transition-[opacity,color,background-color] duration-150",
+                      "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+                      copied ? "text-ok opacity-100" : "opacity-75 [@media(hover:hover)]:opacity-0",
+                    )}
+                  >
+                    {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
+                  </button>
+                ) : null}
+              </span>
+              <span className="msg-actions-menu">
+                <Menu
+                  align={mine ? "end" : "start"}
+                  panelClassName="min-w-[168px]"
+                  onOpenChange={setMenuOpen}
+                  trigger={({ open }) => (
+                    <button
+                      type="button"
+                      data-slot="message-actions-menu"
+                      aria-label={t("chat.messageActions")}
+                      title={t("chat.messageActions")}
+                      aria-expanded={open}
+                      className={cn(
+                        "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4",
+                        "transition-colors hover:bg-surface-3 hover:text-ink",
+                        open && "bg-surface-3 text-ink",
+                      )}
+                    >
+                      <MoreHorizontal className="size-4" aria-hidden="true" />
+                    </button>
+                  )}
+                >
+                  {() => (
+                    <>
+                      {canQuote ? (
+                        <MenuItem
+                          icon={<CornerUpLeft className="size-3.5" aria-hidden="true" />}
+                          onSelect={() => onQuoteReply?.(message)}
+                        >
+                          {t("chat.quote.reply")}
+                        </MenuItem>
+                      ) : null}
+                      {copyableText ? (
+                        <MenuItem
+                          icon={
+                            copied ? (
+                              <Check className="size-3.5 text-ok" aria-hidden="true" />
+                            ) : (
+                              <Copy className="size-3.5" aria-hidden="true" />
+                            )
+                          }
+                          onSelect={() => void copyMessage()}
+                        >
+                          {copied ? t("common.copied") : t("common.copy")}
+                        </MenuItem>
+                      ) : null}
+                      {canRecordDecision ? (
+                        <MenuItem
+                          icon={<BookmarkPlus className="size-3.5" aria-hidden="true" />}
+                          onSelect={() => onRecordDecision?.(message)}
+                        >
+                          {t("decision.record")}
+                        </MenuItem>
+                      ) : null}
+                    </>
+                  )}
+                </Menu>
+              </span>
+            </>
           ) : null}
         </MessageHeader>
 
@@ -247,6 +340,18 @@ export const MessageItem = memo(function MessageItem({
           variant={mine ? "mine" : isAgent ? "agent" : "user"}
           className={cn(!failure && message.blocks && message.blocks.length > 0 && "w-full")}
         >
+          {!failure && message.quote ? (
+            <MessageQuoteCard
+              quote={message.quote}
+              authorLabel={
+                message.quote.author_kind && message.quote.author_id
+                  ? directory.get(message.quote.author_kind, message.quote.author_id).name
+                  : undefined
+              }
+              mine={mine}
+              onJump={onJumpToQuote}
+            />
+          ) : null}
           {failure ? (
             <div className="flex flex-col gap-1 rounded-xl border border-line-soft bg-surface-2 px-3.5 py-2.5">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-small text-ink-2">

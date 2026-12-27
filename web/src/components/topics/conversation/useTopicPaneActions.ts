@@ -5,6 +5,7 @@ import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import type { ClientConfig } from "@/lib/api";
+import { enqueueDraftQuote, readDraft, readDraftQuote } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -65,13 +66,14 @@ export function useTopicPaneActions({
   const titleCancelled = useRef(false);
 
   const send = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
       setSending(true);
       setSendError(null);
       try {
         await conversation.actions.send(text, {
           mentions,
           clientMessageId: createClientMessageId(),
+          replyToMessageId,
           deliveryMode,
         });
         attachmentDraft.reset();
@@ -97,6 +99,17 @@ export function useTopicPaneActions({
       try {
         await conversation.actions.withdraw(message.id);
         topicDecisions.reload();
+        if (topic && !readDraft(topic.id).trim() && !readDraftQuote(topic.id) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+          enqueueDraftQuote(topic.id, {
+            messageId: message.quote.message_id,
+            sequence: message.quote.sequence,
+            authorKind: message.quote.author_kind ?? "user",
+            authorId: message.quote.author_id ?? "",
+            authorName: message.quote.author_name,
+            excerpt: message.quote.excerpt ?? "",
+            attachmentCount: message.quote.attachment_count,
+          });
+        }
         if (message.body?.trim()) {
           setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
         }
@@ -108,7 +121,7 @@ export function useTopicPaneActions({
         setWithdrawingMessageId(null);
       }
     },
-    [withdrawingMessageId, conversation.actions, topicDecisions.reload, onTopicMutated, toast, t],
+    [withdrawingMessageId, conversation.actions, topicDecisions.reload, topic, onTopicMutated, toast, t],
   );
 
   const cancelAll = useCallback(async () => {

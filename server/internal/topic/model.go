@@ -149,6 +149,19 @@ type Attachment struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// MessageQuote is the live viewer-scoped preview of a quoted message.
+type MessageQuote struct {
+	MessageID       string `json:"message_id,omitempty"`
+	Sequence        int64  `json:"sequence,omitempty"`
+	AuthorKind      string `json:"author_kind,omitempty"`
+	AuthorID        string `json:"author_id,omitempty"`
+	AuthorName      string `json:"author_name,omitempty"`
+	Excerpt         string `json:"excerpt,omitempty"`
+	AttachmentCount int    `json:"attachment_count,omitempty"`
+	Withdrawn       bool   `json:"withdrawn,omitempty"`
+	Restricted      bool   `json:"restricted,omitempty"`
+}
+
 // Message is a topic message.
 type Message struct {
 	ID           string               `json:"id"`
@@ -163,6 +176,7 @@ type Message struct {
 	Mentions     []string             `json:"mentions"`
 	State        string               `json:"state"`
 	Meta         map[string]any       `json:"meta,omitempty"`
+	Quote        *MessageQuote        `json:"quote,omitempty"`
 	Blocks       []MessageBlock       `json:"blocks,omitempty"`
 	Interactions []MessageInteraction `json:"interactions,omitempty"`
 	Attachments  []Attachment         `json:"attachments"`

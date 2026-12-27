@@ -71,12 +71,16 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 		if err := s.validateMentions(ctx, tx, topic, in.Mentions); err != nil {
 			return txOut{}, err
 		}
+		quoteLoc, err := s.resolveQuoteTargetTx(ctx, tx, topic, in.ReplyToMessageID)
+		if err != nil {
+			return txOut{}, err
+		}
 		draft := topic.ParentTopicID != "" && topic.StartedAt == nil
 		result, err := s.startMessageTx(ctx, tx, &topic, messageDraft{
 			AuthorKind: authorKind(actor), AuthorID: actor.ID, CausedBy: actorUserID,
 			BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 			Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs, BodyRefs: in.BodyRefs,
-			Meta: in.Meta, ClientMessageID: in.ClientMessageID, Trigger: !draft && in.ParkGate == nil, Draft: draft, RunID: actor.RunID,
+			Meta: applyQuoteMeta(in.Meta, quoteLoc), ClientMessageID: in.ClientMessageID, Trigger: !draft && in.ParkGate == nil, Draft: draft, RunID: actor.RunID,
 		})
 		if err != nil {
 			return txOut{}, err
@@ -173,7 +177,7 @@ func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID
 		return MessageList{}, mapDBErr(err, v1.ErrUnavailable)
 	}
 	page, hasMore := sqlkit.TrimPage(items, limit)
-	if err := s.hydrateMessages(ctx, s.pool, workspaceID, page); err != nil {
+	if err := s.hydrateMessages(ctx, s.pool, workspaceID, viewerID, page); err != nil {
 		return MessageList{}, err
 	}
 	result := MessageList{Items: page, After: after, HasMore: hasMore}

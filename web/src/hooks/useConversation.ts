@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EventEnvelope } from "@contracts/event-envelope";
 import type { ClientConfig } from "@/lib/api";
+import { clearDraftQuoteIfMatch } from "@/lib/composerDraft";
 import * as conv from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { derivePresence, type PresenceEntry } from "@/lib/presence";
@@ -11,6 +12,8 @@ const PAGE = 100, MAX_PAGES = 10, ACTIVE_RUNS = new Set(["queued", "leased", "ru
 const asFail = (e: unknown): ApiFailure | null => (e instanceof ApiFailure ? e : null);
 const maxSeq = (m: conv.Message[]) => m.reduce((a, x) => (x.sequence > a ? x.sequence : a), 0);
 const mergeMsgs = (cur: conv.Message[], inc: conv.Message[]) => (!inc.length ? cur : [...new Map([...cur, ...inc].map((x) => [x.id, x])).values()].sort((a, b) => a.sequence - b.sequence));
+const applyWithdrawn = (msgs: conv.Message[], withdrawn: Set<string>) =>
+  msgs.filter((x) => !withdrawn.has(x.id)).map((x) => (x.quote?.message_id && withdrawn.has(x.quote.message_id) ? { ...x, quote: { withdrawn: true } } : x));
 
 export function applyRunState(entries: Map<string, PresenceEntry>, runs: conv.Run[]): Map<string, PresenceEntry> {
   const out = new Map(entries);
@@ -124,7 +127,10 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (e.type === "message.interacted" && sub.topic_id === topicId && sub.message_id) interacted.add(sub.message_id);
       if (sub.topic_id === topicId || e.type.startsWith("operation.")) relevant = true;
     }
-    if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)));
+    if (withdrawn.size) {
+      setMsgs(applyWithdrawn(rt.current.msgs, withdrawn));
+      if (topicId) for (const id of withdrawn) clearDraftQuoteIfMatch(topicId, id);
+    }
     if (interacted.size && isCatalogReady(config) && topicId) {
       const gen = rt.current.gen;
       void Promise.all([...interacted].map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => { if (gen === rt.current.gen) { const v = res.filter((x): x is conv.Message => Boolean(x)); if (v.length) setMsgs(mergeMsgs(rt.current.msgs, v)); } });
@@ -132,12 +138,12 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (relevant) { if (rt.current.evTimer !== null) window.clearTimeout(rt.current.evTimer); rt.current.evTimer = window.setTimeout(() => { rt.current.evTimer = null; void sync("delta"); }, 300); }
   }, [stream.events, stream.cursor, topicId, sync, setMsgs]);
 
-  const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
+  const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
-    const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
+    const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, reply_to_message_id: o?.replyToMessageId, delivery_mode: o?.deliveryMode });
     setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) })); return msg;
   }, [config.baseUrl, config.workspaceId, config.token, topicId]);
-  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(rt.current.msgs.filter((x) => x.id !== id)); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(applyWithdrawn(rt.current.msgs, new Set([id]))); clearDraftQuoteIfMatch(topicId, id); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => { if (!isCatalogReady(config) || !topicId) return null; const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload); setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message])); void rt.current.sync?.("delta"); return r; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
 

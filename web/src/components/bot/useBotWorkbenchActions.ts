@@ -29,15 +29,17 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { invalidateShared } from "@/lib/resourceCache";
 import { navigate } from "@/lib/router";
+import { enqueueDraftQuote, readDraft, readDraftQuote } from "@/lib/composerDraft";
 import { interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 
 export interface BotWorkbenchConversationActions {
   send: (
     text: string,
-    opts?: { mentions?: string[]; clientMessageId?: string; deliveryMode?: MessageDeliveryMode },
+    opts?: { mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: MessageDeliveryMode },
   ) => Promise<unknown>;
   sync: (mode: "full" | "delta") => Promise<unknown>;
   loadEarlier: () => Promise<unknown> | void;
+  loadUntilSequence?: (target: number) => Promise<boolean>;
   withdraw: (messageId: string) => Promise<unknown>;
   decide: (operation: Operation, decision: "approved" | "rejected") => Promise<unknown>;
   refreshOperations: () => Promise<unknown> | void;
@@ -236,13 +238,14 @@ export function useBotWorkbenchActions({
   ]);
 
   const send = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
       setSending(true);
       setSendError(null);
       try {
         await conversationActions.send(text, {
           mentions,
           clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          replyToMessageId,
           deliveryMode,
         });
         resetAttachments();
@@ -268,6 +271,17 @@ export function useBotWorkbenchActions({
       setWithdrawingMessageId(message.id);
       try {
         await conversationActions.withdraw(message.id);
+        if (topic && !readDraft(topic.id).trim() && !readDraftQuote(topic.id) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+          enqueueDraftQuote(topic.id, {
+            messageId: message.quote.message_id,
+            sequence: message.quote.sequence,
+            authorKind: message.quote.author_kind ?? "user",
+            authorId: message.quote.author_id ?? "",
+            authorName: message.quote.author_name,
+            excerpt: message.quote.excerpt ?? "",
+            attachmentCount: message.quote.attachment_count,
+          });
+        }
         if (message.body?.trim()) {
           setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
         }
@@ -279,7 +293,7 @@ export function useBotWorkbenchActions({
         setWithdrawingMessageId(null);
       }
     },
-    [conversationActions, localizeFailure, reloadBot, toast, withdrawingMessageId],
+    [conversationActions, localizeFailure, reloadBot, toast, topic, withdrawingMessageId],
   );
 
   const canInterruptComposer = useCallback(

@@ -85,6 +85,12 @@ func normalizeMessageInput(in *MessageInput) error {
 	if len(in.ClientMessageID) > 128 || hasControlChars(in.ClientMessageID) {
 		return invalid("client_message_id", "invalid_client_message_id")
 	}
+	in.ReplyToMessageID = strings.TrimSpace(in.ReplyToMessageID)
+	if in.ReplyToMessageID != "" {
+		if _, err := uuid.Parse(in.ReplyToMessageID); err != nil {
+			return invalid("reply_to_message_id", "invalid_uuid")
+		}
+	}
 	in.DeliveryMode = strings.TrimSpace(in.DeliveryMode)
 	switch in.DeliveryMode {
 	case "", "queue", "interrupt":

@@ -13,7 +13,18 @@ import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
 import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
-import { draftAttachmentsOf, mergeDraftSnippet, readDraft, subscribeDraftFocus, subscribeDraftSnippet, writeDraft } from "@/lib/composerDraft"
+import {
+  draftAttachmentsOf,
+  mergeDraftSnippet,
+  readDraft,
+  readDraftQuote,
+  subscribeDraftFocus,
+  subscribeDraftQuote,
+  subscribeDraftSnippet,
+  writeDraft,
+  writeDraftQuote,
+  type DraftQuote,
+} from "@/lib/composerDraft"
 import type { PresenceState } from "@/lib/presence"
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft"
 import { useSlashMenuData } from "@/hooks/useSlashMenuData"
@@ -23,6 +34,7 @@ import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
+import { ComposerQuotePreview } from "./MessageQuoteBar"
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu"
 import type { DirectoryEntry, Directory } from "./directory"
 
@@ -60,7 +72,7 @@ export interface ComposerProps {
   /** Preloaded topic resources; when provided, the slash menu reuses them without refetching. */
   topicResources?: readonly TopicResource[]
   /** Returns true when sent; false leaves the body and attachments in place. */
-  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => void | Promise<boolean>
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => void | Promise<boolean>
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
   canInterrupt?: (mentions: string[]) => boolean
   /** Restores withdrawn text into the composer when it is currently empty. */
@@ -131,6 +143,7 @@ export function Composer({
   const { t } = useI18n()
   const isMobile = useIsMobile()
   const [value, setValue] = useState("")
+  const [quote, setQuote] = useState<DraftQuote | null>(() => (draftId ? readDraftQuote(draftId) : null))
   const [tall, setTall] = useState(false)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState("")
@@ -177,16 +190,25 @@ export function Composer({
     [draftId],
   )
 
-  // Restore the local body and attachments when switching to this draft key.
+  const clearQuote = useCallback(() => {
+    setQuote(null)
+    if (draftId) writeDraftQuote(draftId, null)
+  }, [draftId])
+
+  // Restore the local body, attachments, and pending quote when switching to this draft key.
   useEffect(() => {
-    if (!draftId) return
+    if (!draftId) {
+      setQuote(null)
+      return
+    }
     const body = readDraft(draftId)
     setValue(body)
+    setQuote(readDraftQuote(draftId))
     onRestoreAttachments?.(draftAttachmentsOf(body))
     editorRef.current?.setMarkdown(body)
   }, [draftId])
 
-  // Receive source-attributed review citations pushed from run details, topic changes, or diff blocks.
+  // Receive source-attributed review citations and structured message quotes without overwriting input.
   useEffect(() => {
     if (!draftId) return
     const unsubSnippet = subscribeDraftSnippet(draftId, (snippet) => {
@@ -197,11 +219,16 @@ export function Composer({
       change(next)
       editorRef.current?.focus()
     })
+    const unsubQuote = subscribeDraftQuote(draftId, (nextQuote) => {
+      setQuote(nextQuote)
+      if (nextQuote) editorRef.current?.focus()
+    })
     const unsubFocus = subscribeDraftFocus(draftId, () => {
       editorRef.current?.focus()
     })
     return () => {
       unsubSnippet()
+      unsubQuote()
       unsubFocus()
     }
   }, [draftId, change])
@@ -299,9 +326,15 @@ export function Composer({
     if (!canSend) return
     // The body is already Markdown with references (attachments in place); send it as is.
     const body = editorRef.current?.getMarkdown() ?? value
-    const result = deliveryMode ? onSend(body, mentionsInText, deliveryMode) : onSend(body, mentionsInText)
+    const replyToId = quote?.messageId
+    const result = replyToId
+      ? onSend(body, mentionsInText, deliveryMode, replyToId)
+      : deliveryMode
+        ? onSend(body, mentionsInText, deliveryMode)
+        : onSend(body, mentionsInText)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
+    if (replyToId) clearQuote()
     // Text typed while awaiting the receipt must not be cleared with it.
     if ((editorRef.current?.getMarkdown() ?? "") !== body) return
     editorRef.current?.clear()
@@ -454,6 +487,8 @@ export function Composer({
                 )}
               </button>
             )}
+
+            {quote ? <ComposerQuotePreview quote={quote} onClear={clearQuote} compact={compact} /> : null}
 
             <ComposerEditor
               ref={editorRef}

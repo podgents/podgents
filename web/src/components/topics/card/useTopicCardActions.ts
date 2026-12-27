@@ -4,7 +4,8 @@ import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftQuote, enqueueDraftSnippet, readDraft, readDraftQuote, writeDraft } from "@/lib/composerDraft";
+import { draftQuoteFromMessage } from "../MessageQuoteBar";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -134,7 +135,7 @@ export function useTopicCardActions({
 
   const resetAttachmentDraft = attachmentDraft.reset;
   const sendMessage = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
       acknowledge();
       setSending(true);
       setSendError(null);
@@ -142,6 +143,7 @@ export function useTopicCardActions({
         await conversation.actions.send(text, {
           mentions,
           clientMessageId: createClientMessageId(),
+          replyToMessageId,
           deliveryMode,
         });
         resetAttachmentDraft();
@@ -166,6 +168,18 @@ export function useTopicCardActions({
       setWithdrawingMessageId(message.id);
       try {
         await conversation.actions.withdraw(message.id);
+        if (!readDraft(topic.id).trim() && !readDraftQuote(topic.id) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+          setComposerActive(true);
+          enqueueDraftQuote(topic.id, {
+            messageId: message.quote.message_id,
+            sequence: message.quote.sequence,
+            authorKind: message.quote.author_kind ?? "user",
+            authorId: message.quote.author_id ?? "",
+            authorName: message.quote.author_name,
+            excerpt: message.quote.excerpt ?? "",
+            attachmentCount: message.quote.attachment_count,
+          });
+        }
         if (message.body?.trim()) {
           setComposerActive(true);
           setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
@@ -178,7 +192,7 @@ export function useTopicCardActions({
         setWithdrawingMessageId(null);
       }
     },
-    [withdrawingMessageId, conversation.actions, setComposerActive, onTopicUpdated, toast, t],
+    [withdrawingMessageId, conversation.actions, topic.id, setComposerActive, onTopicUpdated, toast, t],
   );
 
   const submitQuickReply = useCallback(async () => {
@@ -342,6 +356,17 @@ export function useTopicCardActions({
     [topic.id, setComposerActive, toast, t],
   );
 
+  const handleQuoteReply = useCallback(
+    (message: Message, authorName: string) => {
+      if (quickDraft.trim() && !readDraft(topic.id).trim()) {
+        writeDraft(topic.id, quickDraft);
+      }
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName));
+      setComposerActive(true);
+    },
+    [quickDraft, topic.id, setComposerActive],
+  );
+
   return {
     sending,
     sendError,
@@ -374,5 +399,6 @@ export function useTopicCardActions({
     handleSubmitInteraction,
     handleQuickReply,
     handleQuoteToDraft,
+    handleQuoteReply,
   };
 }

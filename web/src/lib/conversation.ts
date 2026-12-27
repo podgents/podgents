@@ -42,10 +42,11 @@ export interface Topic {
   started_by?: string; created_by: string; created_at: string; updated_at: string; pinned_at?: string; archived_at?: string; version: number;
 }
 export interface MessageAttachment { file_id: string; name: string; content_type?: string; size_bytes?: number; checksum?: string; status: "attached" | "missing"; uploaded_by?: string; created_at?: string; }
+export interface MessageQuote { message_id?: string; sequence?: number; author_kind?: "user" | "agent" | "system"; author_id?: string; author_name?: string; excerpt?: string; attachment_count?: number; withdrawn?: boolean; restricted?: boolean; }
 export interface Message {
   id: string; topic_id: string; round_id?: string; state: "pending" | "delivered" | "processed" | "failed"; sequence: number;
   author_kind: "user" | "agent" | "system"; author_id: string; caused_by?: string; body_format: BodyFormat; body?: string;
-  mentions?: string[]; meta?: Record<string, unknown>; blocks?: MessageBlock[]; interactions?: MessageInteraction[];
+  mentions?: string[]; meta?: Record<string, unknown>; quote?: MessageQuote; blocks?: MessageBlock[]; interactions?: MessageInteraction[];
   attachments?: MessageAttachment[]; withdrawn_at?: string; withdrawn_by?: string; created_at: string;
 }
 export interface WorkItem {
@@ -107,7 +108,7 @@ export interface Operation {
 }
 
 // Topic, message, run, operation, and file APIs
-interface MessageWrite { body_format: BodyFormat; body?: string; blocks?: MessageBlock[]; mentions?: string[]; attachment_ids?: string[]; client_message_id?: string; delivery_mode?: MessageDeliveryMode; }
+interface MessageWrite { body_format: BodyFormat; body?: string; blocks?: MessageBlock[]; mentions?: string[]; attachment_ids?: string[]; client_message_id?: string; reply_to_message_id?: string; delivery_mode?: MessageDeliveryMode; }
 interface TopicWrite { title?: string; visibility: TopicVisibility; mode: TopicMode; owner?: ParticipantRef; participants?: ParticipantRef[]; project_id?: string; group_id?: string; first_message: Omit<MessageWrite, "blocks" | "delivery_mode">; fields?: Record<string, unknown>; }
 
 const cfgPath = (c: ClientConfig, suffix: string, q?: QueryParams) => workspacePath(requireWorkspace(c), withQuery(suffix, q));

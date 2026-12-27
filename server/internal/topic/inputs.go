@@ -11,6 +11,8 @@ type MessageInput struct {
 	AttachmentIDs []string       `json:"attachment_ids"`
 	// ClientMessageID prevents duplicate messages across idempotency-key retries.
 	ClientMessageID string `json:"client_message_id"`
+	// ReplyToMessageID optionally references an earlier message in the same topic.
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 	// DeliveryMode controls handling when targeted agents are currently executing ("" / "queue" / "interrupt").
 	DeliveryMode string `json:"delivery_mode,omitempty"`
 	// BodyRefs are files referenced in the body (attachment:<id>), parsed by normalizeMessageInput.
@@ -80,9 +82,10 @@ type AgentMessageInput struct {
 	BodyFormat    string         `json:"body_format"`
 	Body          string         `json:"body"`
 	Blocks        []MessageBlock `json:"blocks,omitempty"`
-	Mentions      []string       `json:"mentions"`
-	AttachmentIDs []string       `json:"attachment_ids"`
-	DedupeKey     string         `json:"dedupe_key"`
+	Mentions         []string       `json:"mentions"`
+	AttachmentIDs    []string       `json:"attachment_ids"`
+	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
+	DedupeKey        string         `json:"dedupe_key"`
 	RequestedBy   string         `json:"requested_by"`
 }
 

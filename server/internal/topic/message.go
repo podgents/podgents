@@ -85,7 +85,7 @@ func scanMessage(row sqlkit.Scanner) (Message, error) {
 	return item, nil
 }
 
-func (s *Service) hydrateMessages(ctx context.Context, q sqlkit.Querier, workspaceID string, items []Message) error {
+func (s *Service) hydrateMessages(ctx context.Context, q sqlkit.Querier, workspaceID, viewerID string, items []Message) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -111,10 +111,10 @@ func (s *Service) hydrateMessages(ctx context.Context, q sqlkit.Querier, workspa
 			items[i].Interactions = list
 		}
 	}
-	return nil
+	return s.hydrateQuotes(ctx, q, workspaceID, viewerID, items)
 }
 
-func (s *Service) findMessageByDedupe(ctx context.Context, q sqlkit.Querier, topic topicRow, dedupeKey string) (Message, bool, error) {
+func (s *Service) findMessageByDedupe(ctx context.Context, q sqlkit.Querier, topic topicRow, viewerID, dedupeKey string) (Message, bool, error) {
 	item, err := scanMessage(q.QueryRow(ctx, `SELECT `+messageColumns+`
 		FROM topic_messages m
 		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.dedupe_key = $3`,
@@ -126,7 +126,7 @@ func (s *Service) findMessageByDedupe(ctx context.Context, q sqlkit.Querier, top
 		return Message{}, false, mapDBErr(err, v1.ErrUnavailable)
 	}
 	items := []Message{item}
-	if err := s.hydrateMessages(ctx, q, topic.WorkspaceID, items); err != nil {
+	if err := s.hydrateMessages(ctx, q, topic.WorkspaceID, viewerID, items); err != nil {
 		return Message{}, false, err
 	}
 	return items[0], true, nil
@@ -152,7 +152,7 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, topicID, messageI
 		return Message{}, mapDBErr(err, v1.ErrUnavailable)
 	}
 	items := []Message{item}
-	if err := s.hydrateMessages(ctx, s.pool, topic.WorkspaceID, items); err != nil {
+	if err := s.hydrateMessages(ctx, s.pool, topic.WorkspaceID, viewerID, items); err != nil {
 		return Message{}, err
 	}
 	return items[0], nil
@@ -257,7 +257,7 @@ func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow
 		draft.DedupeKey = "client:" + draft.AuthorKind + ":" + draft.AuthorID + ":" + draft.ClientMessageID
 	}
 	if draft.DedupeKey != "" {
-		existing, found, err := s.findMessageByDedupe(ctx, tx, *topic, draft.DedupeKey)
+		existing, found, err := s.findMessageByDedupe(ctx, tx, *topic, draft.CausedBy, draft.DedupeKey)
 		if err != nil {
 			return messageResult{}, err
 		}
@@ -355,6 +355,11 @@ func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow
 		return messageResult{}, v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	msg.State = state
+	single := []Message{msg}
+	if err := s.hydrateQuotes(ctx, tx, topic.WorkspaceID, draft.CausedBy, single); err != nil {
+		return messageResult{}, err
+	}
+	msg = single[0]
 	topic.LastMessageSequence = sequence
 	return messageResult{
 		Message: msg, Round: round, RoundOpened: opened, RoundIsOpen: round.State == "open", Targets: targets,

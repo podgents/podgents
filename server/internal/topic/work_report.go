@@ -28,12 +28,14 @@ func (s *Service) AppendAgentMessageTx(ctx context.Context, tx pgx.Tx, workspace
 	message := MessageInput{
 		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 		Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs,
+		ReplyToMessageID: in.ReplyToMessageID,
 	}
 	if err := normalizeMessageInput(&message); err != nil {
 		return Message{}, nil, err
 	}
 	in.BodyFormat, in.Body, in.Blocks = message.BodyFormat, message.Body, message.Blocks
 	in.Mentions, in.AttachmentIDs = message.Mentions, message.AttachmentIDs
+	in.ReplyToMessageID = message.ReplyToMessageID
 	bodyRefs := message.BodyRefs
 	if in.DedupeKey == "" || len(in.DedupeKey) > 160 || hasControlChars(in.DedupeKey) {
 		return Message{}, nil, invalid("dedupe_key", "dedupe_key_required")
@@ -44,7 +46,7 @@ func (s *Service) AppendAgentMessageTx(ctx context.Context, tx pgx.Tx, workspace
 	if err != nil {
 		return Message{}, nil, err
 	}
-	if existing, found, err := s.findMessageByDedupe(ctx, tx, topic, scopedDedupeKey); err != nil {
+	if existing, found, err := s.findMessageByDedupe(ctx, tx, topic, in.RequestedBy, scopedDedupeKey); err != nil {
 		return Message{}, nil, err
 	} else if found {
 		return existing, nil, nil
@@ -76,11 +78,15 @@ func (s *Service) AppendAgentMessageTx(ctx context.Context, tx pgx.Tx, workspace
 	if err := s.validateMentions(ctx, tx, topic, in.Mentions); err != nil {
 		return Message{}, nil, err
 	}
+	quoteLoc, err := s.resolveQuoteTargetTx(ctx, tx, topic, in.ReplyToMessageID)
+	if err != nil {
+		return Message{}, nil, err
+	}
 	result, err := s.startMessageTx(ctx, tx, &topic, messageDraft{
 		AuthorKind: "agent", AuthorID: in.AgentID, CausedBy: work.OriginUserID,
 		BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks, Mentions: in.Mentions,
-		AttachmentIDs: in.AttachmentIDs, BodyRefs: bodyRefs, DedupeKey: scopedDedupeKey,
-		RoundID: work.RoundID, RunID: in.RunID, Trigger: true,
+		AttachmentIDs: in.AttachmentIDs, BodyRefs: bodyRefs, Meta: applyQuoteMeta(nil, quoteLoc),
+		DedupeKey: scopedDedupeKey, RoundID: work.RoundID, RunID: in.RunID, Trigger: true,
 	})
 	if err != nil {
 		return Message{}, nil, err

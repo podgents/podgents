@@ -22,6 +22,7 @@ import type { CardResizeEdge, TopicCardProps } from "./card/types";
 import { useTopicCardActions } from "./card/useTopicCardActions";
 import { useTopicCardComposerState } from "./card/useTopicCardComposerState";
 import { useTopicCardViewModel } from "./card/useTopicCardViewModel";
+import { useMessageJump } from "./useMessageJump";
 
 export type { CardResizeEdge, TopicCardProps };
 
@@ -96,6 +97,19 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
     onTopicUpdated,
   });
   sendingRef.current = actions.sending;
+
+  const messageJump = useMessageJump({
+    messages: vm.effectiveMessages,
+    loadUntilSequence: vm.conversation.actions.loadUntilSequence,
+  });
+
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      const authorName = vm.directory.get(message.author_kind, message.author_id).name;
+      actions.handleQuoteReply(message, authorName);
+    },
+    [vm.directory, actions.handleQuoteReply],
+  );
 
   const handleHeaderPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
@@ -260,7 +274,9 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         onDownload={onDownloadAttachment} onPreviewAttachment={onPreviewAttachment} onLoadEarlier={handleLoadEarlier}
         onWithdrawMessage={handleWithdrawMessage} onInterruptForMessage={handleInterruptForMessage}
         onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
-        onQuoteToDraft={actions.handleQuoteToDraft}
+        onQuoteToDraft={actions.handleQuoteToDraft} onQuoteReply={handleQuoteReply}
+        onJumpToQuote={messageJump.jumpToQuote} jumpTarget={messageJump.jumpTarget}
+        highlightedMessageId={messageJump.highlightedMessageId}
       />
 
       <TopicCardComposer
