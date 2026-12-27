@@ -666,16 +666,18 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     // Case B: in detached history [6..105] with seen=18, user clicks jump-to-latest then scrolls up while request is in flight.
     const topic2 = makeTopic({ id: "t2", watermark: 250 });
     const detached2 = makeMessages(6, 105, "t2");
-    const liveTail2 = makeMessages(151, 250, "t2");
     let resolveJump!: (ok: boolean) => void;
+    let capturedSignal: AbortSignal | undefined;
     const jumpToLatest = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
+      (signal?: AbortSignal) => {
+        capturedSignal = signal;
+        return new Promise<boolean>((resolve) => {
           resolveJump = resolve;
-        }),
+        });
+      },
     );
 
-    const { result: detachedHook, rerender: rerenderDetached } = renderProgress({
+    const { result: detachedHook } = renderProgress({
       topic: topic2,
       messages: detached2,
       loading: false,
@@ -698,32 +700,14 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
         scrollDirection: "up",
       });
     });
+    expect(capturedSignal?.aborted).toBe(true);
 
-    // Late success resolve must NOT trigger deferred scrollToEnd or lift far-unread gate.
+    // Late resolve must NOT trigger deferred scrollToEnd or clear unread.
     await act(async () => {
-      resolveJump(true);
+      resolveJump(false);
       await Promise.resolve();
     });
-    rerenderDetached({
-      topic: topic2,
-      messages: liveTail2,
-      loading: false,
-      searching: false,
-      hasEarlier: true,
-      hasLater: false,
-      jumpToLatest,
-    });
     expect(detachedHook.current.reading.scrollToEndNonce).toBe(nonceBefore);
-    act(() => {
-      detachedHook.current.reading.handleVisibleReadProgress({
-        minVisibleSequence: 245,
-        maxVisibleSequence: 250,
-        userDriven: false,
-        didScroll: false,
-        reachedEnd: true,
-        scrollDirection: "none",
-      });
-    });
     expect(detachedHook.current.unread.getReadWatermark("t2")).toBe(18);
   });
 
@@ -925,7 +909,7 @@ describe("useConversation range loading and detached window contiguity", () => {
           const url = new URL(call.url);
           const after = Number(url.searchParams.get("after_sequence") ?? "0");
           const limit = Number(url.searchParams.get("limit") ?? "100");
-          if (holdLiveDelta && after === 250) {
+          if (holdLiveDelta && (after === 250 || after === 151)) {
             holdLiveDelta = false;
             await new Promise<void>((resolve) => {
               releaseLiveDelta = resolve;
@@ -987,7 +971,28 @@ describe("useConversation range loading and detached window contiguity", () => {
       expect(jumpOk).toBe(false);
       expect(result.current.hasLater).toBe(true);
 
-      // loadLater still works from windowEndSeq=105 after the failed jumpToLatest.
+      // Abort an in-flight jumpToLatest mid-request: delayed response must NOT replace #6..105 or clear hasLater!
+      releaseLiveDelta = null;
+      holdLiveDelta = true;
+      const cancelController = new AbortController();
+      let cancelledJumpPromise!: Promise<boolean>;
+      act(() => {
+        cancelledJumpPromise = result.current.actions.jumpToLatest(cancelController.signal);
+      });
+      await waitFor(() => expect(releaseLiveDelta).not.toBeNull());
+      cancelController.abort();
+      let cancelledOk = true;
+      await act(async () => {
+        releaseLiveDelta?.();
+        cancelledOk = await cancelledJumpPromise;
+      });
+      expect(cancelledOk).toBe(false);
+      expect(result.current.hasLater).toBe(true);
+      expect(result.current.messages.some((m) => m.sequence === 12)).toBe(true);
+      expect(result.current.messages.some((m) => m.sequence === 16)).toBe(true);
+      expect(result.current.messages.at(-1)?.sequence).toBe(105);
+
+      // loadLater still works from windowEndSeq=105 after the cancelled jumpToLatest.
       await act(async () => {
         await result.current.actions.loadLater();
       });

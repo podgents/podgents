@@ -38,7 +38,7 @@ export interface UseTopicReadingProgressParams {
   /** Suppresses initial unread auto-landing when an explicit jump target is active. */
   hasExternalJump?: boolean;
   loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
-  jumpToLatest?: () => Promise<boolean | void>;
+  jumpToLatest?: (signal?: AbortSignal) => Promise<boolean | void>;
 }
 
 /**
@@ -72,6 +72,7 @@ export function useTopicReadingProgress({
   const farUnreadGateRef = useRef(false);
   const explicitJumpToLatestRef = useRef(false);
   const jumpToLatestGenRef = useRef(0);
+  const jumpToLatestAbortRef = useRef<AbortController | null>(null);
   const openSettledRef = useRef(false);
   const dwellTimerRef = useRef<number | null>(null);
   const latestSnapshotRef = useRef<VisibleReadSnapshot | null>(null);
@@ -100,7 +101,18 @@ export function useTopicReadingProgress({
     }
   }, []);
 
-  useEffect(() => () => clearDwellTimer(), [clearDwellTimer]);
+  const cancelPendingJumpToLatest = useCallback(() => {
+    jumpToLatestAbortRef.current?.abort();
+    jumpToLatestAbortRef.current = null;
+    explicitJumpToLatestRef.current = false;
+    pendingScrollToEndRef.current = false;
+    jumpToLatestGenRef.current += 1;
+  }, []);
+
+  useEffect(() => () => {
+    clearDwellTimer();
+    cancelPendingJumpToLatest();
+  }, [clearDwellTimer, cancelPendingJumpToLatest]);
   useEffect(() => {
     if (searching) clearDwellTimer();
   }, [searching, clearDwellTimer]);
@@ -111,15 +123,13 @@ export function useTopicReadingProgress({
     const currentTopic = topicRef.current;
     if (!topicId || !currentTopic) {
       clearDwellTimer();
+      cancelPendingJumpToLatest();
       initializedTopicIdRef.current = null;
       lastObservedWatermarkRef.current = -1;
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
-      explicitJumpToLatestRef.current = false;
-      jumpToLatestGenRef.current += 1;
       openSettledRef.current = false;
       latestSnapshotRef.current = null;
-      pendingScrollToEndRef.current = false;
       setSessionFloor(null);
       setLatchedAnchorId(null);
       setUnreadScrollRequest(null);
@@ -128,14 +138,12 @@ export function useTopicReadingProgress({
 
     if (initializedTopicIdRef.current !== topicId) {
       clearDwellTimer();
+      cancelPendingJumpToLatest();
       initializedTopicIdRef.current = topicId;
       lastObservedWatermarkRef.current = topicWatermark;
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
-      explicitJumpToLatestRef.current = false;
-      jumpToLatestGenRef.current += 1;
       latestSnapshotRef.current = null;
-      pendingScrollToEndRef.current = false;
       setLatchedAnchorId(null);
       setUnreadScrollRequest(null);
 
@@ -164,7 +172,7 @@ export function useTopicReadingProgress({
         setSessionFloor(latestRead);
       }
     }
-  }, [topicId, topicWatermark, getReadWatermark, observe, clearDwellTimer]);
+  }, [topicId, topicWatermark, getReadWatermark, observe, clearDwellTimer, cancelPendingJumpToLatest]);
 
   // Resolve the visual unread divider anchor by message ID, falling forward if withdrawn.
   const unreadDividerMessageId = useMemo(() => {
@@ -253,9 +261,7 @@ export function useTopicReadingProgress({
       if (passive && (!snapshot.userDriven || !snapshot.didScroll || snapshot.scrollDirection !== "down")) return;
       if (explicitJumpToLatestRef.current) {
         if (snapshot.userDriven && snapshot.scrollDirection === "up") {
-          explicitJumpToLatestRef.current = false;
-          pendingScrollToEndRef.current = false;
-          jumpToLatestGenRef.current += 1;
+          cancelPendingJumpToLatest();
           if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
             farUnreadGateRef.current = true;
           }
@@ -303,7 +309,7 @@ export function useTopicReadingProgress({
       }
       markRead(topic.id, targetSeq);
     },
-    [topic, searching, passive, hasLater, messages, unreadJumpTarget, markRead, clearDwellTimer],
+    [topic, searching, passive, hasLater, messages, unreadJumpTarget, markRead, clearDwellTimer, cancelPendingJumpToLatest],
   );
 
   const handleVisibleReadProgress = useCallback(
@@ -344,9 +350,7 @@ export function useTopicReadingProgress({
 
   const handleJumpToUnread = useCallback(async () => {
     if (!topic || !unreadJumpTarget || jumpingToUnread) return;
-    explicitJumpToLatestRef.current = false;
-    pendingScrollToEndRef.current = false;
-    jumpToLatestGenRef.current += 1;
+    cancelPendingJumpToLatest();
     if (unreadJumpTarget.kind === "loaded") {
       farUnreadGateRef.current = false;
       setLatchedAnchorId(unreadJumpTarget.messageId);
@@ -384,16 +388,21 @@ export function useTopicReadingProgress({
     } finally {
       setJumpingToUnread(false);
     }
-  }, [topic, unreadJumpTarget, jumpingToUnread, reducedMotion, loadRangeAfterSequence, markRead]);
+  }, [topic, unreadJumpTarget, jumpingToUnread, reducedMotion, loadRangeAfterSequence, markRead, cancelPendingJumpToLatest]);
 
   const handleJumpToLatest = useCallback(() => {
+    jumpToLatestAbortRef.current?.abort();
+    jumpToLatestAbortRef.current = null;
     const jumpGen = ++jumpToLatestGenRef.current;
     explicitJumpToLatestRef.current = true;
     if (hasLater && jumpToLatest) {
       const requestTopicId = topic?.id ?? null;
+      const controller = new AbortController();
+      jumpToLatestAbortRef.current = controller;
       pendingScrollToEndRef.current = true;
-      void jumpToLatest().then((ok) => {
-        if (activeTopicIdRef.current !== requestTopicId || jumpToLatestGenRef.current !== jumpGen) return;
+      void jumpToLatest(controller.signal).then((ok) => {
+        if (jumpToLatestAbortRef.current === controller) jumpToLatestAbortRef.current = null;
+        if (activeTopicIdRef.current !== requestTopicId || jumpToLatestGenRef.current !== jumpGen || controller.signal.aborted) return;
         if (ok === false) {
           explicitJumpToLatestRef.current = false;
           pendingScrollToEndRef.current = false;

@@ -75,7 +75,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     initDone: false,
     catchUp: null as number | null,
     evTimer: null as number | null,
-    sync: null as ((m?: "full" | "delta") => Promise<boolean>) | null,
+    sync: null as ((m?: "full" | "delta", signal?: AbortSignal) => Promise<boolean>) | null,
   });
   rt.current.msgs = st.messages;
   rt.current.runs = st.runs;
@@ -86,29 +86,30 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     setSt((p) => ({ ...p, ...patch, messages: next }));
   }, []);
 
-  const loadOps = useCallback(async (list: conv.Run[]) => {
+  const loadOps = useCallback(async (list: conv.Run[], signal?: AbortSignal) => {
     if (!isCatalogReady(config)) return [] as conv.Operation[];
     const ids = new Set<string>(rt.current.opRuns); for (const r of list) if (OP_RUNS.has(r.state)) ids.add(r.id);
-    return (await Promise.all([...ids].map((id) => conv.listOperations(config, id).catch(() => [] as conv.Operation[])))).flat().sort((a, b) => (a.requested_at ?? "").localeCompare(b.requested_at ?? ""));
+    return (await Promise.all([...ids].map((id) => conv.listOperations(config, id, signal).catch(() => [] as conv.Operation[])))).flat().sort((a, b) => (a.requested_at ?? "").localeCompare(b.requested_at ?? ""));
   }, [config.baseUrl, config.workspaceId, config.token]);
 
-  const sync = useCallback(async (mode: "full" | "delta" = "delta"): Promise<boolean> => {
-    if (!isCatalogReady(config) || !topicId) return false;
+  const sync = useCallback(async (mode: "full" | "delta" = "delta", signal?: AbortSignal): Promise<boolean> => {
+    if (!isCatalogReady(config) || !topicId || signal?.aborted) return false;
     const gen = rt.current.gen;
     const startWindowGen = rt.current.windowGen;
     rt.current.inFlight += 1;
     try {
-      const nextTopic = await conv.getTopic(config, topicId);
+      const nextTopic = await conv.getTopic(config, topicId, signal);
+      if (gen !== rt.current.gen || signal?.aborted) return false;
       const detached = mode === "delta" && rt.current.detached;
       const windowed = mode === "full" || (!detached && !rt.current.msgs.length);
       let incoming: conv.Message[] = [], more = false;
       let windowAfter = 0;
       if (windowed) {
         windowAfter = Math.max(0, nextTopic.watermark - PAGE);
-        incoming = (await conv.listMessages(config, topicId, { afterSequence: windowAfter, limit: PAGE })).items;
+        incoming = (await conv.listMessages(config, topicId, { afterSequence: windowAfter, limit: PAGE }, signal)).items;
       } else if (!detached) {
         for (let p = 0, cur = maxSeq(rt.current.msgs); p < MAX_PAGES; p++) {
-          const r = await conv.listMessages(config, topicId, { afterSequence: cur, limit: PAGE });
+          const r = await conv.listMessages(config, topicId, { afterSequence: cur, limit: PAGE }, signal);
           incoming = incoming.concat(r.items);
           const last = maxSeq(r.items);
           more = r.has_more && last > cur;
@@ -116,9 +117,12 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
           cur = last;
         }
       }
-      const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
-      const operations = await loadOps(runs);
-      if (gen !== rt.current.gen) return false;
+      const [workItems, runs] = await Promise.all([
+        conv.listTopicWorkItems(config, topicId, signal),
+        conv.listTopicRuns(config, topicId, 30, signal),
+      ]);
+      const operations = await loadOps(runs, signal);
+      if (gen !== rt.current.gen || signal?.aborted) return false;
 
       if (mode === "delta" && (detached || rt.current.detached || rt.current.windowGen !== startWindowGen)) {
         if (rt.current.detached) {
@@ -141,7 +145,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen) void rt.current.sync?.("delta"); }, 0); }
       return true;
     } catch (err) {
-      if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (gen === rt.current.gen && !signal?.aborted) setSt((p) => ({ ...p, failure: asFail(err) }));
       return false;
     } finally { rt.current.inFlight -= 1; }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, loadOps, setMsgs]);
@@ -248,9 +252,9 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
 
-  const jumpToLatest = useCallback(async (): Promise<boolean> => {
+  const jumpToLatest = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
     if (!rt.current.detached) return true;
-    return sync("full");
+    return sync("full", signal);
   }, [sync]);
 
   const loadUntilSequence = useCallback(async (target: number): Promise<boolean> => {
