@@ -603,7 +603,9 @@ func TestOAuthLogin(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":4242,"login":"lin","name":"林澈","email":"lin@oauth.dev"}`))
+			_, _ = w.Write([]byte(`{"id":4242,"login":"lin","name":"林澈","email":"public@oauth.dev"}`))
+		case "/user/emails":
+			_, _ = w.Write([]byte(`[{"email":"lin@oauth.dev","primary":true,"verified":true}]`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

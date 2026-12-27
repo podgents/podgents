@@ -16,13 +16,13 @@ import (
 
 // OAuthIdentity is the minimal identity returned by an external login provider.
 type OAuthIdentity struct {
-	Subject     string
-	Email       string
-	DisplayName string
-	Login       string
+	Subject       string
+	VerifiedEmail string
+	DisplayName   string
+	Login         string
 }
 
-// OAuthClient exchanges GitHub/GitLab authorization codes for an identity.
+// OAuthClient exchanges authorization codes for an identity.
 type OAuthClient struct {
 	Kind   string
 	Config config.OAuthProvider
@@ -60,16 +60,10 @@ func (c *OAuthClient) FetchIdentity(ctx context.Context, code, redirectURI strin
 	if err != nil {
 		return OAuthIdentity{}, err
 	}
-	if strings.TrimSpace(identity.Email) == "" {
-		// GitHub does not return private emails by default; fetch it with user:email scope.
-		if c.Kind == "github" {
-			if email, err := c.githubPrimaryEmail(ctx, token); err == nil {
-				identity.Email = email
-			}
-		}
-	}
-	if identity.Subject == "" {
-		return OAuthIdentity{}, errors.New("oauth provider returned no subject")
+	if c.Kind == "github" {
+		// A public profile email is not proof of ownership. A missing scope or
+		// unavailable email list must not prevent sign-in by an existing subject.
+		identity.VerifiedEmail, _ = c.githubPrimaryEmail(ctx, token)
 	}
 	return identity, nil
 }
@@ -136,28 +130,43 @@ func (c *OAuthClient) userInfo(ctx context.Context, token string) (OAuthIdentity
 		return OAuthIdentity{}, fmt.Errorf("oauth user endpoint returned %d", response.StatusCode)
 	}
 	var payload struct {
-		Sub           string `json:"sub"`
-		ID            int64  `json:"id"`
-		Login         string `json:"login"`
-		Username      string `json:"username"`
-		Name          string `json:"name"`
-		Email         string `json:"email"`
-		EmailVerified *bool  `json:"email_verified"`
+		Sub           string          `json:"sub"`
+		ID            int64           `json:"id"`
+		Login         string          `json:"login"`
+		Username      string          `json:"username"`
+		Name          string          `json:"name"`
+		Email         string          `json:"email"`
+		EmailVerified json.RawMessage `json:"email_verified"`
+		ConfirmedAt   string          `json:"confirmed_at"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return OAuthIdentity{}, fmt.Errorf("decode oauth user: %w", err)
 	}
-	// OpenID providers report a subject string; GitHub and GitLab use a numeric id.
-	subject := strings.TrimSpace(payload.Sub)
-	if subject == "" {
-		subject = fmt.Sprintf("%d", payload.ID)
+	var subject, verifiedEmail string
+	switch c.Kind {
+	case "google":
+		subject = strings.TrimSpace(payload.Sub)
+		if string(payload.EmailVerified) == "true" {
+			verifiedEmail = payload.Email
+		}
+	case "github", "gitlab":
+		if payload.ID > 0 {
+			subject = fmt.Sprint(payload.ID)
+		}
+		if c.Kind == "gitlab" {
+			// GitLab REST reports confirmation of its primary email; OpenID
+			// reports email_verified. An explicit negative claim takes precedence.
+			confirmed, err := time.Parse(time.RFC3339, payload.ConfirmedAt)
+			if string(payload.EmailVerified) == "true" || (len(payload.EmailVerified) == 0 && err == nil && !confirmed.IsZero()) {
+				verifiedEmail = payload.Email
+			}
+			if subject == "" {
+				subject = strings.TrimSpace(payload.Sub)
+			}
+		}
 	}
 	if subject == "0" || subject == "" {
 		return OAuthIdentity{}, errors.New("oauth provider returned no subject")
-	}
-	// A provider-verified address is required when the provider marks verification explicitly.
-	if c.Kind == "google" && payload.EmailVerified != nil && !*payload.EmailVerified {
-		return OAuthIdentity{}, errors.New("oauth provider returned an unverified email")
 	}
 	login := payload.Login
 	if login == "" {
@@ -168,15 +177,19 @@ func (c *OAuthClient) userInfo(ctx context.Context, token string) (OAuthIdentity
 		displayName = login
 	}
 	return OAuthIdentity{
-		Subject:     subject,
-		Email:       payload.Email,
-		DisplayName: displayName,
-		Login:       login,
+		Subject:       subject,
+		VerifiedEmail: verifiedEmail,
+		DisplayName:   displayName,
+		Login:         login,
 	}, nil
 }
 
 func (c *OAuthClient) githubPrimaryEmail(ctx context.Context, token string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.Config.UserInfoURL, "/")+"/emails", nil)
+	endpoint, err := url.JoinPath(c.Config.UserInfoURL, "emails")
+	if err != nil {
+		return "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
@@ -200,11 +213,6 @@ func (c *OAuthClient) githubPrimaryEmail(ctx context.Context, token string) (str
 	}
 	for _, entry := range emails {
 		if entry.Primary && entry.Verified {
-			return entry.Email, nil
-		}
-	}
-	for _, entry := range emails {
-		if entry.Verified {
 			return entry.Email, nil
 		}
 	}
