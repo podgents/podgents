@@ -104,15 +104,26 @@ export function useAttachmentDraft(config: ClientConfig, scopeKey?: string) {
     }
   }, [config]);
 
-  const remove = useCallback((id: string) => {
+  const removeMatching = useCallback((match: (item: DraftAttachment) => boolean) => {
     const targetScope = scopeRef.current;
     setState((cur) => {
       if (cur.scope !== targetScope) return cur;
-      const url = cur.items.find((x) => x.id === id)?.previewUrl;
-      if (url) { URL.revokeObjectURL?.(url); previews.current = previews.current.filter((u) => u !== url); }
-      return { scope: cur.scope, items: cur.items.filter((x) => x.id !== id) };
+      const keep = cur.items.filter((item) => !match(item));
+      if (keep.length === cur.items.length) return cur;
+      for (const item of cur.items) {
+        if (!item.previewUrl || !match(item)) continue;
+        URL.revokeObjectURL?.(item.previewUrl);
+        previews.current = previews.current.filter((url) => url !== item.previewUrl);
+      }
+      return { scope: cur.scope, items: keep };
     });
   }, []);
+
+  const remove = useCallback((id: string) => removeMatching((item) => item.id === id), [removeMatching]);
+  const removeSubmitted = useCallback((submitted: DraftAttachment[]) => {
+    const ids = new Set(submitted.map((item) => item.draftId));
+    if (ids.size) removeMatching((item) => !!item.draftId && ids.has(item.draftId));
+  }, [removeMatching]);
 
   const reset = useCallback(() => {
     const targetScope = scopeRef.current;
@@ -127,19 +138,26 @@ export function useAttachmentDraft(config: ClientConfig, scopeKey?: string) {
     prevScopeRef.current = targetScope;
     const gen = ++genRef.current;
     revokeAll();
-    setState({ scope: targetScope, items: list });
-    for (const it of list) if (it.status === "ready" && !isLocalDraftAttachmentId(it.id)) loadThumb(it, gen, targetScope, (e) => e.id === it.id);
+    const restored = list.map((item) => ({ ...item, draftId: item.draftId ?? localId() }));
+    setState({ scope: targetScope, items: restored });
+    for (const it of restored) {
+      if (it.status === "ready" && !isLocalDraftAttachmentId(it.id)) {
+        loadThumb(it, gen, targetScope, (e) => e.draftId === it.draftId);
+      }
+    }
   }, [loadThumb, revokeAll]);
 
   const attach = useCallback((item: DraftAttachment) => {
     const targetScope = scopeRef.current;
-    const gen = genRef.current, tid = item.id.toLowerCase();
+    const gen = genRef.current, tid = item.id.toLowerCase(), draftId = localId();
     setState((cur) => {
       const base = cur.scope === targetScope ? cur.items : EMPTY_ITEMS;
-      return base.some((e) => e.id.toLowerCase() === tid) ? { scope: targetScope, items: base } : { scope: targetScope, items: [...base, { ...item, status: "ready" }] };
+      return base.some((e) => e.id.toLowerCase() === tid)
+        ? { scope: targetScope, items: base }
+        : { scope: targetScope, items: [...base, { ...item, draftId, status: "ready" }] };
     });
-    if (!item.previewUrl) loadThumb(item, gen, targetScope, (e) => e.id.toLowerCase() === tid && !e.previewUrl);
+    if (!item.previewUrl) loadThumb(item, gen, targetScope, (e) => e.draftId === draftId && !e.previewUrl);
   }, [loadThumb]);
 
-  return { items, upload, retry, remove, reset, restore, attach };
+  return { items, upload, retry, remove, removeSubmitted, reset, restore, attach };
 }

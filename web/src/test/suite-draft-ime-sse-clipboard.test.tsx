@@ -480,7 +480,7 @@ describe("Draft isolation and local attachment recovery", () => {
 
     // 1. In topic A: upload an unsent attachment AND withdraw a message.
     apiMocks.uploadFile.mockResolvedValueOnce({ id: "file-from-a", name: "from-a.txt", content_type: "text/plain", size_bytes: 1 });
-    withdrawSpy.mockResolvedValueOnce(null);
+    withdrawSpy.mockResolvedValueOnce(makeMessage({ id: "m-a", topic_id: "topic-a", body: "A 的撤回正文" }));
     const view = renderZh(<SplitPaneHarness topicId="topic-a" loading={false} />);
     const fileA = new File(["a"], "from-a.txt", { type: "text/plain" });
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [fileA] } });
@@ -509,7 +509,7 @@ describe("Draft isolation and local attachment recovery", () => {
       () => new Promise((resolve) => { resolveLateUpload = resolve; }),
     );
     withdrawSpy.mockImplementationOnce(
-      () => new Promise((resolve) => { resolveLateWithdraw = () => resolve(null); }),
+      () => new Promise((resolve) => { resolveLateWithdraw = () => resolve(makeMessage({ id: "m-a", topic_id: "topic-a", body: "A 的撤回正文" })); }),
     );
     fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
       target: { files: [new File(["late"], "late-a.txt", { type: "text/plain" })] },
