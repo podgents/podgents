@@ -66,8 +66,11 @@ export function useTopicMessageActions({
     const key = typeof source === "string" ? source : `reply:${source.id}`;
     const payload = JSON.stringify([text, mentions, attachmentIds, deliveryMode]);
     const retry = session.retries.get(key);
-    if (retry && retry.payload !== payload) session.retries.delete(key);
-    const clientMessageId = retry?.payload === payload ? retry.id : createClientMessageId();
+    const resuming = retry?.payload === payload;
+    const clientMessageId = resuming ? retry.id : createClientMessageId();
+    // A withdrawal can arrive before a lost send receipt times out.
+    session.retries.set(key, { payload, id: clientMessageId });
+    const current = () => session.active && session.retries.get(key)?.id === clientMessageId;
     session.busy = true;
     acknowledge?.();
     setSending(true);
@@ -76,12 +79,13 @@ export function useTopicMessageActions({
       const result = source === "quick" && (!hydrated || !conversation.topic)
         ? await postMessage(config, topic.id, { body_format: "markdown", body: text, client_message_id: clientMessageId })
         : await conversation.actions.send(text, { mentions, clientMessageId, deliveryMode, attachmentIds: attachmentIds.length ? attachmentIds : undefined });
-      if (!session.active || result.topic_id !== topic.id) return false;
+      if (!current() || result.topic_id !== topic.id) return false;
       session.retries.delete(key);
     } catch (error) {
-      if (!session.active) return false;
+      if (!current()) return false;
       // A rejected retry says nothing about whether the first request committed.
-      if (uncertain(error)) session.retries.set(key, { payload, id: clientMessageId });
+      const withdrawn = error instanceof ApiFailure && error.code === "not_found" && error.details.reason === "message_withdrawn";
+      if (withdrawn || (!resuming && !uncertain(error))) session.retries.delete(key);
       if (typeof source !== "string") throw error;
       setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
       return false;
@@ -121,6 +125,9 @@ export function useTopicMessageActions({
     try {
       const receipt = await conversation.actions.withdraw(message.id);
       if (!session.active || !receipt) return;
+      for (const [key, attempt] of session.retries) {
+        if (attempt.id === receipt.client_message_id) session.retries.delete(key);
+      }
       onWithdraw?.();
       if (message.body?.trim()) {
         setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));

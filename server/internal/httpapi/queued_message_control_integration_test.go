@@ -139,7 +139,11 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	if str(retry.body, "id") != msg2ID {
 		t.Fatal("client message retry created a duplicate")
 	}
-	expectStatus(t, env.request(http.MethodGet, messages+"/"+msg2ID, otherToken, nil), http.StatusOK, "visible follow-up")
+	visible := env.request(http.MethodGet, messages+"/"+msg2ID, otherToken, nil)
+	expectStatus(t, visible, http.StatusOK, "visible follow-up")
+	if _, ok := visible.body["client_message_id"]; ok {
+		t.Fatal("message detail disclosed the author's client ID")
+	}
 	_ = env.claim(machineToken)
 
 	runsResp := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/runs", ownerToken, nil)
@@ -186,6 +190,11 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	if str(withdraw2Again.body, "withdrawn_at") != str(withdraw2.body, "withdrawn_at") || str(withdraw2Again.body, "id") != msg2ID {
 		t.Fatal("withdrawal receipt changed on retry")
 	}
+	for _, receipt := range []response{withdraw2, cachedWithdrawal, withdraw2Again} {
+		if str(receipt.body, "client_message_id") != payload["client_message_id"] {
+			t.Fatal("withdrawal did not identify the original client message")
+		}
+	}
 	for _, token := range []string{ownerToken, otherToken} {
 		expectStatus(t, env.request(http.MethodGet, messages+"/"+msg2ID, token, nil), http.StatusNotFound, "withdrawn detail")
 	}
@@ -197,6 +206,12 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	for _, h := range []map[string]string{headers, nil} {
 		replay := env.requestWithHeaders(http.MethodPost, messages, ownerToken, payload, h)
 		expectStatus(t, replay, http.StatusNotFound, "retry after withdrawal")
+		if h == nil {
+			details, _ := replay.body["error"].(map[string]any)["details"].(map[string]any)
+			if str(details, "reason") != "message_withdrawn" {
+				t.Fatalf("expected terminal client ID rejection, got %v", replay.body)
+			}
+		}
 	}
 	if strings.Contains(string(withdraw2.raw)+string(withdraw2Again.raw), "Queued follow-up") {
 		t.Fatal("withdrawal returned message content")

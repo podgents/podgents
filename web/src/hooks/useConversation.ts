@@ -42,7 +42,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   const [st, setSt] = useState(EMPTY_CONV);
   // Each committed connection has its own cursors and callbacks, even after A → B → A.
   const rt = useMemo(() => ({
-    active: false, gen: 0, seen: 0, previousStream: stream, earlier: false,
+    active: false, gen: 0, readEpoch: 0, seen: 0, previousStream: stream, earlier: false,
     before: 0, through: null as number | null, withdrawn: new Set<string>(),
     msgs: [] as conv.Message[], runs: [] as conv.Run[], opRuns: new Set<string>(),
     syncing: null as Promise<void> | null, pending: null as "full" | "delta" | null,
@@ -124,7 +124,8 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!rt.active || !isCatalogReady(config) || !topicId) return false;
     if (target !== undefined && rt.msgs.some((m) => m.sequence === target)) return true;
     if (rt.earlier || !rt.before || (target !== undefined && (target <= 0 || target > rt.before))) return false;
-    const gen = rt.gen;
+    const gen = rt.gen, epoch = rt.readEpoch;
+    const current = () => gen === rt.gen && epoch === rt.readEpoch;
     rt.earlier = true;
     setSt((p) => ({ ...p, loadingEarlier: true }));
     try {
@@ -132,7 +133,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
         const end = rt.before, limit = target === undefined ? PAGE : 200;
         const after = Math.max((target ?? 1) - 1, end - limit);
         const page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: end, limit });
-        if (gen !== rt.gen || end !== rt.before) return false;
+        if (!current() || end !== rt.before) return false;
         // The whole bounded range was scanned, including empty or withdrawn rows.
         rt.before = after;
         setMsgs(mergeMsgs(rt.msgs, page.items), { failure: null });
@@ -140,10 +141,10 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       }
       return rt.msgs.some((m) => m.sequence === target);
     } catch (err) {
-      if (gen === rt.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (current()) setSt((p) => ({ ...p, failure: asFail(err) }));
       return false;
     } finally {
-      if (gen === rt.gen) {
+      if (current()) {
         rt.earlier = false;
         setSt((p) => ({ ...p, loadingEarlier: false }));
       }
@@ -178,7 +179,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     };
   }, [rt, topicId, sync]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // The initial full scan covers resets already present at mount. Later resets must queue behind it.
     const previous = rt.previousStream;
     rt.previousStream = stream;
@@ -186,6 +187,14 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       (stream.resetReason && stream.resetReason !== previous.resetReason) ||
       (stream.resetReason === "cursor_ahead" && stream.cursor < rt.seen);
     if (reset) {
+      // Missed withdrawals invalidate earlier snapshots, even at the same topic watermark.
+      rt.readEpoch++;
+      if (rt.earlier) {
+        rt.earlier = false;
+        setSt((p) => ({ ...p, loadingEarlier: false }));
+      }
+      if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
+      rt.evTimer = null;
       rt.seen = 0;
       void sync("full");
     } else if (stream.status === "open" && stream.attempts > 1 &&
@@ -211,10 +220,10 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     }
     if (withdrawn) setMsgs(rt.msgs);
     if (interacted.size && isCatalogReady(config) && topicId) {
-      const gen = rt.gen;
+      const gen = rt.gen, epoch = rt.readEpoch;
       void Promise.all([...interacted].map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => {
         const messages = res.filter((x): x is conv.Message => Boolean(x));
-        if (gen === rt.gen && messages.length) setMsgs(mergeMsgs(rt.msgs, messages));
+        if (gen === rt.gen && epoch === rt.readEpoch && messages.length) setMsgs(mergeMsgs(rt.msgs, messages));
       });
     }
     if (relevant) {
@@ -225,17 +234,20 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
 
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!rt.active || !isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
-    const gen = rt.gen;
+    const gen = rt.gen, epoch = rt.readEpoch;
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
-    if (gen === rt.gen && msg.topic_id === topicId) setMsgs(mergeMsgs(rt.msgs, [msg]));
+    if (gen === rt.gen && msg.topic_id === topicId) {
+      if (epoch === rt.readEpoch) setMsgs(mergeMsgs(rt.msgs, [msg]));
+      else void sync("delta");
+    }
     return msg;
-  }, [rt, topicId, setMsgs]);
+  }, [rt, topicId, setMsgs, sync]);
 
   const withdraw = useCallback(async (id: string) => {
     if (!rt.active || !isCatalogReady(config) || !topicId) return null;
     const gen = rt.gen;
     const w = await conv.withdrawMessage(config, topicId, id);
-    if (gen !== rt.gen || w.topic_id !== topicId) return null;
+    if (gen !== rt.gen || w.topic_id !== topicId || w.id !== id) return null;
     rt.withdrawn.add(id);
     setMsgs(rt.msgs);
     void sync("delta");
@@ -244,11 +256,13 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
 
   const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
     if (!rt.active || !isCatalogReady(config) || !topicId) return null;
-    const gen = rt.gen;
+    const gen = rt.gen, epoch = rt.readEpoch;
     const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
     if (gen !== rt.gen || r.message.topic_id !== topicId) return null;
-    setMsgs(mergeMsgs(rt.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
-    void sync("delta");
+    if (epoch === rt.readEpoch) {
+      setMsgs(mergeMsgs(rt.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
+      void sync("delta");
+    } else void sync("full");
     return r;
   }, [rt, topicId, setMsgs, sync]);
 

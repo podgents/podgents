@@ -46,7 +46,7 @@ export interface Message {
   id: string; topic_id: string; round_id?: string; state: "pending" | "delivered" | "processed" | "failed"; sequence: number;
   author_kind: "user" | "agent" | "system"; author_id: string; caused_by?: string; body_format: BodyFormat; body?: string;
   mentions?: string[]; meta?: Record<string, unknown>; blocks?: MessageBlock[]; interactions?: MessageInteraction[];
-  attachments?: MessageAttachment[]; withdrawn_at?: string; withdrawn_by?: string; created_at: string;
+  attachments?: MessageAttachment[]; withdrawn_at?: string; withdrawn_by?: string; client_message_id?: string; created_at: string;
 }
 export interface WorkItem {
   id: string; workspace_id: string; topic_id: string; round_id: string; agent_id: string; source_event_key: string;

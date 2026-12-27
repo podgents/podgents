@@ -64,7 +64,7 @@ func scanMessage(row sqlkit.Scanner) (Message, error) {
 	}
 	// A withdrawn dedupe key remains reserved, but its message cannot be replayed.
 	if item.WithdrawnAt != nil {
-		return Message{}, v1.NewAPIError(v1.ErrNotFound, nil)
+		return Message{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"reason": "message_withdrawn"})
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.Mentions = rawMentions
@@ -255,10 +255,14 @@ func (s *Service) attachFilesTx(ctx context.Context, tx pgx.Tx, topic topicRow, 
 	return nil
 }
 
+func clientMessageKeyPrefix(kind, authorID string) string {
+	return "client:" + kind + ":" + authorID + ":"
+}
+
 // startMessageTx persists a message, resolves its round, computes trigger work items, and updates state.
 func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow, draft messageDraft) (messageResult, error) {
 	if draft.DedupeKey == "" && draft.ClientMessageID != "" {
-		draft.DedupeKey = "client:" + draft.AuthorKind + ":" + draft.AuthorID + ":" + draft.ClientMessageID
+		draft.DedupeKey = clientMessageKeyPrefix(draft.AuthorKind, draft.AuthorID) + draft.ClientMessageID
 	}
 	if draft.DedupeKey != "" {
 		existing, found, err := s.findMessageByDedupe(ctx, tx, *topic, draft.DedupeKey)

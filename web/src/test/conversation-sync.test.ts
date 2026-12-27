@@ -91,6 +91,67 @@ describe("conversation synchronization", () => {
     expect(result.current.messages.map((m) => m.sequence)).toEqual([12]);
   });
 
+  it("discards interaction details fetched before a reset that skipped the withdrawal", async () => {
+    const detail = deferred<api.Message>();
+    vi.spyOn(api, "getMessage").mockReturnValueOnce(detail.promise);
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const event = makeEnvelope({ type: "message.interacted", sequence: 1, subject: { message_id: "m10" } });
+    rerender({ ...initialProps, stream: { ...idle, cursor: 1, events: [event] } });
+    expect(api.getMessage).toHaveBeenCalledOnce();
+    const interaction = { id: "i", message_id: "m10", reply_message_id: "m11", block_id: "form", kind: "form" as const,
+      actor_id: "u1", payload: {}, created_at: "", updated_at: "" };
+    const sanitized = { ...msg(10), interactions: [interaction] };
+    vi.mocked(api.listMessages).mockResolvedValue(page(sanitized));
+    await act(async () => { rerender({ ...initialProps, stream: { ...idle, cursor: 99, resetReason: "cursor_expired" } }); });
+    expect(result.current.messages).toEqual([sanitized]);
+    await act(async () => { detail.resolve({ ...msg(10), interactions: [{ ...interaction, payload: { note: "secret" } }] }); });
+    expect(result.current.messages).toEqual([sanitized]);
+  });
+
+  it("refreshes instead of merging message and form receipts that predate a reset", async () => {
+    const post = deferred<api.Message>(), form = deferred<api.SubmitMessageInteractionResult>();
+    vi.mocked(api.postMessage).mockReturnValueOnce(post.promise);
+    vi.spyOn(api, "submitMessageInteraction").mockReturnValueOnce(form.promise);
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const pending = Promise.all([result.current.actions.send("old"), result.current.actions.submitInteraction("m10", "form", {})]);
+    const current = { ...msg(10), body: "current" };
+    vi.mocked(api.listMessages).mockResolvedValue(page(current));
+    await act(async () => { rerender({ ...initialProps, stream: { ...idle, resetReason: "cursor_expired" } }); });
+    expect(result.current.messages).toEqual([current]);
+    const rescan = deferred<api.MessagePage>();
+    vi.mocked(api.listMessages).mockReturnValueOnce(rescan.promise);
+    await act(async () => {
+      post.resolve(msg(11));
+      form.resolve({ message: msg(10), reply_message: msg(12) } as api.SubmitMessageInteractionResult);
+      await pending;
+    });
+    expect(result.current.messages).toEqual([current]);
+    await act(async () => { rescan.resolve(page()); });
+    expect(result.current.messages).toEqual([current]);
+    expect(api.listMessages).toHaveBeenCalledTimes(4);
+  });
+
+  it("invalidates old history without releasing a newer request for the same window", async () => {
+    vi.mocked(api.getTopic).mockResolvedValue(makeTopic({ watermark: 150 }));
+    const old = deferred<api.MessagePage>(), fresh = deferred<api.MessagePage>();
+    vi.mocked(api.listMessages).mockResolvedValueOnce(page(msg(150))).mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(page(msg(150))).mockReturnValueOnce(fresh.promise);
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.hasEarlier).toBe(true));
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.actions.loadUntilSequence(50); });
+    await act(async () => { rerender({ ...initialProps, stream: { ...idle, cursor: 99, resetReason: "cursor_expired" } }); });
+    act(() => { void result.current.actions.loadEarlier(); });
+    await act(async () => { old.resolve(page(msg(50))); expect(await pending).toBe(false); });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([150]);
+    await act(() => result.current.actions.loadEarlier());
+    expect(api.listMessages).toHaveBeenCalledTimes(4);
+    await act(async () => { fresh.resolve(page(msg(49))); });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([49, 150]);
+  });
+
   it("accepts smaller event sequences after cursor_ahead", async () => {
     const { result, rerender } = renderConversation({ ...initialProps, stream: { ...idle, cursor: 500 } });
     await waitFor(() => expect(result.current.messages).toHaveLength(1));
@@ -206,6 +267,52 @@ describe("message retries", () => {
     const [first, retry, confirmed, next] = sent();
     expect([retry, confirmed]).toEqual([first, first]);
     expect(next).not.toBe(first);
+  });
+
+  it("retires only the withdrawn client ID when two uncertain sends have identical text", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const lost = new TypeError("lost response");
+    vi.mocked(api.postMessage).mockRejectedValueOnce(lost).mockRejectedValueOnce(lost);
+    await act(async () => { await result.current.ui.send("reply", []); await result.current.ui.submitQuickReply(); });
+    const [original, quick] = sent();
+    const posted = { ...msg(11), body: "reply" };
+    vi.mocked(api.listMessages).mockResolvedValueOnce(page(posted));
+    await act(() => result.current.actions.sync());
+    vi.spyOn(api, "withdrawMessage").mockResolvedValue({ ...posted, body: "", client_message_id: original });
+    await act(() => result.current.ui.withdrawUserMessage(result.current.messages.at(-1)!));
+    await act(async () => { await result.current.ui.send("reply", []); await result.current.ui.submitQuickReply(); });
+    expect(sent()[2]).not.toBe(original);
+    expect(sent()[3]).toBe(quick);
+  });
+
+  it("does not revive a withdrawn ID when the send times out after withdrawal", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const post = deferred<api.Message>();
+    vi.mocked(api.postMessage).mockReturnValueOnce(post.promise.then(() => { throw new TypeError("lost response"); }));
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.ui.send("one", []); });
+    vi.spyOn(api, "withdrawMessage").mockResolvedValue({ ...msg(11), client_message_id: sent()[0] });
+    await act(() => result.current.ui.withdrawUserMessage(msg(11)));
+    await act(async () => { post.resolve(msg(11)); expect(await pending).toBe(false); });
+    await act(async () => { expect(await result.current.ui.send("one", [])).toBe(true); });
+    expect(sent()[1]).not.toBe(sent()[0]);
+  });
+
+  it("ends an uncertain retry only when the server confirms withdrawal", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const missing = (reason?: string) => new ApiFailure({ schema_version: "v1", code: "not_found",
+      message_key: "error.not_found", retryable: false, details: { reason } });
+    vi.mocked(api.postMessage).mockRejectedValueOnce(new TypeError("lost response"))
+      .mockRejectedValueOnce(missing()).mockRejectedValueOnce(missing("message_withdrawn"));
+    await act(async () => {
+      for (const success of [false, false, false, true]) expect(await result.current.ui.send("one", [])).toBe(success);
+    });
+    const [original, unknown, withdrawn, next] = sent();
+    expect([unknown, withdrawn]).toEqual([original, original]);
+    expect(next).not.toBe(original);
   });
 
   it("keeps independent retries for the composer, card and each reply target", async () => {
