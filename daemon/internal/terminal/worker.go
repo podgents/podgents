@@ -108,6 +108,16 @@ func (w *Worker) claimLoop(ctx context.Context) {
 // runSession starts one shell process, streams it and reports the exit status.
 func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSession) {
 	logger := w.opts.Logger.With("session_id", session.ID, "target", session.Target)
+	if w.opts.Gate != nil {
+		if !w.opts.Gate.Enter() {
+			logger.Info("terminal_draining_rejected")
+			reportCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = w.client.PostShellExit(reportCtx, session.ID, 1, "daemon_draining", "machine daemon is updating")
+			return
+		}
+		defer w.opts.Gate.Exit()
+	}
 	launch, err := w.buildLaunch(session)
 	if err != nil {
 		logger.Warn("terminal_launch_failed", "error", err.Error())
@@ -125,18 +135,19 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	defer process.close()
 
 	outputs := make(chan controlplane.ShellFrame, 64)
-	var readers sync.WaitGroup
-	readers.Add(1)
-	go pumpOutput(process.stdout, "stdout", outputs, &readers)
-	if process.stderr != nil {
-		readers.Add(1)
-		go pumpOutput(process.stderr, "stderr", outputs, &readers)
-	}
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
 		w.postOutput(ctx, session.ID, outputs, logger)
 	}()
+
+	var readers sync.WaitGroup
+	readers.Add(1)
+	go pumpOutput(ctx, writerDone, process.stdout, "stdout", outputs, &readers)
+	if process.stderr != nil {
+		readers.Add(1)
+		go pumpOutput(ctx, writerDone, process.stderr, "stderr", outputs, &readers)
+	}
 
 	inputCtx, stopInput := context.WithCancel(ctx)
 	inputDone := make(chan struct{})
@@ -160,6 +171,7 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 		readers.Wait()
 	}
 	waitErr := process.command.Wait()
+	process.markExited()
 	close(processDone)
 	stopInput()
 	if process.master != nil {
@@ -187,8 +199,8 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	logger.Info("terminal_finished", "exit_code", code)
 }
 
-// pumpOutput forwards process output to the batching POST loop.
-func pumpOutput(reader interface{ Read([]byte) (int, error) }, stream string, out chan<- controlplane.ShellFrame, group *sync.WaitGroup) {
+// pumpOutput forwards process output to the batching POST loop without blocking after cancellation.
+func pumpOutput(ctx context.Context, writerDone <-chan struct{}, reader interface{ Read([]byte) (int, error) }, stream string, out chan<- controlplane.ShellFrame, group *sync.WaitGroup) {
 	defer group.Done()
 	buffer := make([]byte, 16<<10)
 	for {
@@ -196,7 +208,13 @@ func pumpOutput(reader interface{ Read([]byte) (int, error) }, stream string, ou
 		if count > 0 {
 			payload := make([]byte, count)
 			copy(payload, buffer[:count])
-			out <- controlplane.ShellFrame{Stream: stream, Payload: payload}
+			select {
+			case out <- controlplane.ShellFrame{Stream: stream, Payload: payload}:
+			case <-ctx.Done():
+				return
+			case <-writerDone:
+				return
+			}
 		}
 		if err != nil {
 			return

@@ -177,6 +177,61 @@ func TestConfigPathRefusesSharedTempDir(t *testing.T) {
 	if path, err := cli.ConfigPath(xdg); err != nil || path != filepath.Join("/home/u/.config", "podgents", "cli.json") {
 		t.Fatalf("XDG path = %q err=%v", path, err)
 	}
+	// Windows USERPROFILE fallback and full precedence: PODGENTS_CLI_CONFIG > XDG_CONFIG_HOME > HOME > USERPROFILE.
+	userProfileOnly := func(key string) string {
+		if key == "USERPROFILE" {
+			return `C:\Users\dev`
+		}
+		return ""
+	}
+	if path, err := cli.ConfigPath(userProfileOnly); err != nil || path != filepath.Join(`C:\Users\dev`, ".config", "podgents", "cli.json") {
+		t.Fatalf("USERPROFILE fallback = %q err=%v", path, err)
+	}
+	homeBeatsProfile := func(key string) string {
+		switch key {
+		case "HOME":
+			return "/home/u"
+		case "USERPROFILE":
+			return `C:\Users\dev`
+		default:
+			return ""
+		}
+	}
+	if path, err := cli.ConfigPath(homeBeatsProfile); err != nil || path != filepath.Join("/home/u", ".config", "podgents", "cli.json") {
+		t.Fatalf("HOME must beat USERPROFILE: %q err=%v", path, err)
+	}
+	xdgBeatsHome := func(key string) string {
+		switch key {
+		case "XDG_CONFIG_HOME":
+			return "/xdg"
+		case "HOME":
+			return "/home/u"
+		case "USERPROFILE":
+			return `C:\Users\dev`
+		default:
+			return ""
+		}
+	}
+	if path, err := cli.ConfigPath(xdgBeatsHome); err != nil || path != filepath.Join("/xdg", "podgents", "cli.json") {
+		t.Fatalf("XDG_CONFIG_HOME must beat HOME/USERPROFILE: %q err=%v", path, err)
+	}
+	explicitBeatsAll := func(key string) string {
+		switch key {
+		case "PODGENTS_CLI_CONFIG":
+			return "/explicit/cli.json"
+		case "XDG_CONFIG_HOME":
+			return "/xdg"
+		case "HOME":
+			return "/home/u"
+		case "USERPROFILE":
+			return `C:\Users\dev`
+		default:
+			return ""
+		}
+	}
+	if path, err := cli.ConfigPath(explicitBeatsAll); err != nil || path != "/explicit/cli.json" {
+		t.Fatalf("PODGENTS_CLI_CONFIG must beat all env vars: %q err=%v", path, err)
+	}
 }
 
 // TestSaveConfigIsPrivateAndRejectsSymlink verifies config writes: 0600, atomic replacement, and rejection of symlinks.

@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
@@ -32,7 +34,14 @@ const (
 	// maxAttachments caps attachments materialized per run so the working
 	// directory cannot be flooded in extreme cases.
 	maxAttachments = 32
-	attachmentDir  = "attachments"
+	// maxAttachmentStemBytes caps the sanitized filename stem in UTF-8 bytes so filenames
+	// stay short and valid on filesystems such as macOS APFS.
+	maxAttachmentStemBytes = 60
+	// Cross-run retention bounds prevent <dir>/attachments from growing without bound across turns.
+	maxRetainedAttachments     = maxAttachments
+	maxRetainedAttachmentBytes = 200 << 20
+	maxAttachmentAge           = 24 * time.Hour
+	attachmentDir              = "attachments"
 )
 
 // materializedAttachment is one attachment that was materialized or explicitly failed.
@@ -49,16 +58,18 @@ type materializedAttachment struct {
 // A single failure never blocks the run: the reason is written into the prompt
 // for the Agent to report honestly.
 func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string, items []v1.RunAttachment) []materializedAttachment {
+	target := filepath.Join(dir, attachmentDir)
 	if len(items) == 0 {
+		pruneAttachmentDir(target, nil, maxRetainedAttachments, maxRetainedAttachmentBytes, maxAttachmentAge, time.Now())
 		return nil
 	}
-	target := filepath.Join(dir, attachmentDir)
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		e.logger().Warn("attachment_dir_failed", "run_id", runID, "error", err.Error())
 		return appendFailure(items, "无法创建附件目录")
 	}
 	out := make([]materializedAttachment, 0, len(items))
 	used := map[string]bool{}
+	keep := map[string]bool{}
 	for index, item := range items {
 		if index >= maxAttachments {
 			out = append(out, materializedAttachment{
@@ -85,11 +96,13 @@ func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string
 			})
 			continue
 		}
+		keep[localName] = true
 		out = append(out, materializedAttachment{
 			Name: displayName(item.Name), Kind: item.Kind, Sequence: item.Sequence, Size: size,
 			Path: filepath.ToSlash(filepath.Join(attachmentDir, localName)),
 		})
 	}
+	pruneAttachmentDir(target, keep, maxRetainedAttachments, maxRetainedAttachmentBytes, maxAttachmentAge, time.Now())
 	return out
 }
 
@@ -131,11 +144,9 @@ func localAttachmentName(index int, name string, used map[string]bool) string {
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	cleaned := sanitizeName(stem)
+	cleaned = strings.TrimRight(truncateUTF8Bytes(cleaned, maxAttachmentStemBytes), ".-_")
 	if cleaned == "" {
 		cleaned = "file"
-	}
-	if len(cleaned) > 60 {
-		cleaned = cleaned[:60]
 	}
 	ext = sanitizeExtension(ext)
 	candidate := fmt.Sprintf("%02d-%s%s", index+1, cleaned, ext)
@@ -144,6 +155,90 @@ func localAttachmentName(index int, name string, used map[string]bool) string {
 	}
 	used[candidate] = true
 	return candidate
+}
+
+// truncateUTF8Bytes shortens value to at most maxBytes without splitting a multibyte UTF-8 rune.
+func truncateUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(value) <= maxBytes {
+		return value
+	}
+	end := 0
+	for index, char := range value {
+		size := utf8.RuneLen(char)
+		if index+size > maxBytes {
+			break
+		}
+		end = index + size
+	}
+	return value[:end]
+}
+
+// pruneAttachmentDir removes expired and oldest excess files outside the current run's keep set.
+func pruneAttachmentDir(dir string, keep map[string]bool, maxFiles int, maxBytes int64, maxAge time.Duration, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type candidate struct {
+		name    string
+		size    int64
+		modTime time.Time
+		kept    bool
+	}
+	items := make([]candidate, 0, len(entries))
+	totalFiles := 0
+	var totalBytes int64
+	for _, entry := range entries {
+		name := entry.Name()
+		fullPath := filepath.Join(dir, name)
+		if entry.IsDir() {
+			if !keep[name] {
+				_ = os.RemoveAll(fullPath)
+			}
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		kept := keep[name]
+		if !kept && maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		items = append(items, candidate{
+			name:    name,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+			kept:    kept,
+		})
+		totalFiles++
+		totalBytes += info.Size()
+	}
+	if (maxFiles <= 0 || totalFiles <= maxFiles) && (maxBytes <= 0 || totalBytes <= maxBytes) {
+		return
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].modTime.Equal(items[j].modTime) {
+			return items[i].name < items[j].name
+		}
+		return items[i].modTime.Before(items[j].modTime)
+	})
+	for _, item := range items {
+		if (maxFiles <= 0 || totalFiles <= maxFiles) && (maxBytes <= 0 || totalBytes <= maxBytes) {
+			break
+		}
+		if item.kept {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, item.name)); err == nil || os.IsNotExist(err) {
+			totalFiles--
+			totalBytes -= item.size
+		}
+	}
 }
 
 // displayName keeps only the base name for prompt display, stripping any

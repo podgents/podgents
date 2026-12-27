@@ -576,3 +576,168 @@ func TestManagerImageUpgradeAndSafePullFailure(t *testing.T) {
 		t.Fatalf("unexpected upgraded state: st=%+v starts=%d resets=%d", stUp, fb.starts, fb.resets)
 	}
 }
+
+func TestManagerConcurrentPrepareSharesSingleFlightWithoutCancelingFirst(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var prepareCalls int
+	var mu sync.Mutex
+
+	fb := &fakeBackend{
+		name:  "boxlite",
+		probe: ProbeResult{Supported: true, NeedsDownload: true},
+		prepareHook: func(ctx context.Context, onProgress func(Progress)) error {
+			mu.Lock()
+			prepareCalls++
+			call := prepareCalls
+			mu.Unlock()
+			if call == 1 {
+				onProgress(Progress{Phase: "runtime", Percent: 20})
+				close(entered)
+				select {
+				case <-release:
+					onProgress(Progress{Phase: "ready", Percent: 100})
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:  t.TempDir(),
+		GOOS:     "darwin",
+		GOARCH:   "arm64",
+		Config:   Config{Enabled: true, Backend: "boxlite"},
+		Backends: map[string]Backend{"boxlite": fb},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	type result struct {
+		st  State
+		err error
+	}
+	res1 := make(chan result, 1)
+	res2 := make(chan result, 1)
+	var prog2 []int
+	var progMu sync.Mutex
+
+	go func() {
+		st, err := mgr.Prepare(context.Background(), nil)
+		res1 <- result{st, err}
+	}()
+	<-entered
+
+	go func() {
+		st, err := mgr.Prepare(context.Background(), func(p Progress) {
+			progMu.Lock()
+			prog2 = append(prog2, p.Percent)
+			progMu.Unlock()
+		})
+		res2 <- result{st, err}
+	}()
+
+	// Give the second caller time to join the in-flight prepare; it must not cancel the first.
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+
+	r1 := <-res1
+	r2 := <-res2
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("concurrent Prepare failed: err1=%v err2=%v", r1.err, r2.err)
+	}
+	mu.Lock()
+	calls := prepareCalls
+	mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("EnsurePrepared called %d times, want 1", calls)
+	}
+	progMu.Lock()
+	sawReady := len(prog2) > 0 && prog2[len(prog2)-1] == 100
+	progMu.Unlock()
+	if !sawReady {
+		t.Fatalf("second waiter missed shared progress updates: %v", prog2)
+	}
+}
+
+func TestManagerConcurrentStartSerializesWithoutCancelingPrepare(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var prepareCalls int
+	var mu sync.Mutex
+
+	fb := &fakeBackend{
+		name:  "docker",
+		probe: ProbeResult{Supported: true, Available: true},
+		prepareHook: func(ctx context.Context, onProgress func(Progress)) error {
+			mu.Lock()
+			prepareCalls++
+			mu.Unlock()
+			close(entered)
+			select {
+			case <-release:
+				if onProgress != nil {
+					onProgress(Progress{Phase: "ready", Percent: 100})
+				}
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	mgr, err := NewManager(ManagerOptions{
+		DataDir:  t.TempDir(),
+		GOOS:     "darwin",
+		GOARCH:   "amd64",
+		Config:   Config{Enabled: true, Backend: "docker"},
+		Backends: map[string]Backend{"docker": fb},
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	type result struct {
+		st  State
+		err error
+	}
+	res1 := make(chan result, 1)
+	res2 := make(chan result, 1)
+
+	go func() {
+		st, err := mgr.Start(context.Background(), "", nil)
+		res1 <- result{st, err}
+	}()
+	<-entered
+
+	go func() {
+		st, err := mgr.Start(context.Background(), "", nil)
+		res2 <- result{st, err}
+	}()
+
+	// Second Start waits for the first rather than canceling its prepare.
+	time.Sleep(40 * time.Millisecond)
+	close(release)
+
+	r1 := <-res1
+	r2 := <-res2
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("concurrent Start failed: err1=%v err2=%v", r1.err, r2.err)
+	}
+	if r1.st.State != v1.VirtualDesktopStateRunning || r2.st.State != v1.VirtualDesktopStateRunning {
+		t.Fatalf("expected running state for both callers: st1=%+v st2=%+v", r1.st, r2.st)
+	}
+	mu.Lock()
+	calls := prepareCalls
+	mu.Unlock()
+	fb.mu.Lock()
+	starts := fb.starts
+	fb.mu.Unlock()
+	if calls != 1 || starts != 1 {
+		t.Fatalf("expected single prepare and single start, got prepareCalls=%d starts=%d", calls, starts)
+	}
+}

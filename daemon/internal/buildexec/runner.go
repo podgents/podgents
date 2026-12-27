@@ -25,6 +25,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+)
+
+const (
+	// maxCapturedOutputBytes caps stored stdout/stderr returned in CommandResult.
+	maxCapturedOutputBytes = 1 << 20
+	// maxLineBufferBytes caps a single unterminated line (such as progress output) in memory.
+	maxLineBufferBytes = 64 << 10
 )
 
 // Command is a single external command invocation.
@@ -75,6 +83,7 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	defer cancel()
 
 	process := exec.CommandContext(runCtx, command.Name, command.Args...)
+	configureCommand(process)
 	process.Dir = command.Dir
 	process.Env = append(os.Environ(), command.Env...)
 	if command.Stdin != "" {
@@ -91,51 +100,37 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	if err := process.Start(); err != nil {
 		return CommandResult{}, err
 	}
+	releaseTree := trackStartedCommand(process)
+	defer releaseTree()
+	watchDone := make(chan struct{})
+	go func() {
+		select {
+		case <-runCtx.Done():
+			releaseTree()
+		case <-watchDone:
+		}
+	}()
+	defer close(watchDone)
+
 	var stdoutBuf, stderrBuf bytes.Buffer
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	emitLine := func(target *bytes.Buffer, line string) {
+		mu.Lock()
+		if target.Len() < maxCapturedOutputBytes {
+			target.WriteString(line)
+			target.WriteByte('\n')
+		}
+		mu.Unlock()
+		if onLine != nil {
+			onLine(line)
+		}
+	}
 	consume := func(reader io.Reader, target *bytes.Buffer) {
 		defer wg.Done()
-		buffer := make([]byte, 0, 4096)
-		chunk := make([]byte, 1024)
-		for {
-			n, readErr := reader.Read(chunk)
-			if n > 0 {
-				buffer = append(buffer, chunk[:n]...)
-				for {
-					index := bytes.IndexByte(buffer, '\n')
-					if index < 0 {
-						break
-					}
-					line := strings.TrimRight(string(buffer[:index]), "\r")
-					buffer = buffer[index+1:]
-					mu.Lock()
-					if target.Len() < 1<<20 {
-						target.WriteString(line)
-						target.WriteByte('\n')
-					}
-					mu.Unlock()
-					if onLine != nil {
-						onLine(line)
-					}
-				}
-			}
-			if readErr != nil {
-				if len(buffer) > 0 {
-					line := strings.TrimRight(string(buffer), "\r")
-					mu.Lock()
-					if target.Len() < 1<<20 {
-						target.WriteString(line)
-						target.WriteByte('\n')
-					}
-					mu.Unlock()
-					if onLine != nil {
-						onLine(line)
-					}
-				}
-				return
-			}
-		}
+		consumeStream(reader, maxLineBufferBytes, func(line string) {
+			emitLine(target, line)
+		})
 	}
 	wg.Add(2)
 	go consume(stdout, &stdoutBuf)
@@ -155,6 +150,87 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 		return result, fmt.Errorf("%s: %w", command.Name, waitErr)
 	}
 	return result, nil
+}
+
+// consumeStream splits output on both '\n' and '\r' (treating "\r\n" as one line break)
+// and flushes bounded chunks when a line exceeds maxLineBytes without a delimiter.
+func consumeStream(reader io.Reader, maxLineBytes int, onLine func(string)) {
+	if maxLineBytes <= 0 {
+		maxLineBytes = maxLineBufferBytes
+	}
+	buffer := make([]byte, 0, min(4096, maxLineBytes))
+	chunk := make([]byte, 1024)
+	skipLF := false
+
+	shift := func(consumed int) {
+		remaining := len(buffer) - consumed
+		if remaining > 0 {
+			copy(buffer, buffer[consumed:])
+		}
+		buffer = buffer[:remaining]
+	}
+
+	for {
+		n, readErr := reader.Read(chunk)
+		if n > 0 {
+			data := chunk[:n]
+			if skipLF {
+				skipLF = false
+				if data[0] == '\n' {
+					data = data[1:]
+				}
+			}
+			buffer = append(buffer, data...)
+			for len(buffer) > 0 {
+				index := bytes.IndexAny(buffer, "\r\n")
+				if index >= 0 {
+					delim := buffer[index]
+					line := string(buffer[:index])
+					consumed := index + 1
+					if delim == '\r' {
+						if consumed < len(buffer) {
+							if buffer[consumed] == '\n' {
+								consumed++
+							}
+						} else {
+							skipLF = true
+						}
+					}
+					shift(consumed)
+					onLine(line)
+					continue
+				}
+				if len(buffer) < maxLineBytes {
+					break
+				}
+				cut := utf8SafeCut(buffer, maxLineBytes)
+				line := string(buffer[:cut])
+				shift(cut)
+				onLine(line)
+			}
+		}
+		if readErr != nil {
+			if len(buffer) > 0 {
+				onLine(string(buffer))
+			}
+			return
+		}
+	}
+}
+
+// utf8SafeCut returns the largest cut <= limit that does not split a multibyte UTF-8 rune.
+func utf8SafeCut(data []byte, limit int) int {
+	if limit >= len(data) {
+		return len(data)
+	}
+	cut := limit
+	for cut > 0 && cut > limit-utf8.UTFMax && !utf8.RuneStart(data[cut]) {
+		cut--
+	}
+	if cut == 0 {
+		return limit
+	}
+	return cut
 }
 
 // osFS is the production HostFS implementation.

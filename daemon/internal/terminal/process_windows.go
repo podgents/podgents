@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+
+	"github.com/podgents/podgents/daemon/internal/tools"
 )
 
 // shellProcess is the platform view of one running shell. Windows has no PTY path in this
@@ -19,6 +22,10 @@ type shellProcess struct {
 	stderr         io.Reader
 	master         *os.File
 	supportsResize bool
+
+	mu         sync.Mutex
+	exited     bool
+	releaseJob func()
 }
 
 func machineShell() (string, error) {
@@ -52,19 +59,69 @@ func startProcess(command *exec.Cmd, tty bool, cols, rows int, env []string) (*s
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	return &shellProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	releaseJob, _ := tools.TrackProcessTree(command)
+	return &shellProcess{
+		command: command, stdin: stdin, stdout: stdout, stderr: stderr,
+		releaseJob: releaseJob,
+	}, nil
 }
 
 func (p *shellProcess) resize(cols, rows int) {}
 
-func (p *shellProcess) terminate() {
-	if p == nil || p.command == nil || p.command.Process == nil {
+func (p *shellProcess) markExited() {
+	if p == nil {
 		return
 	}
-	_ = p.command.Process.Kill()
+	p.mu.Lock()
+	p.exited = true
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
 }
 
-func (p *shellProcess) close() {}
+func (p *shellProcess) terminate() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.exited {
+		p.mu.Unlock()
+		return
+	}
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	var proc *os.Process
+	if p.command != nil {
+		proc = p.command.Process
+	}
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+	if proc != nil {
+		_ = proc.Kill()
+	}
+}
+
+func (p *shellProcess) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	stdin := p.stdin
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+}
 
 func exitCode(err error) int {
 	if err == nil {

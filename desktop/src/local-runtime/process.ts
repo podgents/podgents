@@ -4,7 +4,11 @@ import fs from "node:fs";
 import { daemonError, lastLine, messageOf } from "./helpers";
 import type { LocalRuntimeError, LocalRuntimeOptions, RuntimeChild } from "./types";
 
-const RESTART_DELAY_MS = 5_000;
+const RESTART_INITIAL_DELAY_MS = 5_000;
+const RESTART_MAX_DELAY_MS = 60_000;
+const MAX_CONSECUTIVE_RESTARTS = 6;
+/** If the Daemon stays up at least this long before exiting, its retry backoff resets. */
+const HEALTHY_UPTIME_MS = 30_000;
 /** Upper bound on the Daemon's own output kept for the failure message: it only prints a short JSON line. */
 const MAX_DIAGNOSTIC_LENGTH = 8_192;
 /** A Daemon that ignores SIGTERM still gets replaced, so new limits are not stuck behind it. */
@@ -26,6 +30,8 @@ export class DaemonSupervisor {
   private stopping = false;
   private restartOnExit = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private restartFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveRestarts = 0;
   private watcher: fs.FSWatcher | null = null;
   private watchDebounce: ReturnType<typeof setTimeout> | null = null;
   private lastError: LocalRuntimeError | null = null;
@@ -41,76 +47,43 @@ export class DaemonSupervisor {
   }
 
   start(): void {
-    if (this.child) return;
+    this.consecutiveRestarts = 0;
+    this.clearRestartTimer();
+    this.startInternal();
+  }
+
+  /** Starts the Daemon or replaces a running instance once the previous process exits. */
+  restart(): void {
     this.stopping = false;
+    this.consecutiveRestarts = 0;
     this.lastError = null;
-    const run = this.ctx.opts.spawn ?? spawn;
-    let child: RuntimeChild;
-    try {
-      child = run(
-        this.ctx.daemonPath(),
-        ["daemon", "run", "--config", this.ctx.configPath(), "--data-dir", this.ctx.dataDir],
-        { env: this.ctx.childEnv(), stdio: ["ignore", "pipe", "pipe"] },
-      );
-    } catch (failure) {
-      this.lastError = { reason: "spawn_failed", detail: messageOf(failure) };
-      this.scheduleRestart();
+    this.clearRestartTimer();
+    if (!this.child) {
+      this.startInternal();
       return;
     }
-    let output = "";
-    const capture = (chunk: Buffer | string) => {
-      if (output.length >= MAX_DIAGNOSTIC_LENGTH) return;
-      output += String(chunk);
-    };
-    child.stdout?.on("data", capture);
-    child.stderr?.on("data", capture);
-    this.child = child;
-    child.on("exit", () => {
-      if (this.child === child) this.child = null;
-      if (this.restartOnExit) {
-        this.restartOnExit = false;
-        this.start();
-        return;
-      }
-      this.lastError = daemonError(output) ?? { reason: "exited", detail: lastLine(output) };
-      this.ctx.onStatusChange();
-      if (this.stopping) return;
-      this.scheduleRestart();
-    });
+    this.replaceChild(this.child);
   }
 
   /** Replaces the running Daemon after its configuration changed, waiting for it to exit first. */
   reload(): void {
     if (this.stopping) return;
+    this.consecutiveRestarts = 0;
+    this.clearRestartTimer();
     const child = this.child;
     if (!child) {
-      if (this.ctx.hasRegistrations()) this.start();
+      if (this.ctx.hasRegistrations()) this.startInternal();
       return;
     }
-    this.restartOnExit = true;
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      /* The process already exited. */
-    }
-    const fallback = setTimeout(() => {
-      if (this.child !== child || !this.restartOnExit) return;
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        /* The process already exited. */
-      }
-    }, RESTART_FALLBACK_MS);
-    fallback.unref?.();
+    this.replaceChild(child);
   }
 
   stopChild(): void {
     this.stopping = true;
     this.restartOnExit = false;
-    if (this.restartTimer) {
-      clearTimeout(this.restartTimer);
-      this.restartTimer = null;
-    }
+    this.consecutiveRestarts = 0;
+    this.clearRestartTimer();
+    this.clearRestartFallback();
     if (!this.child) return;
     try {
       this.child.kill("SIGTERM");
@@ -161,13 +134,107 @@ export class DaemonSupervisor {
     }
   }
 
+  private startInternal(): void {
+    if (this.child) return;
+    this.stopping = false;
+    this.lastError = null;
+    const run = this.ctx.opts.spawn ?? spawn;
+    const startedAt = Date.now();
+    let child: RuntimeChild;
+    try {
+      child = run(
+        this.ctx.daemonPath(),
+        ["daemon", "run", "--config", this.ctx.configPath(), "--data-dir", this.ctx.dataDir],
+        { env: this.ctx.childEnv(), stdio: ["ignore", "pipe", "pipe"] },
+      );
+    } catch (failure) {
+      this.lastError = { reason: "spawn_failed", detail: messageOf(failure) };
+      this.ctx.onStatusChange();
+      this.scheduleRestart();
+      return;
+    }
+    let output = "";
+    const capture = (chunk: Buffer | string) => {
+      if (output.length >= MAX_DIAGNOSTIC_LENGTH) return;
+      output += String(chunk);
+    };
+    child.stdout?.on("data", capture);
+    child.stderr?.on("data", capture);
+    this.child = child;
+    let settled = false;
+    const handleTermination = (error: LocalRuntimeError) => {
+      if (settled) return;
+      settled = true;
+      if (this.child === child) {
+        this.child = null;
+        this.clearRestartFallback();
+      }
+      if (this.restartOnExit) {
+        this.restartOnExit = false;
+        this.consecutiveRestarts = 0;
+        this.startInternal();
+        return;
+      }
+      if (Date.now() - startedAt >= HEALTHY_UPTIME_MS) {
+        this.consecutiveRestarts = 0;
+      }
+      this.lastError = error;
+      this.ctx.onStatusChange();
+      if (this.stopping) return;
+      this.scheduleRestart();
+    };
+    child.on("error", (failure) => {
+      handleTermination({ reason: "spawn_failed", detail: messageOf(failure) });
+    });
+    child.on("exit", () => {
+      handleTermination(daemonError(output) ?? { reason: "exited", detail: lastLine(output) });
+    });
+  }
+
+  private replaceChild(child: RuntimeChild): void {
+    this.restartOnExit = true;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* The process already exited. */
+    }
+    this.clearRestartFallback();
+    this.restartFallbackTimer = setTimeout(() => {
+      this.restartFallbackTimer = null;
+      if (this.child !== child || !this.restartOnExit) return;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        /* The process already exited. */
+      }
+    }, RESTART_FALLBACK_MS);
+    this.restartFallbackTimer.unref?.();
+  }
+
+  private clearRestartTimer(): void {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  private clearRestartFallback(): void {
+    if (this.restartFallbackTimer) {
+      clearTimeout(this.restartFallbackTimer);
+      this.restartFallbackTimer = null;
+    }
+  }
+
   private scheduleRestart(): void {
     if (this.stopping || !this.ctx.hasRegistrations()) return;
     if (this.restartTimer) return;
+    if (this.consecutiveRestarts >= MAX_CONSECUTIVE_RESTARTS) return;
+    const delay = Math.min(RESTART_INITIAL_DELAY_MS * 2 ** this.consecutiveRestarts, RESTART_MAX_DELAY_MS);
+    this.consecutiveRestarts += 1;
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      if (!this.stopping && this.ctx.hasRegistrations()) this.start();
-    }, RESTART_DELAY_MS);
+      if (!this.stopping && this.ctx.hasRegistrations()) this.startInternal();
+    }, delay);
     this.restartTimer.unref?.();
   }
 }

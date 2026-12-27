@@ -37,14 +37,36 @@ export function registerMainIpcHandlers(deps: MainIpcDeps): void {
     applyWindowChrome(win, update, process.platform);
   });
 
-  ipcMain.handle("podgents:update:state", () => services.updater.state());
-  ipcMain.handle("podgents:update:check", () => services.updater.check(true));
-  ipcMain.handle("podgents:update:download", () => services.updater.download());
-  ipcMain.handle("podgents:update:install", () => services.updater.install());
-  ipcMain.handle("podgents:update:apply", () => services.updater.apply());
-  ipcMain.handle("podgents:update:cancel", () => services.updater.cancel());
-  ipcMain.handle("podgents:update:auto:get", () => state.autoUpdate !== false);
-  ipcMain.handle("podgents:update:auto:set", (_event, enabled: unknown) => {
+  ipcMain.handle("podgents:update:state", (event) => {
+    if (!isMain(event.sender)) return null;
+    return services.updater.state();
+  });
+  ipcMain.handle("podgents:update:check", (event) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
+    return services.updater.check(true);
+  });
+  ipcMain.handle("podgents:update:download", (event) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
+    return services.updater.download();
+  });
+  ipcMain.handle("podgents:update:install", (event) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
+    return services.updater.install();
+  });
+  ipcMain.handle("podgents:update:apply", (event) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
+    return services.updater.apply();
+  });
+  ipcMain.handle("podgents:update:cancel", (event) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
+    return services.updater.cancel();
+  });
+  ipcMain.handle("podgents:update:auto:get", (event) => {
+    if (!isMain(event.sender)) return false;
+    return state.autoUpdate !== false;
+  });
+  ipcMain.handle("podgents:update:auto:set", (event, enabled: unknown) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
     const value = enabled === true;
     saveState({ autoUpdate: value });
     services.updater.applyAutoUpdate();
@@ -188,13 +210,21 @@ export function registerMainIpcHandlers(deps: MainIpcDeps): void {
     return services.stageWindow.open(mode === "expanded" ? "expanded" : "mini", VIRTUAL_DESKTOP_SESSION_ID);
   });
 
-  ipcMain.handle("podgents:local-runtime:status", () => services.localRuntime.statusWithDeviceId());
-  ipcMain.handle("podgents:local-runtime:settings:get", () => services.localRuntime.settings());
-  ipcMain.handle("podgents:local-runtime:settings:set", (_event, input: unknown) => {
+  ipcMain.handle("podgents:local-runtime:status", (event) => {
+    if (!isMain(event.sender)) return null;
+    return services.localRuntime.statusWithDeviceId();
+  });
+  ipcMain.handle("podgents:local-runtime:settings:get", (event) => {
+    if (!isMain(event.sender)) return null;
+    return services.localRuntime.settings();
+  });
+  ipcMain.handle("podgents:local-runtime:settings:set", (event, input: unknown) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
     if (!input || typeof input !== "object") throw new Error("Invalid local runtime settings");
     return services.localRuntime.saveSettings(input as Partial<LocalRuntimeSettings>);
   });
-  ipcMain.handle("podgents:local-runtime:enable", async (_event, input: unknown) => {
+  ipcMain.handle("podgents:local-runtime:enable", async (event, input: unknown) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
     const request = input as
       | { serverUrl?: unknown; token?: unknown; workspaceId?: unknown; userId?: unknown }
       | null;
@@ -205,7 +235,8 @@ export function registerMainIpcHandlers(deps: MainIpcDeps): void {
     if (!serverUrl || !token || !workspaceId || !userId) throw new Error("Invalid local runtime request");
     return services.localRuntime.enable({ serverUrl, token, workspaceId, userId });
   });
-  ipcMain.handle("podgents:local-runtime:disable", (_event, workspaceId: unknown) => {
+  ipcMain.handle("podgents:local-runtime:disable", (event, workspaceId: unknown) => {
+    if (!isMain(event.sender)) throw new Error("Unauthorized");
     const id = typeof workspaceId === "string" ? workspaceId.trim().slice(0, 64) : "";
     if (!id) throw new Error("Invalid workspace id");
     return services.localRuntime.disable(id);

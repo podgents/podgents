@@ -190,6 +190,9 @@ func valueFromArgs(args []string, name, fallback string) string {
 
 func (inv *invocation) requireEndpoint() error {
 	if inv.endpoint.URL == "" || inv.endpoint.Token == "" {
+		if inv.configErr != nil {
+			return inv.configErr
+		}
 		return &cli.UsageError{Code: "cli.config", Reason: "not_configured", Message: inv.messages.Msg("cli.config.missing")}
 	}
 	return nil

@@ -371,8 +371,8 @@ describe("桌面端本地运行时", () => {
   it("restarts the Daemon after it exits so new settings apply", async () => {
     const exits: Array<() => void> = [];
     const spawn = vi.fn(() => ({
-      on: (_event: "exit", listener: () => void) => {
-        exits.push(listener);
+      on: (event: string, listener: () => void) => {
+        if (event === "exit") exits.push(listener);
         return undefined;
       },
       kill: vi.fn(() => true),
@@ -387,6 +387,78 @@ describe("桌面端本地运行时", () => {
 
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(runtime.status().error).toBeUndefined();
+  });
+
+  it("waits for the previous Daemon child to exit before spawning a replacement on re-enable", async () => {
+    const exits: Array<() => void> = [];
+    const kills: ReturnType<typeof vi.fn>[] = [];
+    const spawn = vi.fn(() => {
+      const kill = vi.fn(() => true);
+      kills.push(kill);
+      return {
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
+          return undefined;
+        },
+        kill,
+      };
+    });
+    const { runtime } = makeRuntime({ spawn: spawn as never });
+
+    await runtime.enable(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await runtime.enable({ ...input, token: "token-2" });
+    expect(kills[0]).toHaveBeenCalledWith("SIGTERM");
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    exits[0]!();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles async child spawn errors without crashing and schedules backoff retries with a cap", async () => {
+    vi.useFakeTimers();
+    try {
+      const errorListeners: Array<(err: Error) => void> = [];
+      const spawn = vi.fn(() => ({
+        on: (event: string, listener: (err: Error) => void) => {
+          if (event === "error") errorListeners.push(listener);
+          return undefined;
+        },
+        kill: vi.fn(() => true),
+      }));
+      const onStatus = vi.fn();
+      const { runtime } = makeRuntime({ spawn: spawn as never, onStatus });
+
+      await runtime.enable(input);
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      const expectedDelays = [5_000, 10_000, 20_000, 40_000, 60_000, 60_000];
+      for (let attempt = 0; attempt < expectedDelays.length; attempt += 1) {
+        errorListeners[attempt]!(new Error(`ENOENT attempt ${attempt + 1}`));
+        expect(runtime.status().error).toEqual({
+          reason: "spawn_failed",
+          detail: `ENOENT attempt ${attempt + 1}`,
+        });
+        const delay = expectedDelays[attempt]!;
+        vi.advanceTimersByTime(delay - 1);
+        expect(spawn).toHaveBeenCalledTimes(attempt + 1);
+        vi.advanceTimersByTime(1);
+        expect(spawn).toHaveBeenCalledTimes(attempt + 2);
+      }
+
+      // After exhausting the retry cap, another failure stops automatic restarts.
+      errorListeners[expectedDelays.length]!(new Error("ENOENT final"));
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(spawn).toHaveBeenCalledTimes(expectedDelays.length + 1);
+      expect(onStatus).toHaveBeenCalled();
+
+      // Explicit re-enable resets the retry budget and starts again.
+      await runtime.enable({ ...input, token: "token-reset" });
+      expect(spawn).toHaveBeenCalledTimes(expectedDelays.length + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not start the runtime when settings are saved while quitting", async () => {
@@ -451,8 +523,8 @@ describe("桌面端本地运行时", () => {
     let feed: ((chunk: string) => void) | undefined;
     const { runtime } = makeRuntime({
       spawn: vi.fn(() => ({
-        on: (_event: "exit", listener: () => void) => {
-          exits.push(listener);
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
           return undefined;
         },
         stdout: {

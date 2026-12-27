@@ -50,9 +50,11 @@ type Manager struct {
 	configLoader   func() (Config, bool)
 
 	mu            sync.Mutex
+	opCh          chan struct{}
 	spec          Spec
 	state         State
 	prepareCancel context.CancelFunc
+	activePrepare *prepareFlight
 }
 
 // NewManager initializes a virtual desktop manager from daemon configuration and any saved state.
@@ -110,6 +112,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		logger:         logger,
 		idleCheckEvery: checkEvery,
 		configLoader:   opts.ConfigLoader,
+		opCh:           make(chan struct{}, 1),
 		spec:           spec,
 	}
 	if persisted, ok := ReadState(opts.DataDir); ok {
@@ -196,6 +199,41 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 
 // PrepareWithOptions downloads the runtime/image for the active backend, optionally bypassing local image cache.
 func (m *Manager) PrepareWithOptions(ctx context.Context, opts PrepareOptions, onProgress func(Progress)) (State, error) {
+	if flight := m.tryJoinPrepare(opts.ForcePull, onProgress); flight != nil {
+		return m.waitPrepareFlight(ctx, flight)
+	}
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	flight, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, true)
+	if err != nil {
+		m.releaseOp()
+		return errState, err
+	}
+	return m.waitPrepareFlight(ctx, flight)
+}
+
+func (m *Manager) prepareLockedOp(ctx context.Context, opts PrepareOptions, onProgress func(Progress)) (State, error) {
+	flight, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, false)
+	if err != nil {
+		return errState, err
+	}
+	select {
+	case <-flight.done:
+		return flight.state, flight.err
+	case <-ctx.Done():
+		flight.leaveWaiter()
+		<-flight.done
+		return m.Status(context.Background()), ctx.Err()
+	}
+}
+
+func (m *Manager) startPrepareFlightLockedOp(
+	ctx context.Context,
+	opts PrepareOptions,
+	onProgress func(Progress),
+	releaseOnDone bool,
+) (*prepareFlight, State, error) {
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
@@ -209,16 +247,20 @@ func (m *Manager) PrepareWithOptions(ctx context.Context, opts PrepareOptions, o
 		m.persistLocked()
 		st := m.state
 		m.mu.Unlock()
-		return st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
+		return nil, st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
 	}
 	backend := m.backends[selected]
 	prevState := m.state.State
 	prevSnapshot := m.state
-	if m.prepareCancel != nil {
-		m.prepareCancel()
+	prepCtx, cancel := context.WithCancel(context.Background())
+	flight := &prepareFlight{
+		forcePull: opts.ForcePull,
+		done:      make(chan struct{}),
+		cancel:    cancel,
 	}
-	prepCtx, cancel := context.WithCancel(ctx)
+	flight.addWaiter(onProgress)
 	m.prepareCancel = cancel
+	m.activePrepare = flight
 	m.state.Backend = selected
 	m.state.State = v1.VirtualDesktopStatePreparing
 	m.state.PreparingPID = os.Getpid()
@@ -229,75 +271,83 @@ func (m *Manager) PrepareWithOptions(ctx context.Context, opts PrepareOptions, o
 	m.persistLocked()
 	m.mu.Unlock()
 
-	defer func() {
-		cancel()
+	go func() {
+		defer func() {
+			cancel()
+			close(flight.done)
+			if releaseOnDone {
+				m.releaseOp()
+			}
+		}()
+
+		err := backend.EnsurePrepared(prepCtx, spec, func(p Progress) {
+			m.mu.Lock()
+			m.state.State = v1.VirtualDesktopStatePreparing
+			m.state.Progress = clampPercent(p.Percent)
+			m.state.ProgressPhase = p.Phase
+			m.persistLocked()
+			m.mu.Unlock()
+			flight.broadcast(p)
+		})
+
+		stillRunning := false
+		if prevState == v1.VirtualDesktopStateRunning && prevSnapshot.StreamPort > 0 {
+			probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			stillRunning = backend.IsRunning(probeCtx, prevSnapshot)
+			probeCancel()
+		}
+
 		m.mu.Lock()
+		m.activePrepare = nil
 		m.prepareCancel = nil
+		m.state.PreparingPID = 0
+		var finalErr error
+		if err != nil {
+			if errors.Is(err, context.Canceled) || prepCtx.Err() != nil {
+				if stillRunning {
+					m.state.State = v1.VirtualDesktopStateRunning
+				} else {
+					m.state.State = idleStateFor(m.spec.Enabled)
+				}
+				m.state.Progress = 0
+				m.state.ProgressPhase = ""
+				m.state.ErrorReason = ""
+				m.state.ErrorDetail = ""
+				m.persistLocked()
+				finalErr = context.Canceled
+			} else if stillRunning {
+				m.state.State = v1.VirtualDesktopStateRunning
+				m.state.Progress = 0
+				m.state.ProgressPhase = ""
+				m.state.ErrorReason = ""
+				m.state.ErrorDetail = ""
+				m.persistLocked()
+				finalErr = err
+			} else {
+				m.state.State = v1.VirtualDesktopStateError
+				m.state.ErrorReason = "prepare_failed"
+				m.state.ErrorDetail = err.Error()
+				m.persistLocked()
+				finalErr = err
+			}
+		} else {
+			m.state.Progress = 100
+			m.state.ProgressPhase = "ready"
+			if m.state.State == v1.VirtualDesktopStatePreparing {
+				if stillRunning {
+					m.state.State = v1.VirtualDesktopStateRunning
+				} else {
+					m.state.State = idleStateFor(m.spec.Enabled)
+				}
+			}
+			m.persistLocked()
+		}
+		flight.state = m.state
+		flight.err = finalErr
 		m.mu.Unlock()
 	}()
 
-	err := backend.EnsurePrepared(prepCtx, spec, func(p Progress) {
-		m.mu.Lock()
-		m.state.State = v1.VirtualDesktopStatePreparing
-		m.state.Progress = clampPercent(p.Percent)
-		m.state.ProgressPhase = p.Phase
-		m.persistLocked()
-		m.mu.Unlock()
-		if onProgress != nil {
-			onProgress(p)
-		}
-	})
-
-	stillRunning := false
-	if prevState == v1.VirtualDesktopStateRunning && prevSnapshot.StreamPort > 0 {
-		probeCtx, probeCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		stillRunning = backend.IsRunning(probeCtx, prevSnapshot)
-		probeCancel()
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.state.PreparingPID = 0
-	if err != nil {
-		if errors.Is(err, context.Canceled) || prepCtx.Err() != nil {
-			if stillRunning {
-				m.state.State = v1.VirtualDesktopStateRunning
-			} else {
-				m.state.State = idleStateFor(m.spec.Enabled)
-			}
-			m.state.Progress = 0
-			m.state.ProgressPhase = ""
-			m.state.ErrorReason = ""
-			m.state.ErrorDetail = ""
-			m.persistLocked()
-			return m.state, context.Canceled
-		}
-		if stillRunning {
-			m.state.State = v1.VirtualDesktopStateRunning
-			m.state.Progress = 0
-			m.state.ProgressPhase = ""
-			m.state.ErrorReason = ""
-			m.state.ErrorDetail = ""
-			m.persistLocked()
-			return m.state, err
-		}
-		m.state.State = v1.VirtualDesktopStateError
-		m.state.ErrorReason = "prepare_failed"
-		m.state.ErrorDetail = err.Error()
-		m.persistLocked()
-		return m.state, err
-	}
-	m.state.Progress = 100
-	m.state.ProgressPhase = "ready"
-	if m.state.State == v1.VirtualDesktopStatePreparing {
-		if stillRunning {
-			m.state.State = v1.VirtualDesktopStateRunning
-		} else {
-			m.state.State = idleStateFor(m.spec.Enabled)
-		}
-	}
-	m.persistLocked()
-	return m.state, nil
+	return flight, State{}, nil
 }
 
 // CancelPrepare aborts any in-flight runtime or image download.
@@ -315,6 +365,10 @@ func (m *Manager) CancelPrepare() bool {
 // Setup runs automated host prerequisite setup or repair (such as installing, upgrading, starting,
 // or fixing Docker on Windows) and emits cancelable progress updates.
 func (m *Manager) Setup(ctx context.Context, onProgress func(Progress)) (State, error) {
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	defer m.releaseOp()
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
@@ -326,9 +380,6 @@ func (m *Manager) Setup(ctx context.Context, onProgress func(Progress)) (State, 
 		st := m.state
 		m.mu.Unlock()
 		return st, fmt.Errorf("automatic setup is unavailable for this platform")
-	}
-	if m.prepareCancel != nil {
-		m.prepareCancel()
 	}
 	setupCtx, cancel := context.WithCancel(ctx)
 	m.prepareCancel = cancel
@@ -460,6 +511,14 @@ func (m *Manager) Start(ctx context.Context, workspaceOverride string, onProgres
 
 // StartWithOptions prepares (optionally forcing an image pull) and launches the isolated Linux desktop.
 func (m *Manager) StartWithOptions(ctx context.Context, workspaceOverride string, opts PrepareOptions, onProgress func(Progress)) (State, error) {
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	defer m.releaseOp()
+	return m.startLockedOp(ctx, workspaceOverride, opts, onProgress)
+}
+
+func (m *Manager) startLockedOp(ctx context.Context, workspaceOverride string, opts PrepareOptions, onProgress func(Progress)) (State, error) {
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
@@ -496,7 +555,7 @@ func (m *Manager) StartWithOptions(ctx context.Context, workspaceOverride string
 	mount := m.resolveMount(spec, workspaceOverride)
 	m.mu.Unlock()
 
-	if _, err := m.PrepareWithOptions(ctx, opts, onProgress); err != nil {
+	if _, err := m.prepareLockedOp(ctx, opts, onProgress); err != nil {
 		return m.Status(ctx), err
 	}
 
@@ -551,6 +610,14 @@ func (m *Manager) StartWithOptions(ctx context.Context, workspaceOverride string
 // Stop puts the virtual desktop to sleep (or off when disabled) while preserving persistent user data.
 func (m *Manager) Stop(ctx context.Context) (State, error) {
 	m.CancelPrepare()
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	defer m.releaseOp()
+	return m.stopLockedOp(ctx)
+}
+
+func (m *Manager) stopLockedOp(ctx context.Context) (State, error) {
 	m.refreshConfig()
 	m.mu.Lock()
 	m.syncPersistedStateLocked()
@@ -583,6 +650,10 @@ func (m *Manager) Restart(ctx context.Context, workspaceOverride string, onProgr
 // RestartWithOptions pulls the target image first when force-pulling or switching images so a failed
 // pull does not disrupt a running desktop, then recreates the container while preserving user data.
 func (m *Manager) RestartWithOptions(ctx context.Context, workspaceOverride string, opts PrepareOptions, onProgress func(Progress)) (State, error) {
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	defer m.releaseOp()
 	m.refreshConfig()
 	m.mu.Lock()
 	m.syncPersistedStateLocked()
@@ -591,19 +662,23 @@ func (m *Manager) RestartWithOptions(ctx context.Context, workspaceOverride stri
 	m.mu.Unlock()
 
 	if enabled && (opts.ForcePull || imageChanged) {
-		if _, err := m.PrepareWithOptions(ctx, opts, onProgress); err != nil {
+		if _, err := m.prepareLockedOp(ctx, opts, onProgress); err != nil {
 			return m.Status(ctx), err
 		}
 	}
-	if _, err := m.Stop(ctx); err != nil {
+	if _, err := m.stopLockedOp(ctx); err != nil {
 		m.logger.Warn("vdesktop_stop_before_restart_failed", "error", err.Error())
 	}
-	return m.StartWithOptions(ctx, workspaceOverride, PrepareOptions{}, onProgress)
+	return m.startLockedOp(ctx, workspaceOverride, PrepareOptions{}, onProgress)
 }
 
 // Reset stops the virtual desktop and wipes its persistent home volume/directory.
 func (m *Manager) Reset(ctx context.Context) (State, error) {
 	m.CancelPrepare()
+	if err := m.acquireOp(ctx); err != nil {
+		return m.Status(context.Background()), err
+	}
+	defer m.releaseOp()
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()

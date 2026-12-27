@@ -23,7 +23,7 @@ func (e *ConfigPathError) Error() string {
 	return "cannot determine CLI config path: " + e.Reason + " (use --config or PODGENTS_CLI_CONFIG)"
 }
 
-// ConfigPath resolves PODGENTS_CLI_CONFIG > XDG_CONFIG_HOME > HOME.
+// ConfigPath resolves PODGENTS_CLI_CONFIG > XDG_CONFIG_HOME > HOME > USERPROFILE.
 func ConfigPath(env func(string) string) (string, error) {
 	if env != nil {
 		if value := strings.TrimSpace(env("PODGENTS_CLI_CONFIG")); value != "" {
@@ -34,6 +34,9 @@ func ConfigPath(env func(string) string) (string, error) {
 		}
 		if home := strings.TrimSpace(env("HOME")); home != "" {
 			return filepath.Join(home, ".config", "podgents", "cli.json"), nil
+		}
+		if profile := strings.TrimSpace(env("USERPROFILE")); profile != "" {
+			return filepath.Join(profile, ".config", "podgents", "cli.json"), nil
 		}
 		return "", &ConfigPathError{Reason: "HOME is not set"}
 	}
