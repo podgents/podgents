@@ -29,6 +29,15 @@ func (s *Server) replayTopicReceipt(w http.ResponseWriter, r *http.Request, stat
 			s.fail(w, r, codeInternal, nil)
 			return true
 		}
+		actor := topicActor(principal)
+		if actor.Kind != "user" {
+			s.fail(w, r, codeForbidden, map[string]any{"reason": "human_only"})
+			return true
+		}
+		if item.AuthorKind != "user" || actor.ID == "" || actor.ID != item.AuthorID {
+			s.fail(w, r, codeForbidden, map[string]any{"reason": "not_message_author"})
+			return true
+		}
 		item.Body, item.Blocks, item.Meta, item.Interactions = "", nil, nil, nil
 		item.Mentions, item.Attachments = []string{}, []topic.Attachment{}
 		s.respondJSON(w, r, status, item)

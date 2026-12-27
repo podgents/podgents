@@ -171,16 +171,29 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	}
 
 	// Owner withdraws unread Message 2 -> succeeds, removes from ListMessages, cancels work item and run_input.
-	withdraw := func() response {
-		return env.requestWithHeaders(http.MethodPost, messages+"/"+msg2ID+"/withdraw", ownerToken, nil, map[string]string{"Idempotency-Key": "withdraw-follow-up"})
+	withdraw := func(token string) response {
+		return env.requestWithHeaders(http.MethodPost, messages+"/"+msg2ID+"/withdraw", token, nil, map[string]string{"Idempotency-Key": "withdraw-follow-up"})
 	}
-	withdraw2 := withdraw()
+	withdraw2 := withdraw(ownerToken)
 	expectStatus(t, withdraw2, http.StatusOK, "withdraw unread message")
 	if str(withdraw2.body, "withdrawn_at") == "" {
 		t.Fatalf("withdrawn_at must be populated: %v", withdraw2.body)
 	}
-	cachedWithdrawal := withdraw()
+	for caller, token := range map[string]string{
+		"another member":     otherToken,
+		"the author's agent": str(lease1, "run_token"),
+	} {
+		denied := withdraw(token)
+		expectStatus(t, denied, http.StatusForbidden, "replay withdrawal as "+caller)
+		if strings.Contains(string(denied.raw), "client_message_id") {
+			t.Fatalf("withdrawal replay disclosed the author's client ID to %s", caller)
+		}
+	}
+	cachedWithdrawal := withdraw(ownerToken)
 	expectStatus(t, cachedWithdrawal, http.StatusOK, "replay withdrawal")
+	if cachedWithdrawal.headers.Get("Idempotent-Replay") != "true" {
+		t.Fatal("expected the author's cached withdrawal receipt")
+	}
 	if str(cachedWithdrawal.body, "id") != msg2ID || str(cachedWithdrawal.body, "body") != "" {
 		t.Fatal("unexpected cached withdrawal")
 	}
