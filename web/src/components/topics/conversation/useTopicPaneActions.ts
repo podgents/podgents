@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
@@ -52,7 +52,16 @@ export function useTopicPaneActions({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ topicId: string; text: string; seq: number } | null>(null);
+  const activeTopicIdRef = useRef<string | null>(topic?.id ?? null);
+  activeTopicIdRef.current = topic?.id ?? null;
+
+  useEffect(() => {
+    setSending(false);
+    setSendError(null);
+    setWithdrawingMessageId(null);
+    setRestoreDraftRequest(null);
+  }, [topic?.id]);
   const [cancellingAll, setCancellingAll] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -67,6 +76,7 @@ export function useTopicPaneActions({
 
   const send = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
+      const originTopicId = topic?.id ?? null;
       setSending(true);
       setSendError(null);
       try {
@@ -76,48 +86,63 @@ export function useTopicPaneActions({
           replyToMessageId,
           deliveryMode,
         });
+        onTopicMutated?.();
+        if (activeTopicIdRef.current !== originTopicId) {
+          return false;
+        }
         attachmentDraft.reset();
         if (deliveryMode === "interrupt") {
           void conversation.actions.sync("delta");
         }
-        onTopicMutated?.();
         return true;
       } catch (error) {
-        setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+        if (activeTopicIdRef.current === originTopicId) {
+          setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+        }
         return false;
       } finally {
-        setSending(false);
+        if (activeTopicIdRef.current === originTopicId) {
+          setSending(false);
+        }
       }
     },
-    [conversation.actions, attachmentDraft, onTopicMutated, t],
+    [topic?.id, conversation.actions, attachmentDraft, onTopicMutated, t],
   );
 
   const withdrawUserMessage = useCallback(
     async (message: Message) => {
       if (withdrawingMessageId) return;
+      const originTopicId = topic?.id ?? null;
       setWithdrawingMessageId(message.id);
       try {
         await conversation.actions.withdraw(message.id);
+        onTopicMutated?.();
+        if (!originTopicId || activeTopicIdRef.current !== originTopicId) {
+          return;
+        }
         topicDecisions.reload();
-        if (topic && !readDraft(topic.id).trim() && !readDraftQuote(topic.id) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
-          enqueueDraftQuote(topic.id, {
+        if (!readDraft(originTopicId).trim() && !readDraftQuote(originTopicId) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+          enqueueDraftQuote(originTopicId, {
             messageId: message.quote.message_id,
             sequence: message.quote.sequence,
             verified: false,
           });
         }
         if (message.body?.trim()) {
-          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+          setRestoreDraftRequest((prev) => ({ topicId: originTopicId, text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
         }
-        onTopicMutated?.();
       } catch (error) {
-        toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
-        void conversation.actions.sync("delta");
+        if (activeTopicIdRef.current === originTopicId) {
+          toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
+          void conversation.actions.sync("delta");
+        }
       } finally {
-        setWithdrawingMessageId(null);
+        if (activeTopicIdRef.current === originTopicId) {
+          setWithdrawingMessageId(null);
+        }
       }
     },
-    [withdrawingMessageId, conversation.actions, topicDecisions.reload, topic, onTopicMutated, toast, t],
+    [withdrawingMessageId, conversation.actions, topicDecisions.reload, topic?.id, onTopicMutated, toast, t],
   );
 
   const cancelAll = useCallback(async () => {

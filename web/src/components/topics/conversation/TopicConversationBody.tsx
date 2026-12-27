@@ -77,7 +77,7 @@ export interface TopicConversationBodyProps {
   sendError: string | null;
   attachments: DraftAttachment[];
   topicResources: TopicResource[];
-  restoreDraftRequest: { text: string; seq: number } | null;
+  restoreDraftRequest: { topicId?: string; text: string; seq: number } | null;
   renderSystemNote?: (message: Message) => ReactNode;
   unanchoredActiveTakeovers: BotTakeover[];
   canOpenTakeoverScreen: (takeover: BotTakeover) => boolean;

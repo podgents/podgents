@@ -76,8 +76,8 @@ export interface ComposerProps {
   onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => void | Promise<boolean>
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
   canInterrupt?: (mentions: string[]) => boolean
-  /** Restores withdrawn text into the composer when it is currently empty. */
-  restoreDraftRequest?: { text: string; seq: number } | null
+  /** Restores withdrawn text into the composer when it is currently empty and matches the active draft topic. */
+  restoreDraftRequest?: { topicId?: string; text: string; seq: number } | null
   onOpenSubtopic: () => void
   /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
   compact?: boolean
@@ -161,6 +161,8 @@ export function Composer({
   const popoverInteractingRef = useRef(false)
   const quoteRef = useRef<DraftQuote | null>(quote)
   quoteRef.current = quote
+  const draftIdRef = useRef(draftId)
+  draftIdRef.current = draftId
   const quoteVersionRef = useRef(0)
   const directoryRef = useRef(directory)
   directoryRef.current = directory
@@ -314,13 +316,14 @@ export function Composer({
   const lastRestoreSeqRef = useRef<number>(0)
   useEffect(() => {
     if (!restoreDraftRequest || restoreDraftRequest.seq === lastRestoreSeqRef.current) return
+    if (restoreDraftRequest.topicId && draftId && restoreDraftRequest.topicId !== draftId) return
     lastRestoreSeqRef.current = restoreDraftRequest.seq
     const current = (editorRef.current?.getMarkdown() ?? "").trim()
     if (current.length > 0 || !restoreDraftRequest.text.trim()) return
     editorRef.current?.setMarkdown(restoreDraftRequest.text, restoreDraftRequest.text.length)
     change(restoreDraftRequest.text)
     editorRef.current?.focus()
-  }, [restoreDraftRequest, change])
+  }, [restoreDraftRequest, draftId, change])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
@@ -382,6 +385,7 @@ export function Composer({
     if (!canSend) return
     // The body is already Markdown with references (attachments in place); send it as is.
     const body = editorRef.current?.getMarkdown() ?? value
+    const sentDraftId = draftId
     const replyToId = quoteRef.current?.verified ? quoteRef.current.messageId : undefined
     const sentQuoteVersion = quoteVersionRef.current
     const result = replyToId
@@ -391,6 +395,8 @@ export function Composer({
         : onSend(body, mentionsInText)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
+    // Discard stale receipt if the user switched to another topic draft while awaiting.
+    if (draftIdRef.current !== sentDraftId) return
     const textUnchanged = (editorRef.current?.getMarkdown() ?? "") === body
     const quoteUnchanged =
       Boolean(replyToId) &&

@@ -78,7 +78,9 @@ export function useTopicCardActions({
   const [busyAction, setBusyAction] = useState(false);
   const [startingSubtopic, setStartingSubtopic] = useState(false);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ topicId: string; text: string; seq: number } | null>(null);
+  const activeTopicIdRef = useRef(topic.id);
+  activeTopicIdRef.current = topic.id;
   const titleCancelled = useRef(false);
 
   const patchTopic = useCallback(
@@ -136,6 +138,7 @@ export function useTopicCardActions({
   const resetAttachmentDraft = attachmentDraft.reset;
   const sendMessage = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
+      const originTopicId = topic.id;
       acknowledge();
       setSending(true);
       setSendError(null);
@@ -146,31 +149,43 @@ export function useTopicCardActions({
           replyToMessageId,
           deliveryMode,
         });
+        onTopicUpdated();
+        if (activeTopicIdRef.current !== originTopicId) {
+          return false;
+        }
         resetAttachmentDraft();
         if (deliveryMode === "interrupt") {
           void conversation.actions.sync("delta");
         }
-        onTopicUpdated();
         return true;
       } catch (error) {
-        setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+        if (activeTopicIdRef.current === originTopicId) {
+          setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+        }
         return false;
       } finally {
-        setSending(false);
+        if (activeTopicIdRef.current === originTopicId) {
+          setSending(false);
+        }
       }
     },
-    [acknowledge, conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
+    [topic.id, acknowledge, conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
   );
 
   const withdrawUserMessage = useCallback(
     async (message: Message) => {
       if (withdrawingMessageId) return;
+      const originTopicId = topic.id;
       setWithdrawingMessageId(message.id);
       try {
         await conversation.actions.withdraw(message.id);
-        if (!readDraft(topic.id).trim() && !readDraftQuote(topic.id) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+        onTopicUpdated();
+        if (activeTopicIdRef.current !== originTopicId) {
+          return;
+        }
+        if (!readDraft(originTopicId).trim() && !readDraftQuote(originTopicId) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
           setComposerActive(true);
-          enqueueDraftQuote(topic.id, {
+          enqueueDraftQuote(originTopicId, {
             messageId: message.quote.message_id,
             sequence: message.quote.sequence,
             verified: false,
@@ -178,14 +193,17 @@ export function useTopicCardActions({
         }
         if (message.body?.trim()) {
           setComposerActive(true);
-          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+          setRestoreDraftRequest((prev) => ({ topicId: originTopicId, text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
         }
-        onTopicUpdated();
       } catch (error) {
-        toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
-        void conversation.actions.sync("delta");
+        if (activeTopicIdRef.current === originTopicId) {
+          toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
+          void conversation.actions.sync("delta");
+        }
       } finally {
-        setWithdrawingMessageId(null);
+        if (activeTopicIdRef.current === originTopicId) {
+          setWithdrawingMessageId(null);
+        }
       }
     },
     [withdrawingMessageId, conversation.actions, topic.id, setComposerActive, onTopicUpdated, toast, t],

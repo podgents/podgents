@@ -43,8 +43,8 @@ const EMPTY_CONV = { topic: null as conv.Topic | null, messages: [] as conv.Mess
 
 export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null }) {
   const [st, setSt] = useState(EMPTY_CONV);
-  const rt = useRef({ msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), withdrawn: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
-  rt.current.msgs = st.messages; rt.current.runs = st.runs;
+  const rt = useRef({ topicId: topicId as string | null, msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), withdrawn: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
+  rt.current.topicId = topicId; rt.current.msgs = st.messages; rt.current.runs = st.runs;
   const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>) => {
     const clean = rt.current.withdrawn.size ? applyWithdrawn(next, rt.current.withdrawn) : next;
     rt.current.msgs = clean;
@@ -58,19 +58,20 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   }, [config.baseUrl, config.workspaceId, config.token]);
 
   const sync = useCallback(async (mode: "full" | "delta" = "delta") => {
-    if (!isCatalogReady(config) || !topicId) return;
+    if (!isCatalogReady(config) || !topicId || topicId !== rt.current.topicId) return;
     const gen = rt.current.gen; rt.current.inFlight += 1;
     try {
       const nextTopic = await conv.getTopic(config, topicId), windowed = mode === "full" || !rt.current.msgs.length;
+      if (gen !== rt.current.gen || topicId !== rt.current.topicId) return;
       let incoming: conv.Message[] = [], more = false;
       if (windowed) incoming = (await conv.listMessages(config, topicId, { afterSequence: Math.max(0, nextTopic.watermark - PAGE), limit: PAGE })).items;
       else for (let p = 0, cur = maxSeq(rt.current.msgs); p < MAX_PAGES; p++) { const r = await conv.listMessages(config, topicId, { afterSequence: cur, limit: PAGE }); incoming = incoming.concat(r.items); const last = maxSeq(r.items); more = r.has_more && last > cur; if (!more) break; cur = last; }
       const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
-      const operations = await loadOps(runs); if (gen !== rt.current.gen) return;
+      const operations = await loadOps(runs); if (gen !== rt.current.gen || topicId !== rt.current.topicId) return;
       const messages = windowed ? mergeMsgs([], incoming) : mergeMsgs(rt.current.msgs, incoming);
       setMsgs(messages, { topic: nextTopic, hasEarlier: (messages[0]?.sequence ?? 0) > 1, workItems, runs, operations, failure: null });
-      if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen) void rt.current.sync?.("delta"); }, 0); }
-    } catch (err) { if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) })); } finally { rt.current.inFlight -= 1; }
+      if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen && topicId === rt.current.topicId) void rt.current.sync?.("delta"); }, 0); }
+    } catch (err) { if (gen === rt.current.gen && topicId === rt.current.topicId) setSt((p) => ({ ...p, failure: asFail(err) })); } finally { rt.current.inFlight -= 1; }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, loadOps, setMsgs]);
   rt.current.sync = sync;
 
@@ -82,23 +83,23 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
 
   const loadEarlier = useCallback(async () => {
     const oldest = rt.current.msgs[0]?.sequence ?? 0;
-    if (!isCatalogReady(config) || !topicId || rt.current.earlier || !rt.current.msgs.length) return;
+    if (!isCatalogReady(config) || !topicId || topicId !== rt.current.topicId || rt.current.earlier || !rt.current.msgs.length) return;
     if (oldest <= 1) { setSt((p) => ({ ...p, hasEarlier: false })); return; }
     await runEarlier(async (gen) => {
       const page = await conv.listMessages(config, topicId, { afterSequence: Math.max(0, oldest - 1 - PAGE), limit: PAGE });
-      if (gen === rt.current.gen) { const msgs = mergeMsgs(rt.current.msgs, page.items); setMsgs(msgs, { hasEarlier: (msgs[0]?.sequence ?? 0) > 1, failure: null }); }
+      if (gen === rt.current.gen && topicId === rt.current.topicId) { const msgs = mergeMsgs(rt.current.msgs, page.items); setMsgs(msgs, { hasEarlier: (msgs[0]?.sequence ?? 0) > 1, failure: null }); }
     }, undefined);
   }, [config.baseUrl, config.workspaceId, config.token, topicId, runEarlier, setMsgs]);
 
   const loadUntilSequence = useCallback(async (target: number): Promise<boolean> => {
     const cur = rt.current.msgs;
-    if (!isCatalogReady(config) || !topicId || target <= 0) return false;
+    if (!isCatalogReady(config) || !topicId || topicId !== rt.current.topicId || target <= 0) return false;
     if (cur.some((x) => x.sequence === target)) return true;
     if (cur.length && (cur[0]?.sequence ?? 0) <= target) return false;
     return runEarlier(async (gen) => {
       for (let cursor = (rt.current.msgs[0]?.sequence ?? 0) - 1; cursor >= target;) {
         const after = Math.max(target - 1, cursor - 200), page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: cursor, limit: 200 });
-        if (gen !== rt.current.gen) return false;
+        if (gen !== rt.current.gen || topicId !== rt.current.topicId) return false;
         if (page.items.length) { const m = mergeMsgs(rt.current.msgs, page.items); setMsgs(m, { hasEarlier: after > 0 && (m[0]?.sequence ?? 0) > 1 }); } else if (after === 0) setSt((p) => ({ ...p, hasEarlier: false }));
         if (rt.current.msgs.some((x) => x.sequence === target)) return true;
         if (after <= target - 1 || after <= 0) break; cursor = after;
@@ -149,7 +150,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
     const gen = rt.current.gen;
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, reply_to_message_id: o?.replyToMessageId, delivery_mode: o?.deliveryMode });
-    if (gen === rt.current.gen) setMsgs(mergeMsgs(rt.current.msgs, [msg]));
+    if (gen === rt.current.gen && topicId === rt.current.topicId) setMsgs(mergeMsgs(rt.current.msgs, [msg]));
     return msg;
   }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const withdraw = useCallback(async (id: string) => {
@@ -157,7 +158,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     const gen = rt.current.gen;
     const w = await conv.withdrawMessage(config, topicId, id);
     clearDraftQuoteIfMatch(topicId, id);
-    if (gen === rt.current.gen) {
+    if (gen === rt.current.gen && topicId === rt.current.topicId) {
       rt.current.withdrawn.add(id);
       setMsgs(rt.current.msgs);
       void rt.current.sync?.("delta");
@@ -168,7 +169,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!isCatalogReady(config) || !topicId) return null;
     const gen = rt.current.gen;
     const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
-    if (gen === rt.current.gen) {
+    if (gen === rt.current.gen && topicId === rt.current.topicId) {
       setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
       void rt.current.sync?.("delta");
     }

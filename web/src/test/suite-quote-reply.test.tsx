@@ -521,6 +521,134 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     expect(result.current.messages.map((m) => m.sequence)).toEqual([2]);
   });
 
+  it("ignores stale interrupt-send sync and withdraw draft restore after switching topics in split view", async () => {
+    let resolvePost!: (m: Message) => void;
+    let resolveWithdraw!: (m: Message) => void;
+    const resetAttachments = vi.fn();
+    const reloadDecisions = vi.fn();
+
+    const topic1 = makeTopic({ id: "t1", title: "Topic A", watermark: 10 });
+    const topic2 = makeTopic({ id: "t2", title: "Topic B", watermark: 2 });
+    const t1Msg = makeMessage({
+      id: "t1-m10",
+      topic_id: "t1",
+      sequence: 10,
+      body: "Withdrawn body from t1",
+      quote: {
+        message_id: "t1-m1",
+        sequence: 1,
+        author_kind: "user",
+        author_id: "u1",
+        author_name: "Alice",
+        excerpt: "Private quote from t1",
+      },
+    });
+    const t2Msg = makeMessage({ id: "t2-m2", topic_id: "t2", sequence: 2, body: "Topic B message" });
+
+    mocks.getTopic.mockImplementation(async (_cfg: unknown, tid: string) => (tid === "t1" ? topic1 : topic2));
+    mocks.listMessages.mockImplementation(async (_cfg: unknown, tid: string) =>
+      tid === "t1"
+        ? { items: [t1Msg], after_sequence: 10, has_more: false }
+        : { items: [t2Msg], after_sequence: 2, has_more: false },
+    );
+    mocks.postMessage.mockImplementation(
+      () =>
+        new Promise<Message>((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+    mocks.withdrawMessage.mockImplementation(
+      () =>
+        new Promise<Message>((resolve) => {
+          resolveWithdraw = resolve;
+        }),
+    );
+
+    const stream = { events: [] as ReturnType<typeof makeEnvelope>[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+    const latest: {
+      conv?: ReturnType<typeof useConversation>;
+      actions?: ReturnType<typeof useTopicPaneActions>;
+    } = {};
+
+    function SplitSwitchHarness({ activeTopicId }: { activeTopicId: string }) {
+      const conv = useConversation(TEST_CONFIG, activeTopicId, stream);
+      const actions = useTopicPaneActions({
+        config: TEST_CONFIG,
+        topic: conv.topic,
+        activeRuns: [],
+        workStates: [],
+        conversation: conv,
+        attachmentDraft: { items: [], reset: resetAttachments } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
+        topicDecisions: { reload: reloadDecisions } as unknown as Parameters<typeof useTopicPaneActions>[0]["topicDecisions"],
+      });
+      latest.conv = conv;
+      latest.actions = actions;
+      return (
+        <Composer
+          config={TEST_CONFIG}
+          topicId={activeTopicId}
+          directory={directory}
+          presence={new Map()}
+          sending={actions.sending}
+          failure={actions.sendError}
+          attachments={[]}
+          onUpload={async () => undefined}
+          onRemoveAttachment={noop}
+          draftId={activeTopicId}
+          onSend={actions.send}
+          restoreDraftRequest={actions.restoreDraftRequest}
+          onOpenSubtopic={noop}
+        />
+      );
+    }
+
+    const { rerender } = renderApp(<SplitSwitchHarness activeTopicId="t1" />, { locale: "en", withSession: false });
+    await waitFor(() => {
+      expect(latest.conv?.topic?.id).toBe("t1");
+      expect(latest.conv?.messages.map((m) => m.id)).toEqual(["t1-m10"]);
+    });
+
+    // 1. Trigger interrupt-mode quoted send AND withdraw on t1, then switch to t2 before either settles.
+    let sendPromise!: Promise<boolean>;
+    let withdrawPromise!: Promise<void>;
+    act(() => {
+      sendPromise = latest.actions!.send("Urgent follow-up on t1", [], "interrupt", "t1-m1");
+      withdrawPromise = latest.actions!.withdrawUserMessage(t1Msg);
+    });
+
+    rerender(<SplitSwitchHarness activeTopicId="t2" />);
+    await waitFor(() => {
+      expect(latest.conv?.topic?.id).toBe("t2");
+      expect(latest.conv?.messages.map((m) => m.id)).toEqual(["t2-m2"]);
+    });
+
+    const listCallsBeforeResolve = mocks.listMessages.mock.calls.filter((c) => c[1] === "t1").length;
+
+    // 2. Resolve both stale t1 mutations after t2 is active.
+    await act(async () => {
+      resolvePost(
+        makeMessage({
+          id: "t1-m11",
+          topic_id: "t1",
+          sequence: 11,
+          body: "Urgent follow-up on t1",
+          quote: { message_id: "t1-m1", sequence: 1, author_name: "Alice", excerpt: "Private quote from t1" },
+        }),
+      );
+      resolveWithdraw(t1Msg);
+      await Promise.all([sendPromise, withdrawPromise]);
+    });
+
+    // t1's interrupt sync must NOT fire or mix t1 messages/quotes into t2; t2's empty draft must stay empty.
+    expect(mocks.listMessages.mock.calls.filter((c) => c[1] === "t1").length).toBe(listCallsBeforeResolve);
+    expect(latest.conv?.messages.map((m) => m.id)).toEqual(["t2-m2"]);
+    expect(resetAttachments).not.toHaveBeenCalled();
+    expect(reloadDecisions).not.toHaveBeenCalled();
+    expect(readDraft("t2")).toBe("");
+    expect(readDraftQuote("t2")).toBeNull();
+    expect(screen.queryByText("Withdrawn body from t1")).not.toBeInTheDocument();
+  });
+
   it("renders quote action for both human and agent messages, unified action menu, and redacted quote states", () => {
     const onQuoteReply = vi.fn();
     const onJumpToQuote = vi.fn();
