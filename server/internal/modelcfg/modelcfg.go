@@ -131,7 +131,7 @@ func (s *Service) Get(ctx context.Context, workspaceID string) (View, error) {
 }
 
 // Resolve returns the configuration with the decrypted key for execution injection.
-func (s *Service) Resolve(ctx context.Context, workspaceID string) (Resolved, error) {
+func (s *Service) Resolve(ctx context.Context, q sqlkit.Querier, workspaceID string) (Resolved, error) {
 	var (
 		resolved  Resolved
 		modelsRaw []byte
@@ -139,7 +139,7 @@ func (s *Service) Resolve(ctx context.Context, workspaceID string) (Resolved, er
 		cipher    []byte
 		clearedAt *time.Time
 	)
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT m.base_url, m.api, m.models, m.default_model, m.secret_id::text, s.ciphertext, s.cleared_at
 		FROM workspace_model_services m
 		LEFT JOIN secrets s ON s.id = m.secret_id

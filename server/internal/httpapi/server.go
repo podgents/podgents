@@ -118,6 +118,9 @@ type Server struct {
 	ObserveModeCheck        func(ctx context.Context, workspaceID, runID, topicID string) (bool, error)
 	Now                     func() time.Time
 
+	streams     context.Context
+	stopStreams context.CancelFunc
+
 	agentRules          map[string]agentRule
 	desktopReleasesOnce sync.Once
 	desktopReleases     *desktopReleaseResolver
@@ -136,15 +139,18 @@ func New(cfg config.Config, journal events.Journal, hub *events.Hub, resolver au
 	if logger == nil {
 		logger = slog.Default()
 	}
+	streams, stopStreams := context.WithCancel(context.Background())
 	srv := &Server{
-		Config:    cfg,
-		Journal:   journal,
-		Hub:       hub,
-		Resolver:  resolver,
-		Logger:    logger,
-		StartedAt: time.Now().UTC(),
-		shellWeb:  newShellWebHub(),
-		stageWeb:  newBotStageWebHub(),
+		streams:     streams,
+		stopStreams: stopStreams,
+		Config:      cfg,
+		Journal:     journal,
+		Hub:         hub,
+		Resolver:    resolver,
+		Logger:      logger,
+		StartedAt:   time.Now().UTC(),
+		shellWeb:    newShellWebHub(),
+		stageWeb:    newBotStageWebHub(),
 	}
 	srv.BotStage = botstage.New(botstage.Options{
 		Now:               srv.now,

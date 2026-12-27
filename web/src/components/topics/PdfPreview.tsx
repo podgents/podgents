@@ -87,7 +87,7 @@ export default function PdfPreview({ url, name }: { url: string; name: string })
       ref={frameRef}
       role="region"
       aria-label={t("chat.attachmentPreview", { name })}
-      className="flex h-[min(64vh,640px)] w-full flex-col overflow-hidden rounded-[10px] border border-line bg-surface"
+      className="flex h-[min(64dvh,640px)] w-full flex-col overflow-hidden rounded-[10px] border border-line bg-surface"
     >
       <div className="flex flex-none items-center gap-0.5 border-b border-line-soft bg-surface px-2 py-1.5">
         <Button

@@ -61,7 +61,7 @@ func (s *Service) probeKey(ctx context.Context, workspaceID, fromForm string) (s
 	if workspaceID == "" {
 		return "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "api_key", "reason": "required"})
 	}
-	resolved, err := s.Resolve(ctx, workspaceID)
+	resolved, err := s.Resolve(ctx, s.pool, workspaceID)
 	if err != nil || strings.TrimSpace(resolved.APIKey) == "" {
 		return "", v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "api_key", "reason": "required"})
 	}

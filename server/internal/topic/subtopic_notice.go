@@ -308,7 +308,7 @@ func (s *Service) noticeTargetVisible(ctx context.Context, q sqlkit.Querier, chi
 		if !brief.Enabled || brief.Deleted {
 			return false, nil
 		}
-		return s.canUse(ctx, parent.WorkspaceID, id, child.CreatedBy, brief.CreatedBy == child.CreatedBy)
+		return s.canUse(ctx, q, parent.WorkspaceID, id, child.CreatedBy, brief.CreatedBy == child.CreatedBy)
 	default:
 		return false, nil
 	}

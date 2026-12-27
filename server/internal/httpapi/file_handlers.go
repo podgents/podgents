@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
@@ -27,8 +28,19 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// The default 64 MiB limit can take minutes to transfer on a slow uplink.
+	// Keep a finite deadline and never shorten a longer server allowance.
+	const uploadTimeout = 15 * time.Minute
+	if timeout := s.Config.HTTP.ReadTimeout; timeout > 0 && timeout < uploadTimeout {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTimeout))
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.Config.Limits.MaxUploadBytes+(1<<20))
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
+	err := r.ParseMultipartForm(8 << 20)
+	if r.MultipartForm != nil {
+		// Middleware copies the request; net/http cannot see this form on the original.
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+	if err != nil {
 		s.fail(w, r, codeInvalidArgument, map[string]any{"field": "file", "reason": "invalid_multipart"})
 		return
 	}

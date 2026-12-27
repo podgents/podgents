@@ -15,13 +15,14 @@ import (
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/pgtest"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/store"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
 type retryFixtureUsage struct{}
 
-func (retryFixtureUsage) CheckUsage(context.Context, string, string, string, bool) (authz.Decision, error) {
+func (retryFixtureUsage) CheckUsageWith(context.Context, sqlkit.Querier, string, string, string, bool) (authz.Decision, error) {
 	return authz.Decision{Allowed: true}, nil
 }
 
@@ -85,7 +86,7 @@ func newRetryFixture(t *testing.T, name string) *retryFixture {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	f.pub = &events.Publisher{Journal: db, Hub: events.NewHub()}
+	f.pub = &events.Publisher{Journal: db, Hub: events.NewHub(), SyncObservers: true}
 	topics := topic.New(pool, retryFixtureUsage{}, f.pub, topic.Options{Logger: logger})
 	f.pub.Observers = append(f.pub.Observers, topic.NewRunNoticeObserver(topics, logger))
 	f.runs = New(pool, topics, nil, f.pub, Options{
