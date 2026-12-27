@@ -258,15 +258,15 @@ export function useTopicReadingProgress({
     (snapshot: VisibleReadSnapshot) => {
       if (!topic || searching || searchingRef.current || snapshot.maxVisibleSequence <= 0) return;
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (explicitJumpToLatestRef.current && snapshot.userDriven && snapshot.scrollDirection === "up") {
+        cancelPendingJumpToLatest();
+        if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
+          farUnreadGateRef.current = true;
+        }
+        return;
+      }
       if (passive && (!snapshot.userDriven || !snapshot.didScroll || snapshot.scrollDirection !== "down")) return;
       if (explicitJumpToLatestRef.current) {
-        if (snapshot.userDriven && snapshot.scrollDirection === "up") {
-          cancelPendingJumpToLatest();
-          if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
-            farUnreadGateRef.current = true;
-          }
-          return;
-        }
         if (hasLater || !snapshot.reachedEnd) return;
         explicitJumpToLatestRef.current = false;
         farUnreadGateRef.current = false;

@@ -663,52 +663,61 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     });
     expect(tailHook.current.unread.getReadWatermark("t1")).toBe(10);
 
-    // Case B: in detached history [6..105] with seen=18, user clicks jump-to-latest then scrolls up while request is in flight.
-    const topic2 = makeTopic({ id: "t2", watermark: 250 });
-    const detached2 = makeMessages(6, 105, "t2");
-    let resolveJump!: (ok: boolean) => void;
-    let capturedSignal: AbortSignal | undefined;
-    const jumpToLatest = vi.fn(
-      (signal?: AbortSignal) => {
-        capturedSignal = signal;
-        return new Promise<boolean>((resolve) => {
-          resolveJump = resolve;
-        });
-      },
-    );
+    // Case B: in detached history [6..105] with seen=18, user clicks jump-to-latest then scrolls up while request is in flight (both active pane and passive card).
+    for (const passiveMode of [false, true]) {
+      const topicId = passiveMode ? "t2-card" : "t2";
+      window.localStorage.setItem(
+        "podgents.topicRead.ws-1|u1",
+        JSON.stringify({ seen: { t1: 10, [topicId]: 18 } }),
+      );
+      const topic2 = makeTopic({ id: topicId, watermark: 250 });
+      const detached2 = makeMessages(6, 105, topicId);
+      let resolveJump!: (ok: boolean) => void;
+      let capturedSignal: AbortSignal | undefined;
+      const jumpToLatest = vi.fn(
+        (signal?: AbortSignal) => {
+          capturedSignal = signal;
+          return new Promise<boolean>((resolve) => {
+            resolveJump = resolve;
+          });
+        },
+      );
 
-    const { result: detachedHook } = renderProgress({
-      topic: topic2,
-      messages: detached2,
-      loading: false,
-      searching: false,
-      hasEarlier: true,
-      hasLater: true,
-      jumpToLatest,
-    });
-    const nonceBefore = detachedHook.current.reading.scrollToEndNonce;
-
-    act(() => {
-      detachedHook.current.reading.handleJumpToLatest();
-      // User cancels by scrolling up while jumpToLatest is still in flight.
-      detachedHook.current.reading.handleVisibleReadProgress({
-        minVisibleSequence: 12,
-        maxVisibleSequence: 16,
-        userDriven: true,
-        didScroll: true,
-        reachedEnd: false,
-        scrollDirection: "up",
+      const { result: detachedHook, unmount } = renderProgress({
+        topic: topic2,
+        messages: detached2,
+        loading: false,
+        searching: false,
+        hasEarlier: true,
+        hasLater: true,
+        passive: passiveMode,
+        jumpToLatest,
       });
-    });
-    expect(capturedSignal?.aborted).toBe(true);
+      const nonceBefore = detachedHook.current.reading.scrollToEndNonce;
 
-    // Late resolve must NOT trigger deferred scrollToEnd or clear unread.
-    await act(async () => {
-      resolveJump(false);
-      await Promise.resolve();
-    });
-    expect(detachedHook.current.reading.scrollToEndNonce).toBe(nonceBefore);
-    expect(detachedHook.current.unread.getReadWatermark("t2")).toBe(18);
+      act(() => {
+        detachedHook.current.reading.handleJumpToLatest();
+        // User cancels by scrolling up while jumpToLatest is still in flight.
+        detachedHook.current.reading.handleVisibleReadProgress({
+          minVisibleSequence: 12,
+          maxVisibleSequence: 16,
+          userDriven: true,
+          didScroll: true,
+          reachedEnd: false,
+          scrollDirection: "up",
+        });
+      });
+      expect(capturedSignal?.aborted).toBe(true);
+
+      // Late resolve must NOT trigger deferred scrollToEnd or clear unread.
+      await act(async () => {
+        resolveJump(false);
+        await Promise.resolve();
+      });
+      expect(detachedHook.current.reading.scrollToEndNonce).toBe(nonceBefore);
+      expect(detachedHook.current.unread.getReadWatermark(topicId)).toBe(18);
+      unmount();
+    }
   });
 
   it("does not enter a render loop when card and drawer observe stale and fresh watermarks for the same topic", () => {
