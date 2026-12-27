@@ -7,13 +7,13 @@ import { installFetchMock, jsonResponse } from "./harness";
 afterEach(() => vi.unstubAllGlobals());
 
 it("pages only matching locations and reuses loaded context for local results", async () => {
-  const live = [makeMessage({ sequence: 200 }), makeMessage({ id: "end", sequence: 230 })];
+  const live = Array.from({ length: 31 }, (_, i) => makeMessage({ sequence: 200 + i, id: i === 30 ? "end" : `m${i + 1}` }));
   const { calls } = installFetchMock([
     ["after_sequence=0", { items: [{ id: "m1", sequence: 200 }], has_more: true, after_sequence: 200 }],
     ["after_sequence=200", { items: [{ id: "end", sequence: 230 }], has_more: false }],
     ["to_sequence=212", { items: [live[0]], has_more: false }],
   ]);
-  const { result } = renderHook(() => useTopicMessageSearch(TEST_CONFIG, "t1", "  Stage plan %_  ", { events: [] }, live));
+  const { result } = renderHook(() => useTopicMessageSearch(TEST_CONFIG, "t1", "  Stage plan %_  ", { events: [] }, live, 230));
   await waitFor(() => expect(result.current.view?.currentId).toBe("m1"));
   expect(calls.map(({ url }) => Object.fromEntries(new URL(url).searchParams))).toEqual([
     { after_sequence: "0", query: "Stage plan %_", view: "locations", limit: "200" },
@@ -24,6 +24,24 @@ it("pages only matching locations and reuses loaded context for local results", 
   expect(result.current.view?.currentId).toBe("end");
   expect(result.current.messages).toBe(live);
   expect(calls).toHaveLength(3);
+});
+
+it("fetches the full context when an isolated interaction makes the live window sparse", async () => {
+  const range = (first: number, size: number) => Array.from({ length: size }, (_, i) =>
+    makeMessage({ sequence: first + i, id: `m${first + i}` }));
+  const live = [...range(27, 1), ...range(801, 100)];
+  const context = range(793, 25);
+  const { calls } = installFetchMock([
+    ["view=locations", { items: [{ id: "m805", sequence: 805 }] }],
+    ["to_sequence=817", { items: context }],
+  ]);
+  const { result } = renderHook(() => useTopicMessageSearch(TEST_CONFIG, "t1", "hello", { events: [] }, live));
+  await waitFor(() => expect(result.current.view?.currentId).toBe("m805"));
+  expect(result.current.messages.map((m) => m.sequence)).toEqual(context.map((m) => m.sequence));
+  expect(calls).toHaveLength(2);
+  expect(Object.fromEntries(new URL(calls[1]!.url).searchParams)).toEqual({
+    after_sequence: "792", to_sequence: "817", limit: "25",
+  });
 });
 
 it("moves between nearby matches without fetching the same context twice", async () => {

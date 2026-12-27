@@ -283,6 +283,49 @@ describe("ConversationPage cards, drawer, split header, archive, return, and new
     expect(readTopicLayout("w1:u1")).toBe("cards");
   });
 
+  it.each(["submit", "event"])("locks a historical form after an interaction via %s", async (source) => {
+    writeTopicLayout("w1:u1", "split");
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const recent = makeMessage({ id: "recent", sequence: 900, body: "最新消息" });
+    const neighbor = makeMessage({ id: "neighbor", sequence: 28, body: "带上演示机" });
+    const old = makeMessage({ id: "old", sequence: 27, body: "彩排时间", blocks: [{
+      id: "signup", type: "form", title: "出席情况", submit_label: "提交报名",
+      fields: [{ name: "name", type: "text", label: "姓名", default: "沈言" }],
+    }] });
+    const interaction = {
+      id: "i", message_id: old.id, block_id: "signup", kind: "form" as const, actor_id: "u1",
+      created_at: old.created_at, updated_at: old.created_at, payload: { values: { name: "沈言" } },
+    };
+    const submitted = { ...old, interactions: [interaction] };
+    const reply = makeMessage({ id: "reply", sequence: 901, body: "已报名" });
+    installFetchMock([
+      ["/messages/old/interactions/signup/submit", { message: submitted, interaction, reply_message: reply }],
+      ["/messages/old", submitted],
+    ]);
+    apiMocks.getTopic.mockResolvedValue(makeTopic({ workspace_id: "w1", watermark: 900 }));
+    apiMocks.listMessageLocations.mockResolvedValue({ items: [old], has_more: false });
+    apiMocks.listMessages.mockImplementation(async (_config, _id, options) => ({
+      items: options.toSequence ? [old, neighbor] : [recent], has_more: false,
+    }));
+    const page = renderConv();
+    fireEvent.click(await screen.findByRole("button", { name: "话题内搜索" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "话题内搜索" }), { target: { value: "彩排" } });
+    const submit = await screen.findByRole("button", { name: "提交报名" });
+    if (source === "submit") {
+      fireEvent.click(submit);
+    } else {
+      streamState.events = [makeEnvelope({ type: "message.interacted", sequence: 1, workspaceId: "w1", subject: { message_id: old.id } })];
+      streamState.cursor = 1;
+      page.rerender(<ConvHarness />);
+    }
+    await waitFor(() => expect(document.querySelector('[data-rich-block="form"]')).toHaveAttribute("data-state", "submitted"));
+    expect(screen.queryByRole("button", { name: "提交报名" })).toBeNull();
+    expect(screen.getByText("带上演示机")).toBeInTheDocument();
+    expect(screen.queryByText("最新消息")).toBeNull();
+    expect(screen.queryByText("已报名")).toBeNull();
+    expect(apiMocks.listMessages.mock.calls.filter((call) => call[2].toSequence)).toHaveLength(1);
+  });
+
   it("keeps search windows separate from live catch-up, reading progress and the original scroll position", async () => {
     writeTopicLayout("w1:u1", "split");
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { ClientConfig } from "@/lib/api";
 import { listMessageLocations, listMessages, type Message, type MessageLocation } from "@/lib/conversation";
 import { isCatalogReady, useEventRefresh, useScopedFetch, type BotStreamSource } from "./useAsyncResource";
@@ -15,6 +15,15 @@ async function findLocations(config: ClientConfig, topicId: string, query: strin
     afterSequence = page.after_sequence;
   }
   return hits;
+}
+
+// Individual interaction updates can insert isolated messages outside the scanned window.
+function coversContext(live: Message[], topicId: string | null, hit: MessageLocation, watermark: number) {
+  const start = live[0]?.sequence;
+  if (!start || start > Math.max(1, hit.sequence - RADIUS) ||
+    start + live.length - 1 < Math.min(watermark, hit.sequence + RADIUS)) return false;
+  return live[hit.sequence - start]?.id === hit.id && live.every((message, i) =>
+    message.topic_id === topicId && !message.withdrawn_at && message.sequence === start + i);
 }
 
 export interface SearchView {
@@ -34,7 +43,7 @@ export interface SearchNavigation {
 
 /** Search pages and context windows never participate in live message synchronization. */
 export function useTopicMessageSearch(config: ClientConfig, topicId: string | null, query: string,
-  stream: BotStreamSource, live: Message[]) {
+  stream: BotStreamSource, live: Message[], watermark = Infinity) {
   const term = query.trim();
   const enabled = Boolean(term && topicId && isCatalogReady(config));
   const [revision, setRevision] = useState(0);
@@ -66,8 +75,8 @@ export function useTopicMessageSearch(config: ClientConfig, topicId: string | nu
   const current = hits?.[index];
   const sequence = current?.sequence ?? 0;
   const center = selected?.key === key && selected.sequence === sequence ? selected.center : sequence;
-  const needWindow = Boolean(current && ((live[0]?.sequence ?? 0) > Math.max(1, sequence - RADIUS) ||
-    !live.some((m) => m.id === current.id)));
+  const needWindow = useMemo(() => Boolean(current && !coversContext(live, topicId, current, watermark)),
+    [live, topicId, current, watermark]);
 
   // Keep the previous window on screen while navigating within this search.
   const context = useScopedFetch(scope, needWindow, async (signal) => {
@@ -77,6 +86,24 @@ export function useTopicMessageSearch(config: ClientConfig, topicId: string | nu
     return { center, items: page.items.filter((item) => item.topic_id === topicId && !item.withdrawn_at) };
   }, { refreshKey: String(center), resetOnDisable: true });
   const windowReady = context.data?.center === center;
+  // Both successful submissions and interaction events deliver receipts through the live list.
+  // Keep them in the loaded window even if a later live refresh evicts the source message.
+  useLayoutEffect(() => {
+    if (!needWindow || !windowReady || context.loading || !context.data) return;
+    const updates = new Map(live.filter((m) => m.topic_id === topicId && !m.withdrawn_at && m.interactions?.length)
+      .map((m) => [m.id, m.interactions!]));
+    if (!updates.size) return;
+    let changed = false;
+    const items = context.data.items.map((item) => {
+      const saved = item.interactions ?? [];
+      const added = updates.get(item.id)?.filter((receipt) => !saved.some((v) => v.block_id === receipt.block_id));
+      if (!added?.length) return item;
+      changed = true;
+      return { ...item, interactions: [...saved, ...added] };
+    });
+    if (changed) context.setData({ center, items });
+  }, [needWindow, windowReady, context.loading, context.data, context.setData, live, topicId, center]);
+
   const move = useCallback((step: number) => {
     if (!hits?.length) return;
     const next = hits[(index + step + hits.length) % hits.length]!;

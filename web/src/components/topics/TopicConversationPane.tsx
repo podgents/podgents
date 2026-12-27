@@ -81,7 +81,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [query, setQuery] = useState("");
   const [pauseRead, setPauseRead] = useState(false);
   const resumeRead = useCallback(() => setPauseRead(false), []);
-  const search = useTopicMessageSearch(config, topicId, query, stream, conversation.messages);
+  const search = useTopicMessageSearch(config, topicId, query, stream, conversation.messages, topic?.watermark);
 
   const sidebar = useOptionalSidebar();
   const touchExpandedSidebar = Boolean(sidebar?.fixedExpanded);
