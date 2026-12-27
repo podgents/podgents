@@ -33,9 +33,35 @@ export function useAttachmentDraft(config: ClientConfig) {
     }));
   }, [config]);
 
-  const remove = useCallback((id: string) => setItems((c) => { const url = c.find((x) => x.id === id)?.previewUrl; if (url) { URL.revokeObjectURL?.(url); previews.current = previews.current.filter((u) => u !== url); } return c.filter((x) => x.id !== id); }), []);
+  const removeMatching = useCallback((match: (item: DraftAttachment) => boolean) => {
+    setItems((items) => {
+      const keep = items.filter((item) => !match(item));
+      if (keep.length === items.length) return items;
+      for (const item of items) {
+        if (!item.previewUrl || !match(item)) continue;
+        URL.revokeObjectURL?.(item.previewUrl);
+        previews.current = previews.current.filter((url) => url !== item.previewUrl);
+      }
+      return keep;
+    });
+  }, []);
+  const remove = useCallback((id: string) => removeMatching((item) => item.id === id), [removeMatching]);
+  const removeSubmitted = useCallback((submitted: DraftAttachment[]) => {
+    const ids = new Set(submitted.map((item) => item.draftId));
+    if (ids.size) removeMatching((item) => !!item.draftId && ids.has(item.draftId));
+  }, [removeMatching]);
   const reset = useCallback(() => { genRef.current += 1; revokeAll(); setItems([]); }, []);
-  const restore = useCallback((list: DraftAttachment[]) => { const gen = ++genRef.current; revokeAll(); setItems(list); for (const it of list) if (it.status === "ready") loadThumb(it, gen, (e) => e.id === it.id); }, [loadThumb]);
-  const attach = useCallback((item: DraftAttachment) => { const gen = genRef.current, tid = item.id.toLowerCase(); setItems((p) => (p.some((e) => e.id.toLowerCase() === tid) ? p : [...p, { ...item, status: "ready" }])); if (!item.previewUrl) loadThumb(item, gen, (e) => e.id.toLowerCase() === tid && !e.previewUrl); }, [loadThumb]);
-  return { items, upload, remove, reset, restore, attach };
+  const restore = useCallback((list: DraftAttachment[]) => {
+    const gen = ++genRef.current;
+    revokeAll();
+    const restored = list.map((item) => ({ ...item, draftId: localId() }));
+    setItems(restored);
+    for (const it of restored) if (it.status === "ready") loadThumb(it, gen, (e) => e.draftId === it.draftId);
+  }, [loadThumb]);
+  const attach = useCallback((item: DraftAttachment) => {
+    const tid = item.id.toLowerCase(), draftId = localId();
+    setItems((p) => (p.some((e) => e.id.toLowerCase() === tid) ? p : [...p, { ...item, draftId, status: "ready" }]));
+    if (!item.previewUrl) loadThumb(item, genRef.current, (e) => e.draftId === draftId && !e.previewUrl);
+  }, [loadThumb]);
+  return { items, upload, remove, removeSubmitted, reset, restore, attach };
 }
