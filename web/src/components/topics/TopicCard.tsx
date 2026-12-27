@@ -66,10 +66,12 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
     slotRef,
   });
 
+  const draftScope = { userId: currentUserId, workspaceId: config.workspaceId };
   const sendingRef = useRef(false);
   const composerState = useTopicCardComposerState({
     topicId: vm.topic.id,
     listTopicId: listTopic.id,
+    draftScope,
     sendingRef,
     attachmentCount: attachmentDraft.items.length,
     onAcknowledge: vm.acknowledge,
@@ -78,6 +80,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
 
   const actions = useTopicCardActions({
     config,
+    draftScope,
     topic: vm.topic,
     hydrated: vm.hydrated,
     canManage,
@@ -266,7 +269,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
       />
 
       <TopicCardComposer
-        topic={vm.topic} config={config} directory={vm.directory} presence={vm.presence}
+        topic={vm.topic} config={config} draftScope={draftScope} directory={vm.directory} presence={vm.presence}
         composerWrapRef={composerState.composerWrapRef} quickFileRef={composerState.quickFileRef}
         composerActive={composerState.composerActive} autoMention={composerState.autoMention}
         mentionRequest={composerState.mentionRequest} quickDraft={composerState.quickDraft}
@@ -275,7 +278,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         quickReplyAriaLabel={quickReplyAriaLabel} sendAriaLabel={sendAriaLabel}
         onQuickDraftChange={composerState.setQuickDraft} onAcknowledge={vm.acknowledge}
         onExpandComposer={composerState.expandComposer} onCollapseComposer={composerState.collapseComposer}
-        onUpload={attachmentDraft.upload} onRemoveAttachment={attachmentDraft.remove}
+        onUpload={attachmentDraft.upload} onRetryAttachment={attachmentDraft.retry} onRemoveAttachment={attachmentDraft.remove}
         onRestoreAttachments={attachmentDraft.restore} onAttachExisting={attachmentDraft.attach}
         onPreviewAttachment={onPreviewAttachment} onSend={actions.sendMessage}
         onSubmitQuickReply={actions.submitQuickReply} onStopActiveRuns={handleStopActiveRuns}

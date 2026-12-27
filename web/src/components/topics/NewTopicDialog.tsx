@@ -25,6 +25,7 @@ import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
 import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { FailedAttachmentStrip } from "./FailedAttachmentStrip";
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
 export interface NewTopicDialogProps {
@@ -89,6 +90,7 @@ export function NewTopicDialog({
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const attachmentDraft = useAttachmentDraft(config);
+  const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
   const [first, setFirst] = useState("");
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -121,15 +123,16 @@ export function NewTopicDialog({
   // Persist the first message as it is typed so closing the dialog or reloading resumes it.
   const change = (next: string) => {
     setFirst(next);
-    writeDraft(NEW_TOPIC_DRAFT, next);
+    writeDraft(NEW_TOPIC_DRAFT, next, draftScope);
   };
 
   // Restore the local draft when the dialog opens; the editor mounts one commit later and loads the body itself.
-  const restored = useMemo(() => (open ? readDraft(NEW_TOPIC_DRAFT) : ""), [open]);
+  const restored = useMemo(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""), [open, draftScope]);
 
   useEffect(() => {
     if (!open) return;
     setFirst(restored);
+    editorRef.current?.setMarkdown(restored);
     attachmentDraft.restore(draftAttachmentsOf(restored));
   }, [open, restored]);
 
@@ -313,7 +316,8 @@ export function NewTopicDialog({
 
   const readyAttachments = attachmentDraft.items.filter((item) => item.status === "ready");
   const uploadingAttachment = attachmentDraft.items.some((item) => item.status === "uploading");
-  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !submitting;
+  const hasFailedAttachment = attachmentDraft.items.some((item) => item.status === "failed");
+  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -345,6 +349,7 @@ export function NewTopicDialog({
       });
       attachmentDraft.reset();
       writeNewTopicDefaults(config.workspaceId, { visibility, mode, participants });
+      writeDraft(NEW_TOPIC_DRAFT, "", draftScope);
       reset();
       editorRef.current?.clear();
       setFirst("");
@@ -519,6 +524,17 @@ export function NewTopicDialog({
               />
             ) : null}
           </Popover>
+
+          <FailedAttachmentStrip
+            attachments={attachmentDraft.items}
+            onRetry={attachmentDraft.retry}
+            onReselect={(id) => {
+              attachmentDraft.remove(id);
+              fileRef.current?.click();
+            }}
+            onRemove={attachmentDraft.remove}
+            className="px-0 pt-2"
+          />
 
           <div className="mt-2 flex items-center gap-1 pt-1">
             <div className="strip-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">

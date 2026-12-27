@@ -1,30 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, Copy, Download, RefreshCw, Terminal } from "lucide-react";
 
-async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* Fall through to textarea copy fallback */
-  }
-  try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
-}
 import { Button } from "@/components/ui/button";
 import {
   CodeBlock,
@@ -36,6 +12,7 @@ import {
 import { Modal } from "@/components/ui/modal";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import {
   detectSystemAsync,
   detectSystemSync,
@@ -401,7 +378,10 @@ function CommandBlock({ command }: { command: string }) {
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(command);
-    if (!ok) return;
+    if (!ok) {
+      toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
+    }
     setCopied(true);
     toast({ message: t("desktop.download.copied"), expression: "happy" });
     window.setTimeout(() => setCopied(false), 1800);

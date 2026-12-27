@@ -4,7 +4,7 @@ import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, type DraftScope } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -24,6 +24,7 @@ import { createClientMessageId, localizeTopicFailure } from "../topicMutations";
 
 export interface UseTopicCardActionsParams {
   config: ClientConfig;
+  draftScope?: DraftScope;
   topic: Topic;
   hydrated: boolean;
   canManage: boolean;
@@ -45,6 +46,7 @@ export interface UseTopicCardActionsParams {
 /** Manages API mutations and async action state for a TopicCard with stable callbacks. */
 export function useTopicCardActions({
   config,
+  draftScope,
   topic,
   hydrated,
   canManage,
@@ -335,11 +337,11 @@ export function useTopicCardActions({
 
   const handleQuoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }) => {
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       setComposerActive(true);
       toast({ message: t("run.changes.quotedToast") });
     },
-    [topic.id, setComposerActive, toast, t],
+    [topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive, toast, t],
   );
 
   return {

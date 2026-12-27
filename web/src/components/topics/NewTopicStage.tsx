@@ -21,6 +21,7 @@ import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
 import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { FailedAttachmentStrip } from "./FailedAttachmentStrip";
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
 export interface NewTopicStageProps {
@@ -73,7 +74,8 @@ export function NewTopicStage({
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const attachmentDraft = useAttachmentDraft(config);
-  const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT));
+  const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
+  const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT, draftScope));
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -102,20 +104,21 @@ export function NewTopicStage({
 
   useEffect(() => clearBlurTimer, []);
 
-  // Restore saved new-topic defaults and draft attachments on workspace change or mount.
+  // Restore saved new-topic defaults and scoped draft attachments on workspace or user change.
   useEffect(() => {
     const draft = readNewTopicDefaults(config.workspaceId);
     setVisibility(draft?.visibility ?? "public");
     setMode(draft?.mode ?? "free");
     setSelectedKeys((draft?.participants ?? []).map(personKey));
-    const savedBody = readDraft(NEW_TOPIC_DRAFT);
+    const savedBody = readDraft(NEW_TOPIC_DRAFT, draftScope);
     setFirst(savedBody);
+    editorRef.current?.setMarkdown(savedBody);
     attachmentDraft.restore(draftAttachmentsOf(savedBody));
-  }, [config.workspaceId]);
+  }, [config.workspaceId, currentUserId]);
 
   const change = (next: string) => {
     setFirst(next);
-    writeDraft(NEW_TOPIC_DRAFT, next);
+    writeDraft(NEW_TOPIC_DRAFT, next, draftScope);
   };
 
   const people = useMemo(() => {
@@ -276,7 +279,8 @@ export function NewTopicStage({
 
   const readyAttachments = attachmentDraft.items.filter((item) => item.status === "ready");
   const uploadingAttachment = attachmentDraft.items.some((item) => item.status === "uploading");
-  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !submitting;
+  const hasFailedAttachment = attachmentDraft.items.some((item) => item.status === "failed");
+  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -311,7 +315,7 @@ export function NewTopicStage({
       });
       attachmentDraft.reset();
       writeNewTopicDefaults(config.workspaceId, { visibility, mode, participants });
-      writeDraft(NEW_TOPIC_DRAFT, "");
+      writeDraft(NEW_TOPIC_DRAFT, "", draftScope);
       editorRef.current?.clear();
       setFirst("");
       onCreated(topic);
@@ -440,6 +444,16 @@ export function NewTopicStage({
                   setSlashOpen(false);
                 }, 120);
               }}
+            />
+
+            <FailedAttachmentStrip
+              attachments={attachmentDraft.items}
+              onRetry={attachmentDraft.retry}
+              onReselect={(id) => {
+                attachmentDraft.remove(id);
+                fileRef.current?.click();
+              }}
+              onRemove={attachmentDraft.remove}
             />
 
             <div className="flex items-center gap-1 px-2.5 pb-2.5 pt-1">

@@ -169,14 +169,19 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     [stage.takeoverById, currentUserId, canManage, takeovers],
   );
 
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+
   const quoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }, closeDrawer = false) => {
       if (!topic) return;
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       toast({ message: t("run.changes.quotedToast") });
       if (closeDrawer) setDrawerOpen(false);
     },
-    [topic, toast, t],
+    [topic, draftScope, toast, t],
   );
   const handleQuoteInline = useCallback((s: { text: string; mentionName?: string }) => quoteToDraft(s), [quoteToDraft]);
   const handleReviewed = useCallback(() => toast({ message: t("run.changes.reviewedToast") }), [toast, t]);
@@ -307,6 +312,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}
             onQuoteToDraft={handleQuoteInline} onUpload={attachmentDraft.upload}
+            onRetryAttachment={attachmentDraft.retry}
             onRemoveAttachment={attachmentDraft.remove} onRestoreAttachments={attachmentDraft.restore}
             onAttachExisting={attachmentDraft.attach} onSend={actions.send}
             canInterruptComposer={vm.canInterruptComposer} onOpenSubtopic={() => setSubtopicOpen(true)}

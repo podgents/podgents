@@ -22,6 +22,7 @@ import {
 } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import { errorReasonKey } from "@/lib/messages";
 import type { DecisionDraftFromMessage } from "./decisionDisplay";
 import { parseDecisionReferenceUrl } from "./decisionDisplay";
@@ -346,6 +347,7 @@ export function DecisionEditorDialog({
               if (missingTitle) setMissingTitle(false);
             }}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 void submit();
@@ -467,6 +469,7 @@ export function DecisionEditorDialog({
                 if (refError) setRefError(false);
               }}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   addReference();

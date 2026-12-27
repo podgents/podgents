@@ -8,6 +8,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
 import { EntityLink } from "@/components/ui/entity-link"
 import { Separator } from "@/components/ui/separator"
+import { useOptionalToast } from "@/components/ui/toast"
+import { copyTextToClipboard } from "@/lib/clipboard"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useI18n } from "@/lib/i18n"
 import { useFormat } from "@/lib/useFormat"
@@ -278,6 +280,7 @@ function FailureCard({ run }: { run: Run }) {
 /** The run ID is the handle support and the API use; copy it without leaving the dialog. */
 function RunIdRow({ runId }: { runId: string }) {
   const { t } = useI18n()
+  const toastCtx = useOptionalToast()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -285,12 +288,9 @@ function RunIdRow({ runId }: { runId: string }) {
     return () => window.clearTimeout(timer)
   }, [copied])
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(runId)
-      setCopied(true)
-    } catch {
-      setCopied(false)
-    }
+    const ok = await copyTextToClipboard(runId)
+    setCopied(ok)
+    if (!ok) toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" })
   }
   return (
     <div className="flex min-w-0 items-center gap-2 rounded-md bg-surface-2 py-1.5 ps-3.5 pe-2">

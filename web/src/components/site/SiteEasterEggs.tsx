@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Command, Copy, Cpu, Mail, MessageSquare, Moon, Rocket, Server, Sun, X } from "lucide-react";
 
 import { LogoMark } from "@/components/brand/Logo";
-import { copyTextToClipboard, SITE_EMAIL } from "@/components/site/SiteChrome";
+import { SITE_EMAIL } from "@/components/site/SiteChrome";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { useToast } from "@/components/ui/toast";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
@@ -99,6 +100,8 @@ export function SitePlaygroundPalette({
         if (ok) {
           toast({ message: zh ? `已复制 ${SITE_EMAIL}` : `Copied ${SITE_EMAIL}`, expression: "happy" });
           setOutput(zh ? `✓ 已复制 ${SITE_EMAIL}` : `✓ Copied ${SITE_EMAIL}`);
+        } else {
+          toast({ message: zh ? "复制失败，请手动复制" : "Copy failed; please copy manually", tone: "error" });
         }
       },
     },

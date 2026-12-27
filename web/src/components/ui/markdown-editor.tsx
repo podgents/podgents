@@ -25,7 +25,7 @@ const THEME = EditorView.theme({
   ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowY: "auto", maxHeight: "var(--md-max-h, 46dvh)" },
   ".cm-content": { padding: "0", caretColor: "var(--ink)", fontFamily: "inherit" }, ".cm-line": { padding: "0" },
 })
-const MENTION_TAIL = /@([\p{L}\p{N}_.-]*)$/u
+const MENTION_TAIL = /(?:^|[^A-Za-z0-9_])@([\p{L}\p{N}_.-]*)$/u
 const lengthLimit = (max: number): Extension => EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.newDoc.length <= max) return tr
   let count = 0; let only = { from: 0, to: 0, insert: "" }

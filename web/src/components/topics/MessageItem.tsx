@@ -5,7 +5,9 @@ import { AgentMark } from "@/components/agents/AgentMark"
 import { UserAvatar } from "@/components/avatars/UserAvatar"
 import { EntityLink } from "@/components/ui/entity-link"
 import { Message, MessageAvatar, MessageCard, MessageContent, MessageHeader } from "@/components/ui/message"
+import { useOptionalToast } from "@/components/ui/toast"
 import type { ClientConfig } from "@/lib/api"
+import { copyTextToClipboard } from "@/lib/clipboard"
 import { cn } from "@/lib/cn"
 import { useI18n } from "@/lib/i18n"
 import { useFormat } from "@/lib/useFormat"
@@ -99,6 +101,7 @@ export const MessageItem = memo(function MessageItem({
   onQuoteToDraft,
 }: MessageItemProps) {
   const { t } = useI18n()
+  const toastCtx = useOptionalToast()
   const format = useFormat()
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<number | null>(null)
@@ -133,16 +136,16 @@ export const MessageItem = memo(function MessageItem({
 
   const copyableText = !failure && message.body_format !== "attachment_only" ? (message.body ?? "").trim() : ""
   const copyMessage = useCallback(async () => {
-    if (!copyableText || !navigator.clipboard?.writeText) return
-    try {
-      await navigator.clipboard.writeText(copyableText)
-      setCopied(true)
-      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
-    } catch {
-      /* Clipboard access may be blocked in insecure contexts */
+    if (!copyableText) return
+    const ok = await copyTextToClipboard(copyableText)
+    if (!ok) {
+      toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" })
+      return
     }
-  }, [copyableText])
+    setCopied(true)
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), 1600)
+  }, [copyableText, toastCtx, t])
 
   return (
     <Message

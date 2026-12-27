@@ -69,6 +69,7 @@ export const core = {
   "shell.openNavigation": ["Open navigation", "打开导航"],
   "common.copy": ["Copy", "复制"],
   "common.copied": ["Copied", "已复制"],
+  "common.copyFailed": ["Copy failed; please copy manually", "复制失败，请手动复制"],
   "common.duplicate": ["Duplicate", "复制"],
   "common.duplicateDone": ["Duplicated as “{name}”", "已复制为「{name}」"],
   "common.delete": ["Delete", "删除"],
