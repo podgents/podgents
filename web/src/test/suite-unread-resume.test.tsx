@@ -625,6 +625,108 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.unread.isUnread("t1", 250)).toBe(false);
   });
 
+  it("preserves far-unread gate across consecutive upward scroll frames and cancels in-flight jump-to-latest scrolls", async () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 10, t2: 18 } }));
+    const topic1 = makeTopic({ id: "t1", watermark: 250 });
+    const tail1 = makeMessages(151, 250, "t1");
+
+    // Case A: on live tail [151..250] with seen=10, user clicks jump-to-latest from #170 then scrolls up for two frames.
+    const { result: tailHook } = renderProgress({
+      topic: topic1,
+      messages: tail1,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+    });
+
+    act(() => {
+      tailHook.current.reading.handleJumpToLatest();
+      // Frame 1 upward scroll cancels jump-to-latest.
+      tailHook.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 165,
+        maxVisibleSequence: 170,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+      // Frame 2 consecutive upward scroll must STILL keep far-unread protection active.
+      tailHook.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 160,
+        maxVisibleSequence: 165,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+    });
+    expect(tailHook.current.unread.getReadWatermark("t1")).toBe(10);
+
+    // Case B: in detached history [6..105] with seen=18, user clicks jump-to-latest then scrolls up while request is in flight.
+    const topic2 = makeTopic({ id: "t2", watermark: 250 });
+    const detached2 = makeMessages(6, 105, "t2");
+    const liveTail2 = makeMessages(151, 250, "t2");
+    let resolveJump!: (ok: boolean) => void;
+    const jumpToLatest = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveJump = resolve;
+        }),
+    );
+
+    const { result: detachedHook, rerender: rerenderDetached } = renderProgress({
+      topic: topic2,
+      messages: detached2,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: true,
+      jumpToLatest,
+    });
+    const nonceBefore = detachedHook.current.reading.scrollToEndNonce;
+
+    act(() => {
+      detachedHook.current.reading.handleJumpToLatest();
+      // User cancels by scrolling up while jumpToLatest is still in flight.
+      detachedHook.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 12,
+        maxVisibleSequence: 16,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+    });
+
+    // Late success resolve must NOT trigger deferred scrollToEnd or lift far-unread gate.
+    await act(async () => {
+      resolveJump(true);
+      await Promise.resolve();
+    });
+    rerenderDetached({
+      topic: topic2,
+      messages: liveTail2,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+      jumpToLatest,
+    });
+    expect(detachedHook.current.reading.scrollToEndNonce).toBe(nonceBefore);
+    act(() => {
+      detachedHook.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 245,
+        maxVisibleSequence: 250,
+        userDriven: false,
+        didScroll: false,
+        reachedEnd: true,
+        scrollDirection: "none",
+      });
+    });
+    expect(detachedHook.current.unread.getReadWatermark("t2")).toBe(18);
+  });
+
   it("does not enter a render loop when card and drawer observe stale and fresh watermarks for the same topic", () => {
     window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5 } }));
     const staleTopic = makeTopic({ id: "t1", watermark: 10 });

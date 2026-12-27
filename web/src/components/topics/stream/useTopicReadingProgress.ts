@@ -71,6 +71,7 @@ export function useTopicReadingProgress({
   const initialLandedRef = useRef(false);
   const farUnreadGateRef = useRef(false);
   const explicitJumpToLatestRef = useRef(false);
+  const jumpToLatestGenRef = useRef(0);
   const openSettledRef = useRef(false);
   const dwellTimerRef = useRef<number | null>(null);
   const latestSnapshotRef = useRef<VisibleReadSnapshot | null>(null);
@@ -115,6 +116,7 @@ export function useTopicReadingProgress({
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
       explicitJumpToLatestRef.current = false;
+      jumpToLatestGenRef.current += 1;
       openSettledRef.current = false;
       latestSnapshotRef.current = null;
       pendingScrollToEndRef.current = false;
@@ -131,6 +133,7 @@ export function useTopicReadingProgress({
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
       explicitJumpToLatestRef.current = false;
+      jumpToLatestGenRef.current += 1;
       latestSnapshotRef.current = null;
       pendingScrollToEndRef.current = false;
       setLatchedAnchorId(null);
@@ -251,6 +254,11 @@ export function useTopicReadingProgress({
       if (explicitJumpToLatestRef.current) {
         if (snapshot.userDriven && snapshot.scrollDirection === "up") {
           explicitJumpToLatestRef.current = false;
+          pendingScrollToEndRef.current = false;
+          jumpToLatestGenRef.current += 1;
+          if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
+            farUnreadGateRef.current = true;
+          }
           return;
         }
         if (hasLater || !snapshot.reachedEnd) return;
@@ -337,6 +345,8 @@ export function useTopicReadingProgress({
   const handleJumpToUnread = useCallback(async () => {
     if (!topic || !unreadJumpTarget || jumpingToUnread) return;
     explicitJumpToLatestRef.current = false;
+    pendingScrollToEndRef.current = false;
+    jumpToLatestGenRef.current += 1;
     if (unreadJumpTarget.kind === "loaded") {
       farUnreadGateRef.current = false;
       setLatchedAnchorId(unreadJumpTarget.messageId);
@@ -377,25 +387,19 @@ export function useTopicReadingProgress({
   }, [topic, unreadJumpTarget, jumpingToUnread, reducedMotion, loadRangeAfterSequence, markRead]);
 
   const handleJumpToLatest = useCallback(() => {
+    const jumpGen = ++jumpToLatestGenRef.current;
+    explicitJumpToLatestRef.current = true;
     if (hasLater && jumpToLatest) {
       const requestTopicId = topic?.id ?? null;
-      explicitJumpToLatestRef.current = true;
       pendingScrollToEndRef.current = true;
       void jumpToLatest().then((ok) => {
-        if (activeTopicIdRef.current !== requestTopicId) return;
+        if (activeTopicIdRef.current !== requestTopicId || jumpToLatestGenRef.current !== jumpGen) return;
         if (ok === false) {
           explicitJumpToLatestRef.current = false;
           pendingScrollToEndRef.current = false;
-          return;
         }
-        farUnreadGateRef.current = false;
-        openSettledRef.current = true;
       });
-      return;
     }
-    explicitJumpToLatestRef.current = true;
-    farUnreadGateRef.current = false;
-    openSettledRef.current = true;
   }, [topic?.id, hasLater, jumpToLatest]);
 
   return {
