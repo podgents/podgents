@@ -22,7 +22,7 @@ import (
 
 // UsageChecker validates that the originating user may use a private agent on every trigger.
 type UsageChecker interface {
-	CheckUsage(ctx context.Context, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error)
+	CheckUsageWith(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error)
 }
 
 // GateCheckpoint atomically attaches a new interaction card to its run.

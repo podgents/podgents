@@ -420,7 +420,7 @@ export function TopicStageWindow({
       {agents.length > 1 || surfaces.length > 1 ? (
         <div className="flex items-center justify-between gap-2 border-b border-line-soft bg-surface-2/50 px-2.5 py-1.5">
           {agents.length > 1 ? (
-            <div className="flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-none">
+            <div className="strip-scroll flex min-w-0 items-center gap-1 overflow-x-auto">
               {agents.map((item) => {
                 const selected = item.id === agent?.id;
                 return (

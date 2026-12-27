@@ -11,6 +11,7 @@ import (
 
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/pgtest"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/store"
 	"github.com/podgents/podgents/server/internal/topic"
 )
@@ -18,7 +19,7 @@ import (
 // openUsage lets the fixture's user trigger the recipe's public agent.
 type openUsage struct{}
 
-func (openUsage) CheckUsage(context.Context, string, string, string, bool) (authz.Decision, error) {
+func (openUsage) CheckUsageWith(context.Context, sqlkit.Querier, string, string, string, bool) (authz.Decision, error) {
 	return authz.Decision{Allowed: true}, nil
 }
 

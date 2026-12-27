@@ -98,7 +98,7 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 	var posted topic.Message
 	spoke := false
 	if req.State == v1.AttemptResultSucceeded {
-		if posted, spoke, err = s.topics.RunReply(ctx, m.WorkspaceID, run.TopicID, run.ID); err != nil {
+		if posted, spoke, err = s.topics.RunReply(ctx, tx, m.WorkspaceID, run.TopicID, run.ID); err != nil {
 			return v1.RunResultResponse{}, err
 		}
 		if outcome == "replied" && !spoke {
@@ -121,32 +121,35 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 	}
 	retryQueued := req.State == v1.AttemptResultFailed && !failoverQueued && autoRetryable(req) && run.AttemptCount < s.opts.RetryMaxAttempts
 
+	var publishReply func()
+	replyMeta := topic.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}
 	var replySequence int64
 	if req.State == v1.AttemptResultSucceeded && spoke {
 		outcome = "replied"
 		resultMessageID = posted.ID
 		replySequence = posted.Sequence
-		if err := s.topics.CompleteRunReply(ctx, m.WorkspaceID, topic.CompleteRunReplyInput{
+		if publishReply, err = s.topics.CompleteRunReplyTx(ctx, tx, m.WorkspaceID, topic.CompleteRunReplyInput{
 			TopicID: run.TopicID, AgentID: run.AgentID, WorkID: run.WorkItemID, RunID: run.ID,
-		}, topic.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
+		}, replyMeta); err != nil {
 			return v1.RunResultResponse{}, err
 		}
 	} else if req.State == v1.AttemptResultSucceeded && outcome == "replied" {
-		message, err := s.topics.AppendAgentMessage(ctx, m.WorkspaceID, topic.AgentMessageInput{
+		var message topic.Message
+		message, publishReply, err = s.topics.AppendAgentMessageTx(ctx, tx, m.WorkspaceID, topic.AgentMessageInput{
 			TopicID: run.TopicID, AgentID: run.AgentID, WorkID: run.WorkItemID, RunID: run.ID,
 			BodyFormat: req.Reply.BodyFormat, Body: fallbackReplyBody(req.Reply.Body),
 			Mentions: req.Reply.Mentions, AttachmentIDs: req.Reply.AttachmentIDs,
 			DedupeKey: "run:" + attempt.ID, RequestedBy: run.OriginUserID,
-		}, topic.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID})
+		}, replyMeta)
 		if err != nil {
 			return v1.RunResultResponse{}, err
 		}
 		resultMessageID = message.ID
 		replySequence = message.Sequence
 	} else if req.State == v1.AttemptResultSucceeded && outcome == "no_reply" {
-		if _, err := s.topics.RecordNoReply(ctx, m.WorkspaceID, topic.NoReplyInput{
+		if publishReply, err = s.topics.RecordNoReplyTx(ctx, tx, m.WorkspaceID, topic.NoReplyInput{
 			TopicID: run.TopicID, AgentID: run.AgentID, WorkID: run.WorkItemID, RunID: run.ID,
-		}, topic.RequestMeta{RequestID: meta.RequestID, TraceID: meta.TraceID}); err != nil {
+		}, replyMeta); err != nil {
 			return v1.RunResultResponse{}, err
 		}
 	} else if req.State == v1.AttemptResultCancelled {
@@ -217,6 +220,9 @@ func (s *Service) ReportResult(ctx context.Context, m machine.Credential, runID 
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return v1.RunResultResponse{}, v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if publishReply != nil {
+		publishReply()
 	}
 
 	// Void pending elevation requests when the run ends so late approvals no longer apply.

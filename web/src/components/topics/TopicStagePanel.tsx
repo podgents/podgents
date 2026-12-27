@@ -172,7 +172,7 @@ export function TopicStagePanel({
         <div
           role="tablist"
           aria-label={t("chat.stage.title")}
-          className="flex flex-none items-center gap-1.5 overflow-x-auto border-b border-line-soft bg-surface px-3 py-2 scrollbar-none"
+          className="strip-scroll flex flex-none items-center gap-1.5 overflow-x-auto border-b border-line-soft bg-surface px-3 py-2"
         >
           {agents.map((item) => {
             const selected = item.id === currentAgent?.id;

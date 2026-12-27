@@ -14,7 +14,6 @@ export interface UsePendingCardUpdatesParams {
   rects: Record<string, GridRect>;
   gridLayoutRef: MutableRefObject<GridLayoutResult>;
   scrollerRef: RefObject<HTMLDivElement | null>;
-  markRead: (topicId: string, watermark: number) => void;
 }
 
 /** Tracks off-screen topic activity while scrolled down and drives the spotlight arrival pulse. */
@@ -28,7 +27,6 @@ export function usePendingCardUpdates({
   rects,
   gridLayoutRef,
   scrollerRef,
-  markRead,
 }: UsePendingCardUpdatesParams) {
   const [pendingUpdates, setPendingUpdates] = useState<PendingCardUpdate[]>([]);
   const [arrivedTopicId, setArrivedTopicId] = useState<string | null>(null);
@@ -141,11 +139,9 @@ export function usePendingCardUpdates({
   const jumpToLatestUpdate = useCallback(() => {
     const lead = pendingUpdates[0];
     if (!lead) return;
-    const target = topics.find((item) => item.id === lead.id);
-    if (target) markRead(lead.id, target.watermark);
     spotlightTopic(lead.id);
     setPendingUpdates((current) => current.filter((item) => item.id !== lead.id));
-  }, [pendingUpdates, markRead, topics, spotlightTopic]);
+  }, [pendingUpdates, spotlightTopic]);
 
   const clearPendingUpdate = useCallback((topicId: string) => {
     setPendingUpdates((current) => current.filter((item) => item.id !== topicId));

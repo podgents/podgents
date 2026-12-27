@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/sqlkit"
@@ -104,7 +106,7 @@ func shortID(value string) string {
 }
 
 // assembleContext assembles the stable prefix, dynamic context, and optional delta resume prompt.
-func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, workspaceID, topicID string, execution *agent.Execution,
+func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, topicID string, execution *agent.Execution,
 	run Run, inputs []RunInput, plan *sessionPlan) (promptContext, error) {
 	budget := s.opts.ContextBudgetTokens
 	if run.AttemptCount >= 1 && strings.TrimSpace(run.FailureReason) == "context_overflow" && budget > 4000 {
@@ -113,12 +115,12 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 			budget = 4000
 		}
 	}
-	topicRow, err := s.loadTopicPromptRow(ctx, workspaceID, topicID)
+	topicRow, err := s.loadTopicPromptRow(ctx, q, workspaceID, topicID)
 	if err != nil {
 		return promptContext{}, err
 	}
 
-	history, err := s.loadPromptMessages(ctx, workspaceID, topicID, run.InputWatermark)
+	history, err := s.loadPromptMessages(ctx, q, workspaceID, topicID, run.InputWatermark)
 	if err != nil {
 		return promptContext{}, err
 	}
@@ -131,20 +133,23 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 			inputWatermarks[input.MessageID] = true
 		}
 	}
-	inputBodies, rawInputTexts, err := s.loadPendingInputMessages(ctx, workspaceID, topicID, inputMessageIDs)
+	inputBodies, rawInputTexts, err := s.loadPendingInputMessages(ctx, q, workspaceID, topicID, inputMessageIDs)
 	if err != nil {
 		return promptContext{}, err
 	}
 	joinedInputs := strings.Join(inputBodies, "\n")
 	inputsTokens := estimateTokens(joinedInputs)
 
-	firstRun, err := s.firstRunOnTopic(ctx, workspaceID, topicID)
-	if err != nil {
-		return promptContext{}, err
+	firstRun := false
+	if run.AttemptCount == 0 {
+		firstRun, err = s.firstRunOnTopic(ctx, q, workspaceID, topicID, run.ID)
+		if err != nil {
+			return promptContext{}, err
+		}
 	}
 	reposBlock := repositoryGrantHint()
 	if hasPermissionPoint(execution.PermissionPoints, v1.PermRepoRead) {
-		repositories, loadErr := s.loadPromptRepositories(ctx, workspaceID)
+		repositories, loadErr := s.loadPromptRepositories(ctx, q, workspaceID)
 		if loadErr != nil {
 			return promptContext{}, loadErr
 		}
@@ -154,7 +159,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 	intro := promptIntro(topicID, topicRow, run, firstRun, len(inputBodies), canPost)
 
 	recallCue := buildMemoryRecallCue(topicRow.Kind, topicRow.Title, rawInputTexts, history, inputWatermarks)
-	botCtx, botErr := s.loadBotPromptContext(ctx, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
+	botCtx, botErr := s.loadBotPromptContext(ctx, q, workspaceID, execution.AgentID, run.WorkItemID, recallCue)
 	if botErr != nil {
 		return promptContext{}, botErr
 	}
@@ -174,10 +179,6 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 			botCtx = &botPromptContext{MemoryMax: defaultBotMemoryMaxBytes}
 		}
 		botCtx.TopicID = topicID
-		q := archiveQ
-		if q == nil {
-			q = s.pool
-		}
 		archives, archiveTotal, maxEndSeq, archErr := loadPromptArchives(ctx, q, workspaceID, execution.AgentID, topicID, recallCue)
 		if archErr != nil {
 			return promptContext{}, archErr
@@ -252,7 +253,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 			AuthorKind: message.AuthorKind, AuthorID: message.AuthorID, Truncated: message.Truncated,
 		})
 	}
-	participants, err := s.loadPromptParticipants(ctx, workspaceID, topicID)
+	participants, err := s.loadPromptParticipants(ctx, q, workspaceID, topicID)
 	if err != nil {
 		return promptContext{}, err
 	}
@@ -281,7 +282,7 @@ func (s *Service) assembleContext(ctx context.Context, archiveQ sqlkit.Querier, 
 	rawAttachmentIDs = append(rawAttachmentIDs, inputMessageIDs...)
 	attachmentMessageIDs := sqlkit.UniqueNonEmpty(rawAttachmentIDs)
 
-	attachments, err := s.loadAttachments(ctx, workspaceID, attachmentMessageIDs)
+	attachments, err := s.loadAttachments(ctx, q, workspaceID, attachmentMessageIDs)
 	if err != nil {
 		return promptContext{}, err
 	}

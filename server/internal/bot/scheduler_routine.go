@@ -14,13 +14,14 @@ import (
 // BeforeScheduledRoutine evaluates Bot autonomous guardrails before a scheduled workflow bound
 // to a Bot fires, executing under the workflow creator's own grants.
 func (s *Service) BeforeScheduledRoutine(
-	ctx context.Context,
+	ctx context.Context, parent pgx.Tx,
 	workspaceID, workflowID, agentID, originUserID, prompt string,
 	now time.Time,
-) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error) {
+) (effectiveUserID string, allowed bool, deferUntil *time.Time, afterCommit func(), err error) {
 	var emitted *Wakeup
 	var budgetGate *gateOutcome
-	err = sqlkit.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+	// A savepoint isolates a failed gate without borrowing another connection.
+	err = sqlkit.WithTx(ctx, parent, func(tx pgx.Tx) error {
 		cfg, found, err := loadBotRow(ctx, tx, workspaceID, agentID, true)
 		if err != nil || !found || !cfg.Enabled || cfg.AutonomyPaused {
 			return err
@@ -70,15 +71,17 @@ func (s *Service) BeforeScheduledRoutine(
 		return nil
 	})
 	if err != nil {
-		return "", false, nil, err
+		return "", false, nil, nil, err
 	}
 	if emitted != nil {
-		s.emitWakeupUpdated(ctx, workspaceID, systemSource(), *emitted, RequestMeta{})
+		afterCommit = func() {
+			s.emitWakeupUpdated(ctx, workspaceID, systemSource(), *emitted, RequestMeta{})
+			if budgetGate != nil {
+				s.notifyBudgetReached(ctx, workspaceID, agentID, *budgetGate)
+			}
+		}
 	}
-	if budgetGate != nil {
-		s.notifyBudgetReached(ctx, workspaceID, agentID, *budgetGate)
-	}
-	return effectiveUserID, allowed, deferUntil, nil
+	return effectiveUserID, allowed, deferUntil, afterCommit, nil
 }
 
 // ResolveRoutineSlot returns the explicit workflow slot override when set, otherwise the bot's wake_slot_id.

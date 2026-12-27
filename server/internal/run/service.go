@@ -240,8 +240,11 @@ func (s *Service) requireCurrentAttempt(ctx context.Context, tx pgx.Tx, run Run,
 		})
 	}
 	if run.CurrentAttemptID == "" || attemptID != run.CurrentAttemptID {
-		// The late-report caller rolls back its transaction, so the evidence must be
-		// committed separately or it is rolled back too.
+		// Supersession is terminal for every caller. Release the run lock and
+		// pool connection before committing evidence independently.
+		if err := tx.Rollback(ctx); err != nil {
+			return Attempt{}, unavailable()
+		}
 		if _, err := s.pool.Exec(ctx, `
 			UPDATE run_attempts SET late_reports = late_reports + 1, updated_at = now()
 			WHERE workspace_id = $1 AND id = $2`, run.WorkspaceID, attempt.ID); err != nil {
