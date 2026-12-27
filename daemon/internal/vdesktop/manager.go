@@ -199,30 +199,33 @@ func (m *Manager) Prepare(ctx context.Context, onProgress func(Progress)) (State
 
 // PrepareWithOptions downloads the runtime/image for the active backend, optionally bypassing local image cache.
 func (m *Manager) PrepareWithOptions(ctx context.Context, opts PrepareOptions, onProgress func(Progress)) (State, error) {
-	if flight := m.tryJoinPrepare(opts.ForcePull, onProgress); flight != nil {
-		return m.waitPrepareFlight(ctx, flight)
+	if flight, waiterID, waiter := m.tryJoinPrepare(opts.ForcePull, onProgress); flight != nil {
+		return m.waitPrepareFlight(ctx, flight, waiterID, waiter)
 	}
 	if err := m.acquireOp(ctx); err != nil {
 		return m.Status(context.Background()), err
 	}
-	flight, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, true)
+	flight, waiterID, waiter, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, true)
 	if err != nil {
 		m.releaseOp()
 		return errState, err
 	}
-	return m.waitPrepareFlight(ctx, flight)
+	return m.waitPrepareFlight(ctx, flight, waiterID, waiter)
 }
 
 func (m *Manager) prepareLockedOp(ctx context.Context, opts PrepareOptions, onProgress func(Progress)) (State, error) {
-	flight, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, false)
+	flight, waiterID, waiter, errState, err := m.startPrepareFlightLockedOp(ctx, opts, onProgress, false)
 	if err != nil {
 		return errState, err
 	}
 	select {
 	case <-flight.done:
+		if waiter != nil {
+			waiter.unregister()
+		}
 		return flight.state, flight.err
 	case <-ctx.Done():
-		flight.leaveWaiter()
+		m.leavePrepareFlight(flight, waiterID, waiter)
 		<-flight.done
 		return m.Status(context.Background()), ctx.Err()
 	}
@@ -233,7 +236,7 @@ func (m *Manager) startPrepareFlightLockedOp(
 	opts PrepareOptions,
 	onProgress func(Progress),
 	releaseOnDone bool,
-) (*prepareFlight, State, error) {
+) (*prepareFlight, uint64, *progressWaiter, State, error) {
 	m.refreshConfig()
 	probes := m.ProbeAll(ctx)
 	m.mu.Lock()
@@ -247,18 +250,16 @@ func (m *Manager) startPrepareFlightLockedOp(
 		m.persistLocked()
 		st := m.state
 		m.mu.Unlock()
-		return nil, st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
+		return nil, 0, nil, st, fmt.Errorf("virtual desktop unavailable: %s", errReason)
 	}
 	backend := m.backends[selected]
 	prevState := m.state.State
 	prevSnapshot := m.state
 	prepCtx, cancel := context.WithCancel(context.Background())
-	flight := &prepareFlight{
-		forcePull: opts.ForcePull,
-		done:      make(chan struct{}),
-		cancel:    cancel,
-	}
-	flight.addWaiter(onProgress)
+	flight := newPrepareFlight(opts.ForcePull, cancel)
+	flight.mu.Lock()
+	waiterID, waiter := flight.addWaiterLocked(onProgress)
+	flight.mu.Unlock()
 	m.prepareCancel = cancel
 	m.activePrepare = flight
 	m.state.Backend = selected
@@ -298,7 +299,12 @@ func (m *Manager) startPrepareFlightLockedOp(
 		}
 
 		m.mu.Lock()
-		m.activePrepare = nil
+		if m.activePrepare == flight {
+			m.activePrepare = nil
+		}
+		flight.mu.Lock()
+		flight.closed = true
+		flight.mu.Unlock()
 		m.prepareCancel = nil
 		m.state.PreparingPID = 0
 		var finalErr error
@@ -347,7 +353,7 @@ func (m *Manager) startPrepareFlightLockedOp(
 		m.mu.Unlock()
 	}()
 
-	return flight, State{}, nil
+	return flight, waiterID, waiter, State{}, nil
 }
 
 // CancelPrepare aborts any in-flight runtime or image download.

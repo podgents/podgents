@@ -43,7 +43,7 @@ export class DaemonSupervisor {
   }
 
   isRunning(): boolean {
-    return this.child !== null;
+    return this.child !== null && !this.stopping;
   }
 
   start(): void {
@@ -85,12 +85,12 @@ export class DaemonSupervisor {
     this.clearRestartTimer();
     this.clearRestartFallback();
     if (!this.child) return;
+    // Keep this.child until its "exit" event fires so a rapid re-enable waits for the old process to release the lock.
     try {
       this.child.kill("SIGTERM");
     } catch {
       /* The process already exited. */
     }
-    this.child = null;
   }
 
   watchRegistrations(): void {
@@ -184,6 +184,9 @@ export class DaemonSupervisor {
       this.scheduleRestart();
     };
     child.on("error", (failure) => {
+      // Only treat "error" as lifecycle termination when spawn itself failed (no OS pid assigned).
+      // Errors emitted on a spawned child (such as a failed kill) mean the process may still be running.
+      if (typeof child.pid === "number" && child.pid > 0) return;
       handleTermination({ reason: "spawn_failed", detail: messageOf(failure) });
     });
     child.on("exit", () => {

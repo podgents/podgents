@@ -416,6 +416,78 @@ describe("桌面端本地运行时", () => {
     expect(spawn).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the stopping child tracked on rapid disable then enable until exit fires", async () => {
+    const exits: Array<() => void> = [];
+    const kills: ReturnType<typeof vi.fn>[] = [];
+    const spawn = vi.fn(() => {
+      const kill = vi.fn(() => true);
+      kills.push(kill);
+      return {
+        pid: 4200 + kills.length,
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
+          return undefined;
+        },
+        kill,
+      };
+    });
+    const exec = vi.fn(async (_command: string, args: string[]) => {
+      const dir = args[args.indexOf("--data-dir") + 1]!;
+      fs.writeFileSync(path.join(dir, "registrations.json"), JSON.stringify({ registrations: [] }));
+      return { stdout: "", stderr: "" };
+    });
+    const { runtime } = makeRuntime({ spawn: spawn as never, exec });
+
+    await runtime.enable(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await runtime.disable("ws-1");
+    expect(kills[0]).toHaveBeenCalledWith("SIGTERM");
+
+    // Re-enabling before the previous Daemon has exited must not race and spawn a second process.
+    await runtime.enable({ ...input, token: "token-rapid" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    exits[0]!();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores child error events while the spawned process has a live pid and waits for exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const exits: Array<() => void> = [];
+      const errors: Array<(err: Error) => void> = [];
+      const spawn = vi.fn(() => ({
+        pid: 5150,
+        on: (event: string, listener: (...args: never[]) => void) => {
+          if (event === "exit") exits.push(listener as () => void);
+          if (event === "error") errors.push(listener as (err: Error) => void);
+          return undefined;
+        },
+        kill: vi.fn(() => true),
+      }));
+      const { runtime } = makeRuntime({ spawn: spawn as never });
+
+      await runtime.enable(input);
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      // A failed kill emits "error" on a live child; the supervisor must not clear the child or spawn a duplicate.
+      errors[0]!(new Error("EPERM kill failed"));
+      vi.advanceTimersByTime(60_000);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(runtime.status().error).toBeUndefined();
+
+      // Re-enable still waits for the live child to exit before spawning a replacement.
+      await runtime.enable({ ...input, token: "token-after-err" });
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      exits[0]!();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("handles async child spawn errors without crashing and schedules backoff retries with a cap", async () => {
     vi.useFakeTimers();
     try {

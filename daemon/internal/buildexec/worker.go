@@ -451,6 +451,9 @@ func (b *builder) run(ctx context.Context, stage string, report *reporter,
 	if command.Timeout == 0 {
 		command.Timeout = b.opts.CommandTimeout
 	}
+	if redact != nil && report != nil && len(report.secrets) > 0 && len(command.Secrets) == 0 {
+		command.Secrets = report.secrets
+	}
 	handler := func(line string) {
 		if redact != nil {
 			line = redact(line)

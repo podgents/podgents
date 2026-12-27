@@ -20,12 +20,15 @@ type shellProcess struct {
 	stdin          io.WriteCloser
 	stdout         io.Reader
 	stderr         io.Reader
+	stdoutCloser   io.Closer
+	stderrCloser   io.Closer
 	master         *os.File
 	supportsResize bool
 
-	mu         sync.Mutex
-	exited     bool
-	releaseJob func()
+	mu               sync.Mutex
+	exited           bool
+	releaseJob       func()
+	closeReadersOnce sync.Once
 }
 
 func machineShell() (string, error) {
@@ -48,20 +51,35 @@ func startProcess(command *exec.Cmd, tty bool, cols, rows int, env []string) (*s
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	// Use explicit os.Pipe pairs so exec.Cmd.Wait can run independently of pipe readers.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := command.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	command.Stdout = stdoutW
+	command.Stderr = stderrW
 	if err := command.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, err
 	}
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 	releaseJob, _ := tools.TrackProcessTree(command)
 	return &shellProcess{
-		command: command, stdin: stdin, stdout: stdout, stderr: stderr,
+		command: command, stdin: stdin, stdout: stdoutR, stderr: stderrR,
+		stdoutCloser: stdoutR, stderrCloser: stderrR,
 		releaseJob: releaseJob,
 	}, nil
 }
@@ -80,6 +98,34 @@ func (p *shellProcess) markExited() {
 	if releaseJob != nil {
 		releaseJob()
 	}
+}
+
+func (p *shellProcess) reapDescendants() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+	p.closeReaders()
+}
+
+func (p *shellProcess) closeReaders() {
+	if p == nil {
+		return
+	}
+	p.closeReadersOnce.Do(func() {
+		if p.stdoutCloser != nil {
+			_ = p.stdoutCloser.Close()
+		}
+		if p.stderrCloser != nil {
+			_ = p.stderrCloser.Close()
+		}
+	})
 }
 
 func (p *shellProcess) terminate() {
@@ -118,6 +164,7 @@ func (p *shellProcess) close() {
 	if releaseJob != nil {
 		releaseJob()
 	}
+	p.closeReaders()
 	if stdin != nil {
 		_ = stdin.Close()
 	}

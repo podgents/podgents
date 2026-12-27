@@ -73,6 +73,7 @@ export interface Registration {
 }
 
 export interface RuntimeChild {
+  readonly pid?: number;
   on(event: "exit", listener: () => void): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
   stdout?: { on(event: "data", listener: (chunk: Buffer | string) => void): unknown } | null;

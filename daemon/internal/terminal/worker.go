@@ -134,20 +134,28 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	logger.Info("terminal_started", "tty", session.TTY)
 	defer process.close()
 
+	outputCtx, stopOutput := context.WithCancel(ctx)
+	defer stopOutput()
+
 	outputs := make(chan controlplane.ShellFrame, 64)
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		w.postOutput(ctx, session.ID, outputs, logger)
+		w.postOutput(outputCtx, session.ID, outputs, logger)
 	}()
 
 	var readers sync.WaitGroup
 	readers.Add(1)
-	go pumpOutput(ctx, writerDone, process.stdout, "stdout", outputs, &readers)
+	go pumpOutput(outputCtx, writerDone, process.stdout, "stdout", outputs, &readers)
 	if process.stderr != nil {
 		readers.Add(1)
-		go pumpOutput(ctx, writerDone, process.stderr, "stderr", outputs, &readers)
+		go pumpOutput(outputCtx, writerDone, process.stderr, "stderr", outputs, &readers)
 	}
+	readersDone := make(chan struct{})
+	go func() {
+		readers.Wait()
+		close(readersDone)
+	}()
 
 	inputCtx, stopInput := context.WithCancel(ctx)
 	inputDone := make(chan struct{})
@@ -166,18 +174,23 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 		}
 	}()
 
-	if process.master == nil {
-		// StdoutPipe/StderrPipe readers must drain before exec.Cmd.Wait closes pipe fds.
-		readers.Wait()
-	}
+	// Observe the primary shell's exit independently of pipe/PTY EOF so a descendant holding
+	// inherited stdout/stderr/TTY fds cannot pin the session or drain gate indefinitely.
 	waitErr := process.command.Wait()
 	process.markExited()
 	close(processDone)
 	stopInput()
-	if process.master != nil {
-		readers.Wait()
+
+	drained := waitForChannel(readersDone, outputDrainGrace)
+	if !drained {
+		process.reapDescendants()
+		drained = waitForChannel(readersDone, outputDrainHardLimit)
 	}
-	close(outputs)
+	if drained {
+		close(outputs)
+	} else {
+		stopOutput()
+	}
 	<-writerDone
 	select {
 	case <-inputDone:
@@ -344,5 +357,21 @@ func (w *Worker) sleep(ctx context.Context, duration time.Duration) {
 	case <-time.After(duration):
 	}
 }
+
+func waitForChannel(ch <-chan struct{}, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+const (
+	outputDrainGrace     = 250 * time.Millisecond
+	outputDrainHardLimit = time.Second
+)
 
 var errNoShell = errors.New("terminal: no usable shell found")

@@ -230,6 +230,71 @@ func TestTerminateSkipsSignalingAfterMarkExited(t *testing.T) {
 	proc.terminate()
 }
 
+func TestRunSessionReapsDescendantHoldingPipeAndPTYAfterParentExits(t *testing.T) {
+	cases := []struct {
+		name    string
+		tty     bool
+		command string
+		wantOut string
+	}{
+		{
+			name:    "pipe-descendant",
+			tty:     false,
+			command: "printf pipe-done; sleep 30 & exit 0",
+			wantOut: "pipe-done",
+		},
+		{
+			name:    "pty-descendant-ignores-term-hup",
+			tty:     true,
+			command: `printf pty-done; (trap "" TERM HUP; sleep 30) & exit 0`,
+			wantOut: "pty-done",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := draingate.New()
+			fake := newFakeClient(controlplane.ShellSession{
+				ID:      "s-" + tc.name,
+				Target:  "machine",
+				Command: tc.command,
+				TTY:     tc.tty,
+				Cols:    80,
+				Rows:    24,
+			})
+			worker := New(fake, Options{
+				DataDir: t.TempDir(),
+				Gate:    gate,
+				Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+
+			start := time.Now()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				worker.runSession(context.Background(), fake.session)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(4 * time.Second):
+				t.Fatalf("%s: runSession hung waiting on descendant holding output fd", tc.name)
+			}
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Fatalf("%s: took too long (%s)", tc.name, elapsed)
+			}
+			if !strings.Contains(fake.output(), tc.wantOut) {
+				t.Fatalf("%s: output = %q, want %q", tc.name, fake.output(), tc.wantOut)
+			}
+			if code := fake.exitStatus(); code != 0 {
+				t.Fatalf("%s: exit code = %d, want 0", tc.name, code)
+			}
+			if gate.Active() != 0 {
+				t.Fatalf("%s: gate active = %d, want 0", tc.name, gate.Active())
+			}
+		})
+	}
+}
+
 type fakeClient struct {
 	mu             sync.Mutex
 	session        controlplane.ShellSession

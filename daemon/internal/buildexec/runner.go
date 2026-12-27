@@ -43,6 +43,8 @@ type Command struct {
 	Stdin   string
 	Dir     string
 	Timeout time.Duration
+	// Secrets are redacted across chunk boundaries before oversized log lines are split.
+	Secrets []string
 }
 
 // CommandResult is the result of a command.
@@ -113,24 +115,10 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	defer close(watchDone)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
-	var mu sync.Mutex
 	var wg sync.WaitGroup
-	emitLine := func(target *bytes.Buffer, line string) {
-		mu.Lock()
-		if target.Len() < maxCapturedOutputBytes {
-			target.WriteString(line)
-			target.WriteByte('\n')
-		}
-		mu.Unlock()
-		if onLine != nil {
-			onLine(line)
-		}
-	}
 	consume := func(reader io.Reader, target *bytes.Buffer) {
 		defer wg.Done()
-		consumeStream(reader, maxLineBufferBytes, func(line string) {
-			emitLine(target, line)
-		})
+		consumeStream(reader, target, maxCapturedOutputBytes, maxLineBufferBytes, command.Secrets, onLine)
 	}
 	wg.Add(2)
 	go consume(stdout, &stdoutBuf)
@@ -152,13 +140,45 @@ func (execRunner) Run(ctx context.Context, command Command, onLine LineHandler) 
 	return result, nil
 }
 
-// consumeStream splits output on both '\n' and '\r' (treating "\r\n" as one line break)
-// and flushes bounded chunks when a line exceeds maxLineBytes without a delimiter.
-func consumeStream(reader io.Reader, maxLineBytes int, onLine func(string)) {
+// consumeStream captures raw bytes into target up to maxCapturedBytes without inserting synthetic
+// newlines, while streaming bounded log lines to onLine (splitting on '\r'/'\n', redacting secrets
+// across chunk boundaries, and preserving multibyte UTF-8 runes across read boundaries).
+func consumeStream(
+	reader io.Reader,
+	target *bytes.Buffer,
+	maxCapturedBytes int,
+	maxLineBytes int,
+	secrets []string,
+	onLine LineHandler,
+) {
 	if maxLineBytes <= 0 {
 		maxLineBytes = maxLineBufferBytes
 	}
-	buffer := make([]byte, 0, min(4096, maxLineBytes))
+	secretBytes := make([][]byte, 0, len(secrets))
+	maxSecretLen := 0
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		raw := []byte(secret)
+		secretBytes = append(secretBytes, raw)
+		if len(raw) > maxSecretLen {
+			maxSecretLen = len(raw)
+		}
+	}
+	overlap := 0
+	if maxSecretLen > 1 {
+		overlap = maxSecretLen - 1
+	}
+	flushAt := maxLineBytes
+	if overlap > 0 && flushAt < overlap*2 {
+		flushAt = overlap * 2
+	}
+
+	var buffer []byte
+	if onLine != nil {
+		buffer = make([]byte, 0, min(4096, flushAt))
+	}
 	chunk := make([]byte, 1024)
 	skipLF := false
 
@@ -174,63 +194,108 @@ func consumeStream(reader io.Reader, maxLineBytes int, onLine func(string)) {
 		n, readErr := reader.Read(chunk)
 		if n > 0 {
 			data := chunk[:n]
-			if skipLF {
-				skipLF = false
-				if data[0] == '\n' {
-					data = data[1:]
+			if target != nil && maxCapturedBytes > 0 {
+				if remaining := maxCapturedBytes - target.Len(); remaining > 0 {
+					if len(data) > remaining {
+						target.Write(data[:remaining])
+					} else {
+						target.Write(data)
+					}
 				}
 			}
-			buffer = append(buffer, data...)
-			for len(buffer) > 0 {
-				index := bytes.IndexAny(buffer, "\r\n")
-				if index >= 0 {
-					delim := buffer[index]
-					line := string(buffer[:index])
-					consumed := index + 1
-					if delim == '\r' {
-						if consumed < len(buffer) {
-							if buffer[consumed] == '\n' {
-								consumed++
-							}
-						} else {
-							skipLF = true
-						}
+			if onLine != nil {
+				if skipLF {
+					skipLF = false
+					if data[0] == '\n' {
+						data = data[1:]
 					}
-					shift(consumed)
+				}
+				buffer = append(buffer, data...)
+				for len(buffer) > 0 {
+					index := bytes.IndexAny(buffer, "\r\n")
+					if index >= 0 {
+						delim := buffer[index]
+						lineBytes := redactBytes(buffer[:index], secretBytes)
+						line := string(lineBytes)
+						consumed := index + 1
+						if delim == '\r' {
+							if consumed < len(buffer) {
+								if buffer[consumed] == '\n' {
+									consumed++
+								}
+							} else {
+								skipLF = true
+							}
+						}
+						shift(consumed)
+						onLine(line)
+						continue
+					}
+					if len(buffer) < flushAt {
+						break
+					}
+					if len(secretBytes) > 0 {
+						buffer = redactBytes(buffer, secretBytes)
+					}
+					if len(buffer) < flushAt {
+						break
+					}
+					safeEnd := len(buffer) - overlap
+					if safeEnd > maxLineBytes {
+						safeEnd = maxLineBytes
+					}
+					cut := utf8SafeCut(buffer, safeEnd)
+					if cut <= 0 {
+						break
+					}
+					line := string(buffer[:cut])
+					shift(cut)
 					onLine(line)
-					continue
 				}
-				if len(buffer) < maxLineBytes {
-					break
-				}
-				cut := utf8SafeCut(buffer, maxLineBytes)
-				line := string(buffer[:cut])
-				shift(cut)
-				onLine(line)
 			}
 		}
 		if readErr != nil {
-			if len(buffer) > 0 {
-				onLine(string(buffer))
+			if onLine != nil && len(buffer) > 0 {
+				onLine(string(redactBytes(buffer, secretBytes)))
 			}
 			return
 		}
 	}
 }
 
-// utf8SafeCut returns the largest cut <= limit that does not split a multibyte UTF-8 rune.
+func redactBytes(data []byte, secrets [][]byte) []byte {
+	if len(secrets) == 0 || len(data) == 0 {
+		return data
+	}
+	out := data
+	for _, secret := range secrets {
+		if bytes.Contains(out, secret) {
+			out = bytes.ReplaceAll(out, secret, []byte("***"))
+		}
+	}
+	return out
+}
+
+// utf8SafeCut returns the largest cut <= limit that ends on a complete UTF-8 rune boundary,
+// keeping any trailing incomplete multibyte sequence buffered for the next read.
 func utf8SafeCut(data []byte, limit int) int {
-	if limit >= len(data) {
-		return len(data)
+	if limit > len(data) {
+		limit = len(data)
 	}
-	cut := limit
-	for cut > 0 && cut > limit-utf8.UTFMax && !utf8.RuneStart(data[cut]) {
-		cut--
+	if limit <= 0 {
+		return 0
 	}
-	if cut == 0 {
+	start := limit - 1
+	for start > 0 && limit-start < utf8.UTFMax && !utf8.RuneStart(data[start]) {
+		start--
+	}
+	if !utf8.FullRune(data[start:limit]) {
+		if start > 0 {
+			return start
+		}
 		return limit
 	}
-	return cut
+	return limit
 }
 
 // osFS is the production HostFS implementation.
