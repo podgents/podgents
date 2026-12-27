@@ -63,7 +63,7 @@ func (s *Service) loadDistillExistingContext(ctx context.Context, workspaceID, a
 
 	seen := make(map[string]struct{}, postRunExistingMemoriesLimit)
 	entries := make([]MemoryEntry, 0, postRunExistingMemoriesLimit)
-	if recalled, err := s.recallMemoryCore(ctx, workspaceID, agentID, MemoryRecallInput{
+	if recalled, err := s.recallMemoryCore(ctx, s.pool, workspaceID, agentID, MemoryRecallInput{
 		Query: clipRunes(strings.TrimSpace(cueText), 600),
 		Limit: postRunExistingMemoriesLimit,
 	}, false); err == nil {

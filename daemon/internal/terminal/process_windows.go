@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+
+	"github.com/podgents/podgents/daemon/internal/tools"
 )
 
 // shellProcess is the platform view of one running shell. Windows has no PTY path in this
@@ -17,8 +20,15 @@ type shellProcess struct {
 	stdin          io.WriteCloser
 	stdout         io.Reader
 	stderr         io.Reader
+	stdoutCloser   io.Closer
+	stderrCloser   io.Closer
 	master         *os.File
 	supportsResize bool
+
+	mu               sync.Mutex
+	exited           bool
+	releaseJob       func()
+	closeReadersOnce sync.Once
 }
 
 func machineShell() (string, error) {
@@ -41,30 +51,120 @@ func startProcess(command *exec.Cmd, tty bool, cols, rows int, env []string) (*s
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	// Use explicit os.Pipe pairs so exec.Cmd.Wait can run independently of pipe readers.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := command.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	command.Stdout = stdoutW
+	command.Stderr = stderrW
 	if err := command.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, err
 	}
-	return &shellProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	releaseJob, _ := tools.TrackProcessTree(command)
+	return &shellProcess{
+		command: command, stdin: stdin, stdout: stdoutR, stderr: stderrR,
+		stdoutCloser: stdoutR, stderrCloser: stderrR,
+		releaseJob: releaseJob,
+	}, nil
 }
 
 func (p *shellProcess) resize(cols, rows int) {}
 
-func (p *shellProcess) terminate() {
-	if p == nil || p.command == nil || p.command.Process == nil {
-		return
+func (p *shellProcess) wait() error {
+	if p == nil || p.command == nil {
+		return nil
 	}
-	_ = p.command.Process.Kill()
+	err := p.command.Wait()
+	// Closing the Job Object handle kills descendants cleanly without PID-reuse risk.
+	p.markExited()
+	return err
 }
 
-func (p *shellProcess) close() {}
+func (p *shellProcess) markExited() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.exited = true
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+}
+
+func (p *shellProcess) closeReaders() {
+	if p == nil {
+		return
+	}
+	p.closeReadersOnce.Do(func() {
+		if p.stdoutCloser != nil {
+			_ = p.stdoutCloser.Close()
+		}
+		if p.stderrCloser != nil {
+			_ = p.stderrCloser.Close()
+		}
+	})
+}
+
+func (p *shellProcess) terminate() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.exited {
+		p.mu.Unlock()
+		return
+	}
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	var proc *os.Process
+	if p.command != nil {
+		proc = p.command.Process
+	}
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+	if proc != nil {
+		_ = proc.Kill()
+	}
+}
+
+func (p *shellProcess) close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	releaseJob := p.releaseJob
+	p.releaseJob = nil
+	stdin := p.stdin
+	p.mu.Unlock()
+	if releaseJob != nil {
+		releaseJob()
+	}
+	p.closeReaders()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+}
 
 func exitCode(err error) int {
 	if err == nil {

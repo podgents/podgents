@@ -161,7 +161,7 @@ func (s *Service) startTargetsTx(ctx context.Context, tx pgx.Tx, item topicRow, 
 		if !ok {
 			return false, nil
 		}
-		return s.canUse(ctx, item.WorkspaceID, agentID, actorUserID, agent.CreatedBy == actorUserID)
+		return s.canUse(ctx, tx, item.WorkspaceID, agentID, actorUserID, agent.CreatedBy == actorUserID)
 	}
 	hits := map[string]map[string]bool{}
 	add := func(agentID, trigger string) {

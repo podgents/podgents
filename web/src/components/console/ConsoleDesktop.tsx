@@ -326,7 +326,10 @@ export function ConsoleDesktop({
     };
 
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") cancel();
+      if (event.key === "Escape" && interactionRef.current) {
+        event.preventDefault();
+        cancel();
+      }
     };
 
     window.addEventListener("pointermove", move);
@@ -524,6 +527,7 @@ export function ConsoleDesktop({
   return (
     <div
       data-console-desktop=""
+      data-interacting={activeInteraction ? "true" : undefined}
       className="flex h-full min-w-max items-stretch gap-5 px-5"
       style={{ paddingTop: CANVAS_TOP_PAD, paddingBottom: CANVAS_BOTTOM_PAD }}
     >

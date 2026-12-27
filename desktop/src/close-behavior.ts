@@ -20,6 +20,7 @@ export interface CloseBehaviorOptions {
  */
 export class CloseBehaviorController {
   private closeToBackground: boolean;
+  private trayAvailable = true;
   private quitting = false;
 
   constructor(private readonly opts: CloseBehaviorOptions) {
@@ -36,6 +37,11 @@ export class CloseBehaviorController {
     return this.closeToBackground;
   }
 
+  /** Records whether a system tray icon is available during this session without changing the saved setting. */
+  setTrayAvailable(available: boolean): void {
+    this.trayAvailable = available;
+  }
+
   markQuitting(): void {
     this.quitting = true;
   }
@@ -44,9 +50,9 @@ export class CloseBehaviorController {
     return this.quitting;
   }
 
-  /** Hides the main window on user-initiated close when close-to-background is enabled. */
+  /** Hides the main window on user-initiated close when close-to-background is enabled and a tray is available. */
   handleMainWindowClose(event: { preventDefault(): void }, window: ClosableMainWindow): "hidden" | "close" {
-    if (this.quitting || !this.closeToBackground) return "close";
+    if (this.quitting || !this.effectiveCloseToBackground()) return "close";
     event.preventDefault();
     if (window.isDestroyed()) return "hidden";
     // Hiding a macOS fullscreen window directly leaves an empty black Space; exit fullscreen first.
@@ -70,12 +76,16 @@ export class CloseBehaviorController {
 
   /** Returns true when closing the main window should terminate the app instead of staying alive. */
   shouldQuitOnMainWindowClosed(): boolean {
-    return !this.quitting && !this.closeToBackground;
+    return !this.quitting && !this.effectiveCloseToBackground();
   }
 
   /** Returns true when the app should exit after all BrowserWindows are closed. */
   shouldQuitOnAllWindowsClosed(): boolean {
-    if (this.quitting || !this.closeToBackground) return true;
+    if (this.quitting || !this.effectiveCloseToBackground()) return true;
     return this.opts.platform !== "darwin";
+  }
+
+  private effectiveCloseToBackground(): boolean {
+    return this.closeToBackground && this.trayAvailable;
   }
 }

@@ -304,7 +304,7 @@ func (s *Service) Inputs(ctx context.Context, m machine.Credential, runID string
 	if run.MachineID != "" && run.MachineID != m.MachineID {
 		return nil, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "run_machine_mismatch"})
 	}
-	return s.inputsForLease(ctx, m.WorkspaceID, runID)
+	return s.inputsForLease(ctx, s.pool, m.WorkspaceID, runID)
 }
 
 // ConsumeInput confirms an appended input was handled by the current execution: it finishes

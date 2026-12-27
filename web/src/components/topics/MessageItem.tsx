@@ -170,7 +170,7 @@ export const MessageItem = memo(function MessageItem({
         <MessageHeader
           className={cn(
             mine &&
-              "opacity-75 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100 desk:opacity-0",
+              "opacity-75 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:hover)]:opacity-0",
           )}
         >
           {mine ? null : isAgent ? (
@@ -218,8 +218,8 @@ export const MessageItem = memo(function MessageItem({
               title={t("decision.record")}
               className={cn(
                 "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
-                "opacity-75 transition-[opacity,color,background-color] duration-150 desk:opacity-0",
-                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
+                "opacity-75 transition-[opacity,color,background-color] duration-150 [@media(hover:hover)]:opacity-0",
+                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
               )}
             >
               <BookmarkPlus className="size-3.5" aria-hidden="true" />
@@ -233,9 +233,9 @@ export const MessageItem = memo(function MessageItem({
               title={copied ? t("common.copied") : t("common.copy")}
               className={cn(
                 "inline-grid size-7 flex-none place-items-center rounded-md text-ink-4 desk:size-6",
-                "opacity-75 transition-[opacity,color,background-color] duration-150 desk:opacity-0",
-                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100",
-                copied && "text-ok opacity-100",
+                "transition-[opacity,color,background-color] duration-150",
+                "hover:bg-surface-3 hover:text-ink focus-visible:opacity-100 group-focus-within/message:opacity-100 group-hover/message:opacity-100",
+                copied ? "text-ok opacity-100" : "opacity-75 [@media(hover:hover)]:opacity-0",
               )}
             >
               {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}

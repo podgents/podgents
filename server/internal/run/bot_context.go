@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -32,7 +34,7 @@ type BotRecalledMemory struct {
 
 // BotMemoryRecaller retrieves relevant long-term memories for a bot given the current cue text.
 type BotMemoryRecaller interface {
-	RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]BotRecalledMemory, error)
+	RecallForPrompt(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, cue string, limit int) ([]BotRecalledMemory, error)
 }
 
 // BotMemoryDistiller optionally distills durable long-term memories from a retired session archive.
@@ -99,10 +101,10 @@ type botPromptContext struct {
 	Wakeup              *botPromptWakeup
 }
 
-func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
+func (s *Service) loadBotPromptContext(ctx context.Context, q pgx.Tx, workspaceID, agentID, workItemID, recallCue string) (*botPromptContext, error) {
 	var enabled bool
 	var desktopPreference, desktopSource, desktopMachineID string
-	err := s.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT enabled, desktop_preference, coalesce(desktop_source, 'auto'), coalesce(desktop_machine_id::text, '')
 		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
 		workspaceID, agentID).Scan(&enabled, &desktopPreference, &desktopSource, &desktopMachineID)
@@ -112,7 +114,7 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 
 	var wakeup *botPromptWakeup
 	if workItemID != "" {
-		w, wErr := sqlkit.QueryOne(ctx, s.pool, `
+		w, wErr := sqlkit.QueryOne(ctx, q, `
 			SELECT bw.id::text, bw.source, bw.source_id, bw.provenance,
 			       bw.created_by_kind, bw.created_by_id,
 			       coalesce(bw.origin_user_id::text, ''),
@@ -155,7 +157,7 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 		return nil, nil
 	}
 
-	poolReady, activeDesktopID, _, _ := s.inspectBotRemotePool(ctx, workspaceID, agentID, desktopMachineID)
+	poolReady, activeDesktopID, _, _ := s.inspectBotRemotePool(ctx, q, workspaceID, agentID, desktopMachineID)
 	out := &botPromptContext{
 		Enabled:             enabled,
 		DesktopPreference:   desktopPreference,
@@ -169,7 +171,7 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 	// Load core memory and active long-term memory count in one query.
 	var memContent, memByKind, memByID, memByName string
 	var memMax int
-	if err := s.pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT coalesce(m.content, ''), coalesce(m.max_bytes, 0),
 		       coalesce(m.updated_by_kind, ''), coalesce(m.updated_by_id, ''),
 		       coalesce(nullif(u.display_name, ''), u.email, ''),
@@ -199,7 +201,16 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 			cueParts = append(cueParts, trimmedCue)
 		}
 		cue := truncateRunes(strings.Join(cueParts, "\n"), 1000)
-		recalled, rErr := s.botMemory.RecallForPrompt(ctx, workspaceID, agentID, cue, maxPromptRecalledMemories)
+		// Recall is optional. Keep a failed query or reinforcement write from aborting the claim.
+		recalled, rErr := sqlkit.WithTxValue(ctx, q, func(tx pgx.Tx) ([]BotRecalledMemory, error) {
+			items, err := s.botMemory.RecallForPrompt(ctx, tx, workspaceID, agentID, cue, maxPromptRecalledMemories)
+			// Best-effort memory writes can log a SQL error but return results.
+			// Roll back this savepoint instead of trying to release it in a failed transaction.
+			if err == nil && tx.Conn().PgConn().TxStatus() == 'E' {
+				return nil, unavailable()
+			}
+			return items, err
+		})
 		if rErr != nil {
 			s.logger().Warn("bot_memory_prompt_recall_failed", "workspace_id", workspaceID, "agent_id", agentID, "error", rErr)
 		} else {
@@ -208,7 +219,7 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 	}
 
 	// Fetch open todos and total open count in a single query.
-	todos, err := sqlkit.QueryAll(ctx, s.pool, `
+	todos, err := sqlkit.QueryAll(ctx, q, `
 		SELECT t.id::text, t.title, t.note, t.due_at, t.follow_up_at,
 		       t.created_by_kind, t.created_by_id,
 		       coalesce(nullif(u.display_name, ''), u.email, ''),
@@ -242,13 +253,13 @@ func (s *Service) loadBotPromptContext(ctx context.Context, workspaceID, agentID
 	return out, nil
 }
 
-func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID, desktopMachineID string) (poolReady bool, desktopID, machineID, resolution string) {
-	if s.pool == nil || workspaceID == "" || agentID == "" {
+func (s *Service) inspectBotRemotePool(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, desktopMachineID string) (poolReady bool, desktopID, machineID, resolution string) {
+	if q == nil || workspaceID == "" || agentID == "" {
 		return false, "", "", ""
 	}
 	cutoff := s.now().UTC().Add(-90 * time.Second)
 	if desktopMachineID != "" {
-		_ = s.pool.QueryRow(ctx, `
+		_ = q.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM machines
 				WHERE workspace_id = $1
@@ -260,7 +271,7 @@ func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID
 				  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
 			)`, workspaceID, desktopMachineID, cutoff).Scan(&poolReady)
 	} else {
-		_ = s.pool.QueryRow(ctx, `
+		_ = q.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM machines
 				WHERE workspace_id = $1
@@ -271,7 +282,7 @@ func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID
 				  AND coalesce((virtual_desktop_pool_status->>'docker_available')::boolean, false) = true
 			)`, workspaceID, cutoff).Scan(&poolReady)
 	}
-	_ = s.pool.QueryRow(ctx, `
+	_ = q.QueryRow(ctx, `
 		SELECT id::text, machine_id::text, resolution
 		FROM virtual_desktop_instances
 		WHERE workspace_id = $1 AND agent_id = $2 AND state <> 'removing'
@@ -279,23 +290,23 @@ func (s *Service) inspectBotRemotePool(ctx context.Context, workspaceID, agentID
 	return poolReady, desktopID, machineID, resolution
 }
 
-func (s *Service) resolveRunVirtualDesktop(ctx context.Context, workspaceID, agentID, machineID string) *v1.RunVirtualDesktop {
-	if s.pool == nil || workspaceID == "" || agentID == "" {
+func (s *Service) resolveRunVirtualDesktop(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, machineID string) *v1.RunVirtualDesktop {
+	if q == nil || workspaceID == "" || agentID == "" {
 		return nil
 	}
 	var botEnabled bool
 	var source, desktopMachineID string
-	if err := s.pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		SELECT enabled, coalesce(desktop_source, 'auto'), coalesce(desktop_machine_id::text, '')
 		FROM agent_bots WHERE workspace_id = $1 AND agent_id = $2`,
 		workspaceID, agentID).Scan(&botEnabled, &source, &desktopMachineID); err != nil || !botEnabled {
 		return nil
 	}
 	var machineKind string
-	_ = s.pool.QueryRow(ctx, `
+	_ = q.QueryRow(ctx, `
 		SELECT kind FROM machines WHERE workspace_id = $1 AND id = $2`,
 		workspaceID, machineID).Scan(&machineKind)
-	poolReady, desktopID, leaseMachineID, resolution := s.inspectBotRemotePool(ctx, workspaceID, agentID, desktopMachineID)
+	poolReady, desktopID, leaseMachineID, resolution := s.inspectBotRemotePool(ctx, q, workspaceID, agentID, desktopMachineID)
 
 	mode := v1.VirtualDesktopModeNone
 	if machineKind == "official" {

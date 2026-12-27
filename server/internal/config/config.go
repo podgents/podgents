@@ -8,6 +8,7 @@
 package config
 
 import (
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -158,6 +159,8 @@ type HTTP struct {
 	IdleTimeout     time.Duration `yaml:"idle_timeout"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 	Compress        bool          `yaml:"compress"`
+	// Only list proxies that append or overwrite X-Forwarded-For with the peer IP.
+	TrustedProxyCIDRs []netip.Prefix `yaml:"trusted_proxy_cidrs"`
 }
 
 // Site configures public-facing website metadata displayed on the landing page.

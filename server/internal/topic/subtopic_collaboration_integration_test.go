@@ -16,12 +16,13 @@ import (
 	"github.com/podgents/podgents/contracts/go/v1/authz"
 	"github.com/podgents/podgents/server/internal/events"
 	"github.com/podgents/podgents/server/internal/pgtest"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/store"
 )
 
 type allowAllUsage struct{}
 
-func (allowAllUsage) CheckUsage(context.Context, string, string, string, bool) (authz.Decision, error) {
+func (allowAllUsage) CheckUsageWith(context.Context, sqlkit.Querier, string, string, string, bool) (authz.Decision, error) {
 	return authz.Decision{Allowed: true}, nil
 }
 

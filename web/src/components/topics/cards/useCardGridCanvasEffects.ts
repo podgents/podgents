@@ -4,6 +4,9 @@ import { useI18n } from "@/lib/i18n";
 import type { GridRect } from "@/lib/topicLayout";
 import type { ActiveDragState, ActiveInteractionSession, ActiveResizeState } from "./cardsGridTypes";
 
+const INTERACTIVE_OVERLAY_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content']";
+
 export interface UseCardGridCanvasEffectsParams {
   gridNode: HTMLDivElement | null;
   searchInputRef: RefObject<HTMLInputElement | null>;
@@ -35,10 +38,11 @@ export function useCardGridCanvasEffects({
   const { t } = useI18n();
   const lastScrolledHighlightRef = useRef<string | null>(null);
 
-  // Pressing `/` outside text inputs focuses the wall search bar for fast keyboard filtering.
+  // Pressing `/` outside text inputs, overlays, and drag/resize interactions focuses the wall search bar.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (activeDragRef.current || activeResizeRef.current) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -49,13 +53,16 @@ export function useCardGridCanvasEffects({
       ) {
         return;
       }
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
+        return;
+      }
       if (!searchInputRef.current) return;
       event.preventDefault();
       searchInputRef.current.focus();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [searchInputRef]);
+  }, [searchInputRef, activeDragRef, activeResizeRef]);
 
   useEffect(() => {
     if (!gridNode || typeof ResizeObserver === "undefined") return;

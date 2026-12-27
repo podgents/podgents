@@ -155,11 +155,11 @@ export const TopicCardsGridCanvas = memo(function TopicCardsGridCanvas({
       ) : null}
 
       {loading && topicsCount === 0 ? (
-        <div className="grid min-h-[50vh] place-items-center">
+        <div className="grid min-h-[50dvh] place-items-center">
           <StatePanel kind="loading" title={t("common.loading")} className="w-full max-w-[440px]" />
         </div>
       ) : visibleRootCount === 0 ? (
-        <div className="grid min-h-[55vh] place-items-center">
+        <div className="grid min-h-[55dvh] place-items-center">
           {hasActiveFilters ? (
             <EmptyState
               title={t("topics.filter.emptyTitle")}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -50,7 +51,7 @@ const (
 
 // BotHook bridges bot routine guardrails, slot fallback, and wakeup tracking into workflow execution.
 type BotHook interface {
-	BeforeScheduledRoutine(ctx context.Context, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, err error)
+	BeforeScheduledRoutine(ctx context.Context, tx pgx.Tx, workspaceID, workflowID, agentID, originUserID, prompt string, now time.Time) (effectiveUserID string, allowed bool, deferUntil *time.Time, afterCommit func(), err error)
 	ResolveRoutineSlot(ctx context.Context, workspaceID, agentID, workflowSlotID string) string
 	EnqueueSilentRoutineWork(ctx context.Context, workspaceID, topicID, agentID, originUserID, sourceEventKey, workflowID, prompt, slotID string, link topic.AutomationLink) (topic.WorkItem, error)
 	RecordRoutineWakeup(ctx context.Context, workspaceID, agentID, originUserID, workflowID, prompt, slotID, workItemID string) error

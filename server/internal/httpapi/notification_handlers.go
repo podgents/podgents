@@ -175,6 +175,9 @@ func parseNotificationCursor(r *http.Request) (int64, bool) {
 
 // handleStreamNotifications serves one user's notification SSE stream.
 func (s *Server) handleStreamNotifications(w http.ResponseWriter, r *http.Request) {
+	r, finish := s.streamRequest(w, r)
+	defer finish()
+
 	principal, ok := s.requireNotifications(w, r)
 	if !ok {
 		return
