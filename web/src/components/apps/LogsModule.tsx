@@ -139,6 +139,7 @@ export function LogsModule({
   const liveNextSinceRef = useRef<string | undefined>(undefined);
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
   const appliedInitialTargetRef = useRef<string>("");
 
   // Reset buffered log lines and stream states when switching app or environment.
@@ -454,12 +455,24 @@ export function LogsModule({
     return () => controller.abort();
   }, [mode, liveFollowing, environmentId, session.config, app.id, selectedPodName, selectedClusterId, effectiveContainer, liveTail, keyword]);
 
-  // Auto-scroll to bottom while live follow is active.
+  const activeFollow = mode === "history" ? following : liveFollowing;
+
+  const handleLogScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+  }, []);
+
+  // Re-engage auto-scroll when live follow is turned on or the active log source changes.
   useEffect(() => {
-    const activeFollow = mode === "history" ? following : liveFollowing;
-    if (!activeFollow || !scrollerRef.current) return;
+    if (activeFollow) stickToBottomRef.current = true;
+  }, [activeFollow, mode, selectedPodKey]);
+
+  // Auto-scroll to bottom while live follow is active unless the user scrolled up to read earlier lines.
+  useEffect(() => {
+    if (!activeFollow || !stickToBottomRef.current || !scrollerRef.current) return;
     scrollerRef.current.scrollTop = scrollerRef.current.scrollHeight;
-  }, [entries, liveLines, following, liveFollowing, mode]);
+  }, [entries, liveLines, activeFollow]);
 
   const loadOlder = async () => {
     if (!environmentId || !session.config.workspaceId || !nextCursor.ts || loadingOlder) return;
@@ -617,7 +630,7 @@ export function LogsModule({
             value={keywordInput}
             onChange={(e) => setKeywordInput(e.target.value)}
             placeholder={t("apps.logs.searchPlaceholder")}
-            className="h-8 pl-8 text-mini"
+            className="h-8 pl-8 text-[16px] desk:text-mini"
           />
         </div>
 
@@ -731,6 +744,7 @@ export function LogsModule({
 
         <div
           ref={scrollerRef}
+          onScroll={handleLogScroll}
           className="h-[55dvh] min-h-[300px] overflow-auto bg-surface font-mono text-micro leading-[1.6] desk:h-[540px]"
         >
           {mode === "history" ? (

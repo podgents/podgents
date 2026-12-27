@@ -127,7 +127,7 @@ export function DocsPage({ plane, slug }: { plane: Plane; slug: string | null })
       <div className="mx-auto grid max-w-[1240px] gap-8 px-4 py-8 desk:grid-cols-[260px_minmax(0,1fr)] desk:px-6 lg:grid-cols-[260px_minmax(0,1fr)_210px]">
         {/* Left Sidebar */}
         <aside className="hidden desk:block">
-          <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
+          <div className="sticky top-24 max-h-[calc(100dvh-7rem)] overflow-y-auto pr-2">
             {sidebarNav}
           </div>
         </aside>
@@ -205,7 +205,7 @@ export function DocsPage({ plane, slug }: { plane: Plane; slug: string | null })
         {/* Right TOC */}
         <aside className="hidden lg:block">
           {headings.length > 0 ? (
-            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto">
+            <div className="sticky top-24 max-h-[calc(100dvh-7rem)] overflow-y-auto">
               <div className="mb-2.5 flex items-center gap-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-ink-3">
                 <List className="size-3.5" aria-hidden="true" />
                 {zh ? "本页目录" : "On this page"}
