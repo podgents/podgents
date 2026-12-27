@@ -51,7 +51,7 @@ export function ResourceDialog({
     >
       <DialogContent
         aria-describedby={undefined}
-        className="flex max-h-[min(78vh,640px)] w-[min(94vw,560px)] flex-col gap-0 overflow-hidden p-0"
+        className="flex max-h-[min(78dvh,640px)] w-[min(94vw,560px)] flex-col gap-0 overflow-hidden p-0"
       >
         <DialogHeader className="flex-none px-5 pb-1 pt-5">
           <DialogTitle>{t("detail.resources")}</DialogTitle>

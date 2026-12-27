@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { Activity, ArrowLeft, BookMarked, Clock3, Repeat2 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -9,6 +9,7 @@ import type { BotWorkbenchConversationActions, useBotWorkbenchActions } from "@/
 import { GentFigure } from "@/components/gent/GentFigure";
 import { Composer } from "@/components/topics/Composer";
 import { MessageStream } from "@/components/topics/MessageStream";
+import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
@@ -107,18 +108,7 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
 }: BotWorkbenchConversationProps) {
   const { t } = useI18n();
   const composerRef = useRef<HTMLDivElement | null>(null);
-  const [composerHeight, setComposerHeight] = useState(0);
-
-  useLayoutEffect(() => {
-    const node = composerRef.current;
-    if (!node) return;
-    const measure = () => setComposerHeight(Math.ceil(node.getBoundingClientRect().height));
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [topic?.id]);
+  const composerHeight = useFloatingComposerHeight(composerRef, topic?.id);
 
   const anchoredTakeoverIds = useMemo(() => {
     const ids = new Set<string>();

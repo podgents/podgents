@@ -29,7 +29,12 @@ export const SheetContent = /*#__PURE__*/ forwardRef<ElementRef<typeof SP.Conten
       <SheetOverlay className={overlayClassName} />
       <SP.Content ref={ref} data-slot="sheet-content" data-side={side} className={cn(sheetVariants({ side }), className)} {...props}>
         {children}
-        {showClose ? <OverlayClose Close={SP.Close} className="absolute right-3 top-[calc(0.875rem+var(--safe-top))]" /> : null}
+        {showClose ? (
+          <OverlayClose
+            Close={SP.Close}
+            className={cn("absolute right-3", side === "bottom" ? "top-3.5" : "top-[calc(0.875rem+var(--safe-top))]")}
+          />
+        ) : null}
       </SP.Content>
     </SheetPortal>
   ),

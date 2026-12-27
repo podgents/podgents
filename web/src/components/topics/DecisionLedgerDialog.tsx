@@ -62,7 +62,7 @@ export function DecisionLedgerDialog({
       <DialogContent
         showClose={false}
         aria-describedby={undefined}
-        className="flex max-h-[min(80vh,660px)] w-[min(94vw,600px)] flex-col gap-0 overflow-hidden p-0"
+        className="flex max-h-[min(80dvh,660px)] w-[min(94vw,600px)] flex-col gap-0 overflow-hidden p-0"
       >
         <DialogHeader className="flex flex-none flex-row items-center gap-2 px-5 pb-2 pt-4">
           <DialogTitle className="flex-1">{t("detail.decisions")}</DialogTitle>
