@@ -103,6 +103,7 @@ export function NewTopicDialog({
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
   const activeScopeRef = useRef({ open, key: draftKey });
   activeScopeRef.current = { open, key: draftKey };
+  const mountedRef = useRef(true);
   const submitGenRef = useRef(0);
   const attachmentDraft = useAttachmentDraft(config, open ? draftKey : "__closed__");
   const [syncedDraft, setSyncedDraft] = useState({ open, key: draftKey });
@@ -133,7 +134,14 @@ export function NewTopicDialog({
     if (!slashOpen) popoverInteractingRef.current = false;
   }, [slashOpen]);
 
-  useEffect(() => clearBlurTimer, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitGenRef.current += 1;
+      clearBlurTimer();
+    };
+  }, []);
 
   // Persist the first message as it is typed so closing the dialog or reloading resumes it.
   const change = (next: string) => {
@@ -392,19 +400,40 @@ export function NewTopicDialog({
         },
       });
       writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
-      writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
-      if (!activeScopeRef.current.open || activeScopeRef.current.key !== targetKey || submitGenRef.current !== gen) return;
+      // Clear persisted draft only when it still matches the submitted snapshot so newer drafts survive late responses.
+      const savedDraft = readDraft(NEW_TOPIC_DRAFT, targetScope);
+      if (savedDraft === rawBody || savedDraft === body) {
+        writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
+      }
+      if (
+        !mountedRef.current ||
+        !activeScopeRef.current.open ||
+        activeScopeRef.current.key !== targetKey ||
+        submitGenRef.current !== gen
+      ) {
+        return;
+      }
       attachmentDraft.reset();
       reset();
       editorRef.current?.clear();
       setFirst("");
       onCreated(topic);
     } catch (error) {
-      if (activeScopeRef.current.open && activeScopeRef.current.key === targetKey && submitGenRef.current === gen) {
+      if (
+        mountedRef.current &&
+        activeScopeRef.current.open &&
+        activeScopeRef.current.key === targetKey &&
+        submitGenRef.current === gen
+      ) {
         setFailure(error instanceof ApiFailure ? error : null);
       }
     } finally {
-      if (activeScopeRef.current.open && activeScopeRef.current.key === targetKey && submitGenRef.current === gen) {
+      if (
+        mountedRef.current &&
+        activeScopeRef.current.open &&
+        activeScopeRef.current.key === targetKey &&
+        submitGenRef.current === gen
+      ) {
         setSubmitting(false);
       }
     }

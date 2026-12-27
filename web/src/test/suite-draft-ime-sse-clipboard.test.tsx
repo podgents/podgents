@@ -690,6 +690,67 @@ describe("Draft isolation and local attachment recovery", () => {
     });
     expect(editorText(screen.getByRole("textbox"))).toBe("dialog ws-b draft");
     expect(onCreatedDialog).not.toHaveBeenCalled();
+    dialogView.unmount();
+
+    // 4. Close/unmount NewTopicDialog after submit, reopen a fresh instance and type a new draft:
+    // late resolution of the unmounted instance's createTopic must not wipe the new persisted draft or call onCreated.
+    window.localStorage.clear();
+    let resolveUnmountedCreate: ((t: ReturnType<typeof makeTopic>) => void) | null = null;
+    apiMocks.createTopic.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveUnmountedCreate = resolve; }),
+    );
+    const onCreatedOld = vi.fn();
+    const firstDialog = renderZh(
+      <NewTopicDialog
+        open
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={onCreatedOld}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "old submitted draft");
+    fireEvent.click(screen.getByRole("button", { name: /创建并发送/ }));
+    await waitFor(() => expect(apiMocks.createTopic).toHaveBeenCalledTimes(3));
+    // Simulate NewTopicButton unmounting NewTopicDialog directly on close (open stays true on the unmounted instance).
+    firstDialog.unmount();
+
+    // Reopen fresh dialog in the same workspace and replace draft with newer text.
+    const onCreatedNew = vi.fn();
+    const secondDialog = renderZh(
+      <NewTopicDialog
+        open
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={onCreatedNew}
+      />,
+    );
+    const reopenedEditor = screen.getByRole("textbox");
+    act(() => {
+      editorOf(reopenedEditor).dispatch({
+        changes: { from: 0, to: editorOf(reopenedEditor).state.doc.length, insert: "fresh reopened draft" },
+      });
+    });
+    expect(readDraft(NEW_TOPIC_DRAFT, { userId: "u1", workspaceId: "ws-a" })).toBe("fresh reopened draft");
+
+    await act(async () => {
+      resolveUnmountedCreate?.(makeTopic({ id: "t-old-unmounted" }));
+      await Promise.resolve();
+    });
+    expect(readDraft(NEW_TOPIC_DRAFT, { userId: "u1", workspaceId: "ws-a" })).toBe("fresh reopened draft");
+    expect(editorText(reopenedEditor)).toBe("fresh reopened draft");
+    expect(onCreatedOld).not.toHaveBeenCalled();
+    expect(onCreatedNew).not.toHaveBeenCalled();
+    secondDialog.unmount();
   });
 });
 

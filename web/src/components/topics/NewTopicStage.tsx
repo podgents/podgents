@@ -87,6 +87,7 @@ export function NewTopicStage({
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
   const activeDraftKeyRef = useRef(draftKey);
   activeDraftKeyRef.current = draftKey;
+  const mountedRef = useRef(true);
   const submitGenRef = useRef(0);
   const attachmentDraft = useAttachmentDraft(config, draftKey);
   const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey);
@@ -117,7 +118,14 @@ export function NewTopicStage({
     if (!slashOpen) popoverInteractingRef.current = false;
   }, [slashOpen]);
 
-  useEffect(() => clearBlurTimer, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitGenRef.current += 1;
+      clearBlurTimer();
+    };
+  }, []);
 
   // Restore saved new-topic defaults and scoped draft attachments on workspace or user change.
   useEffect(() => {
@@ -356,18 +364,22 @@ export function NewTopicStage({
         },
       });
       writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
-      writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
-      if (activeDraftKeyRef.current !== targetKey || submitGenRef.current !== gen) return;
+      // Clear persisted draft only when it still matches the submitted snapshot so newer drafts survive late responses.
+      const savedDraft = readDraft(NEW_TOPIC_DRAFT, targetScope);
+      if (savedDraft === rawBody || savedDraft === body) {
+        writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
+      }
+      if (!mountedRef.current || activeDraftKeyRef.current !== targetKey || submitGenRef.current !== gen) return;
       attachmentDraft.reset();
       editorRef.current?.clear();
       setFirst("");
       onCreated(topic);
     } catch (error) {
-      if (activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
+      if (mountedRef.current && activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
         setFailure(error instanceof ApiFailure ? error : null);
       }
     } finally {
-      if (activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
+      if (mountedRef.current && activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
         setSubmitting(false);
       }
     }
