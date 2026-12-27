@@ -567,6 +567,64 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.unread.getReadWatermark("t1")).toBe(14);
   });
 
+  it("preserves explicit jump-to-latest intent from detached history back to the live tail and advances read watermark once end is visible", async () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 18 } }));
+    const topic = makeTopic({ id: "t1", watermark: 250 });
+    const detachedRange = makeMessages(6, 105, "t1");
+    const liveTail = makeMessages(151, 250, "t1");
+    const jumpToLatest = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    const { result, rerender } = renderProgress({
+      topic,
+      messages: detachedRange,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: true,
+      jumpToLatest,
+    });
+
+    // First jump attempt fails: intent clears, watermark remains #18.
+    await act(async () => {
+      result.current.reading.handleJumpToLatest();
+      await Promise.resolve();
+    });
+    expect(result.current.unread.getReadWatermark("t1")).toBe(18);
+
+    // Retry succeeds and switches messages back to live tail [151..250] (where #19 is above window).
+    await act(async () => {
+      result.current.reading.handleJumpToLatest();
+      await Promise.resolve();
+    });
+    rerender({
+      topic,
+      messages: liveTail,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+      jumpToLatest,
+    });
+
+    // Even though unreadJumpTarget sees remote/above (#19), explicit jump intent prevents re-gating
+    // and advances read watermark to #250 once the bottom of the live window is visibly rendered.
+    act(() => {
+      result.current.reading.handleVisibleReadProgress({
+        minVisibleSequence: 245,
+        maxVisibleSequence: 250,
+        userDriven: false,
+        didScroll: false,
+        reachedEnd: true,
+        scrollDirection: "none",
+      });
+    });
+    expect(result.current.unread.getReadWatermark("t1")).toBe(250);
+    expect(result.current.unread.isUnread("t1", 250)).toBe(false);
+  });
+
   it("does not enter a render loop when card and drawer observe stale and fresh watermarks for the same topic", () => {
     window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5 } }));
     const staleTopic = makeTopic({ id: "t1", watermark: 10 });
