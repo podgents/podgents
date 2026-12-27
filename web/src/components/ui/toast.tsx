@@ -8,13 +8,15 @@ import { cn } from "@/lib/cn"
 export interface ToastOptions { message: string; expression?: GentExpression; tone?: "default" | "error"; duration?: number; action?: { label: string; onClick: () => void } }
 const ToastContext = /*#__PURE__*/ createContext<{ toast: (options: ToastOptions | string) => void } | null>(null)
 
+const TOAST_BOTTOM_OFFSET = "max(calc(24px + var(--safe-bottom)), calc(var(--floating-composer-h, 0px) + 12px))"
+
 export function Toaster(props: ComponentProps<typeof Sonner>) {
   const { resolvedTheme } = usePreferences()
   return (
     <Sonner
       theme={resolvedTheme} position="bottom-center"
-      offset={{ bottom: "calc(24px + var(--safe-bottom))" }}
-      mobileOffset={{ bottom: "calc(136px + var(--safe-bottom))", left: "max(16px, var(--safe-left))", right: "max(16px, var(--safe-right))" }}
+      offset={{ bottom: TOAST_BOTTOM_OFFSET }}
+      mobileOffset={{ bottom: TOAST_BOTTOM_OFFSET, left: "max(16px, var(--safe-left))", right: "max(16px, var(--safe-right))" }}
       gap={8} duration={2600} visibleToasts={3} closeButton={false}
       className="podgents-toaster [@media(max-width:600px)]:!w-auto"
       toastOptions={{ unstyled: false, classNames: { toast: "!bg-transparent !border-0 !shadow-none !p-0 !rounded-none !min-h-0 !text-ink-2 !left-0 !right-0 !w-fit !mx-auto", title: "!text-body", description: "!text-tiny" } }}

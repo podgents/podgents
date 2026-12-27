@@ -4,6 +4,9 @@ import { useI18n } from "@/lib/i18n";
 import type { GridRect } from "@/lib/topicLayout";
 import type { ActiveDragState, ActiveInteractionSession, ActiveResizeState } from "./cardsGridTypes";
 
+const INTERACTIVE_OVERLAY_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content']";
+
 export interface UseCardGridCanvasEffectsParams {
   gridNode: HTMLDivElement | null;
   searchInputRef: RefObject<HTMLInputElement | null>;
@@ -50,11 +53,7 @@ export function useCardGridCanvasEffects({
       ) {
         return;
       }
-      if (
-        document.querySelector(
-          "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-radix-popper-content-wrapper]",
-        )
-      ) {
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
         return;
       }
       if (!searchInputRef.current) return;

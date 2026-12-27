@@ -118,7 +118,6 @@ describe("native Mermaid engine and MermaidDiagram component", () => {
 
     const inlineId = document.querySelector('[data-rich-block="mermaid"] svg[role="img"]')?.id;
     const expandBtn = screen.getByRole("button", { name: "Expand" });
-    expandBtn.focus();
     fireEvent.click(expandBtn);
     const dialog = screen.getByRole("dialog", { name: "mermaid" });
     expect(dialog.querySelector('svg[role="img"]')?.id).not.toBe(inlineId);

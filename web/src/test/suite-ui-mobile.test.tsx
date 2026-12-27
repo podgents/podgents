@@ -32,6 +32,7 @@ import { TopicStageWindow } from "@/components/topics/TopicStageWindow";
 import { ConfirmBlockCard } from "@/components/topics/blocks/ConfirmAndActionsBlocks";
 import { useCardGridCanvasEffects } from "@/components/topics/cards/useCardGridCanvasEffects";
 import { usePendingCardUpdates } from "@/components/topics/cards/usePendingCardUpdates";
+import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
 import { buildDirectory } from "@/components/topics/directory";
 import { AutoLoadMore } from "@/components/ui/auto-load-more";
 import { Button } from "@/components/ui/button";
@@ -705,6 +706,21 @@ describe("mobile touch polish, rich text toolbar, audit/fields panes, and numeri
     fireEvent.keyDown(window, { key: "/" });
     expect(document.activeElement).not.toBe(searchInput);
     dragRef.current = null as unknown as never;
+    const tooltipPopper = document.createElement("div");
+    tooltipPopper.setAttribute("data-radix-popper-content-wrapper", "");
+    tooltipPopper.innerHTML = '<div data-slot="tooltip-content">Preview</div>';
+    document.body.appendChild(tooltipPopper);
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).toBe(searchInput);
+    searchInput.blur();
+    tooltipPopper.remove();
+    const popoverPopper = document.createElement("div");
+    popoverPopper.setAttribute("data-radix-popper-content-wrapper", "");
+    popoverPopper.innerHTML = '<div data-slot="popover-content">Menu</div>';
+    document.body.appendChild(popoverPopper);
+    fireEvent.keyDown(window, { key: "/" });
+    expect(document.activeElement).not.toBe(searchInput);
+    popoverPopper.remove();
     const modalEl = document.createElement("div");
     modalEl.setAttribute("role", "dialog");
     document.body.appendChild(modalEl);
@@ -715,6 +731,25 @@ describe("mobile touch polish, rich text toolbar, audit/fields panes, and numeri
     expect(document.activeElement).toBe(searchInput);
     slashHook.unmount();
     searchInput.remove();
+
+    const composerHost = document.createElement("div");
+    let mockComposerH = 128;
+    vi.spyOn(composerHost, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, window.innerHeight - mockComposerH, 393, mockComposerH));
+    let roCallback: ResizeObserverCallback | null = null;
+    class ComposerResizeStub {
+      constructor(cb: ResizeObserverCallback) { roCallback = cb; }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal("ResizeObserver", ComposerResizeStub);
+    const heightHook = renderHook(() => useFloatingComposerHeight({ current: composerHost }, "t1"));
+    expect(document.documentElement.style.getPropertyValue("--floating-composer-h")).toBe("128px");
+    mockComposerH = 224;
+    act(() => roCallback?.([], {} as ResizeObserver));
+    expect(document.documentElement.style.getPropertyValue("--floating-composer-h")).toBe("224px");
+    heightHook.unmount();
+    expect(document.documentElement.style.getPropertyValue("--floating-composer-h")).toBe("");
 
     const scroller = document.createElement("div");
     Object.defineProperty(scroller, "scrollTop", { value: 300, writable: true });

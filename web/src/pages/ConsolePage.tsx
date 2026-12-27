@@ -87,6 +87,9 @@ const AttachmentPreviewDialog = lazy(() =>
   })),
 );
 
+const INTERACTIVE_OVERLAY_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content'], [data-console-desktop][data-interacting='true']";
+
 /**
  * Console: an infinitely extending desktop combining non-editable dynamic preset zones
  * (Focus, Monitoring, Services & Infra, Overview) and user-managed custom zones.
@@ -339,11 +342,7 @@ export function ConsolePage() {
       ) {
         return;
       }
-      if (
-        document.querySelector(
-          "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-radix-popper-content-wrapper], [data-console-desktop][data-interacting='true']",
-        )
-      ) {
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
         return;
       }
       setEditing(false);
@@ -541,11 +540,7 @@ export function ConsolePage() {
           target.tagName === "SELECT" ||
           target.isContentEditable);
       if (editable) return;
-      if (
-        document.querySelector(
-          "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-radix-popper-content-wrapper], [data-console-desktop][data-interacting='true']",
-        )
-      ) {
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
         return;
       }
 

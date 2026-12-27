@@ -141,8 +141,8 @@ export function MermaidDiagram({ source }: { source: string }) {
               <button
                 type="button"
                 aria-label={t("chat.blocks.expand", "Expand")}
-                onClick={() => {
-                  openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                onClick={(event) => {
+                  openerRef.current = event.currentTarget;
                   setExpanded(true);
                 }}
                 className="grid size-6 place-items-center rounded-md text-ink-4 hover:bg-surface-3 hover:text-ink"
