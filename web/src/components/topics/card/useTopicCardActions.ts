@@ -33,7 +33,6 @@ export interface UseTopicCardActionsParams {
   quickDraft: string;
   setQuickDraft: (value: string) => void;
   setComposerActive: (active: boolean) => void;
-  acknowledge: () => void;
   conversation: ReturnType<typeof useConversation>;
   attachmentDraft: ReturnType<typeof useAttachmentDraft>;
   onStatusChange?: (status: TopicStatus) => Promise<void>;
@@ -54,7 +53,6 @@ export function useTopicCardActions({
   quickDraft,
   setQuickDraft,
   setComposerActive,
-  acknowledge,
   conversation,
   attachmentDraft,
   onStatusChange,
@@ -135,7 +133,6 @@ export function useTopicCardActions({
   const resetAttachmentDraft = attachmentDraft.reset;
   const sendMessage = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
-      acknowledge();
       setSending(true);
       setSendError(null);
       try {
@@ -157,7 +154,7 @@ export function useTopicCardActions({
         setSending(false);
       }
     },
-    [acknowledge, conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
+    [conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
   );
 
   const withdrawUserMessage = useCallback(
@@ -184,7 +181,6 @@ export function useTopicCardActions({
   const submitQuickReply = useCallback(async () => {
     const trimmed = quickDraft.trim();
     if (!trimmed || sending) return;
-    acknowledge();
     setSending(true);
     setSendError(null);
     try {
@@ -204,7 +200,7 @@ export function useTopicCardActions({
     } finally {
       setSending(false);
     }
-  }, [quickDraft, sending, acknowledge, hydrated, conversation.topic, conversation.actions, config, topic.id, setQuickDraft, onTopicUpdated, t]);
+  }, [quickDraft, sending, hydrated, conversation.topic, conversation.actions, config, topic.id, setQuickDraft, onTopicUpdated, t]);
 
   const stopRuns = useCallback(
     async (runIds: string[]) => {

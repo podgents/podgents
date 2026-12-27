@@ -38,6 +38,9 @@ export interface BotWorkbenchConversationActions {
   ) => Promise<unknown>;
   sync: (mode: "full" | "delta") => Promise<unknown>;
   loadEarlier: () => Promise<unknown> | void;
+  loadLater?: () => Promise<unknown> | void;
+  loadRangeAfterSequence?: (afterSequence: number) => Promise<Message | null>;
+  jumpToLatest?: () => Promise<void>;
   withdraw: (messageId: string) => Promise<unknown>;
   decide: (operation: Operation, decision: "approved" | "rejected") => Promise<unknown>;
   refreshOperations: () => Promise<unknown> | void;

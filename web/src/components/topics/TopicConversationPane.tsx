@@ -27,6 +27,7 @@ import { useTopicPaneLayoutEffects } from "./conversation/useTopicPaneLayoutEffe
 import { useTopicPaneViewModel } from "./conversation/useTopicPaneViewModel";
 import { useTopicStageController } from "./conversation/useTopicStageController";
 import { useTopicTakeoverActions } from "./conversation/useTopicTakeoverActions";
+import { useTopicReadingProgress } from "./stream/useTopicReadingProgress";
 
 export type { TopicConversationPaneProps };
 
@@ -186,6 +187,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const handleRetryRun = useCallback((id: string) => void actions.retryRuns(id), [actions.retryRuns]);
   const handleOpenTopicRun = useCallback((id: string) => { if (topic) onOpenRun(topic.id, id); }, [topic, onOpenRun]);
   const handleLoadEarlier = useCallback(() => void conversation.actions.loadEarlier(), [conversation.actions]);
+  const handleLoadLater = useCallback(() => void conversation.actions.loadLater(), [conversation.actions]);
   const handleWithdraw = useCallback((msg: Message) => void actions.withdrawUserMessage(msg), [actions.withdrawUserMessage]);
   const handleInterrupt = useCallback((runIds: string[]) => void actions.stopRuns(runIds), [actions.stopRuns]);
   const handleChangeStatus = useCallback((s: TopicStatus) => void actions.changeStatus(s), [actions.changeStatus]);
@@ -210,6 +212,19 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const showDetailColumn = !isCreating && detailVisible && Boolean(topicId) && (Boolean(topic) || detailPending);
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
+
+  const activeSearching = searching && query.trim().length > 0;
+  const reading = useTopicReadingProgress({
+    topic,
+    messages: conversation.messages,
+    loading: conversation.loading,
+    searching: activeSearching,
+    hasEarlier: conversation.hasEarlier,
+    hasLater: conversation.hasLater,
+    hasExternalJump: Boolean(decisions.jumpTarget),
+    loadRangeAfterSequence: conversation.actions.loadRangeAfterSequence,
+    jumpToLatest: conversation.actions.jumpToLatest,
+  });
 
   const { composerHeight } = useTopicPaneLayoutEffects({
     workspaceId: config.workspaceId, topicId, topic,
@@ -286,8 +301,16 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             runHistoryRuns={runHistory.runs} activeRunsCount={vm.activeRuns.length}
             operations={conversation.operations} directory={vm.directory} presence={vm.presence}
             decidingId={actions.decidingId} decideFailure={actions.decideError?.message ?? null}
-            retryingRunId={actions.retryingRunId} searching={searching && query.trim().length > 0}
+            retryingRunId={actions.retryingRunId} searching={activeSearching}
             hasEarlier={conversation.hasEarlier} loadingEarlier={conversation.loadingEarlier}
+            hasLater={conversation.hasLater} loadingLater={conversation.loadingLater}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || conversation.loadingRange}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
             deliveries={vm.deliveries} withdrawingMessageId={actions.withdrawingMessageId}
             stopPending={actions.stopPending} sending={actions.sending} sendError={actions.sendError}
             attachments={attachmentDraft.items} topicResources={topicResources.items}
@@ -303,6 +326,9 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onStopActiveRuns={handleStopActiveRuns} onRetryRun={handleRetryRun} onOpenRun={handleOpenTopicRun}
             onSelectTopic={onSelectTopic} onDownloadAttachment={onDownloadAttachment}
             onPreviewAttachment={onPreviewAttachment} onLoadEarlier={handleLoadEarlier}
+            onLoadLater={handleLoadLater} onJumpToUnread={() => void reading.handleJumpToUnread()}
+            onJumpToLatest={reading.handleJumpToLatest}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             onWithdrawMessage={handleWithdraw} onInterruptForMessage={handleInterrupt}
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}

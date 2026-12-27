@@ -344,7 +344,8 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--composer-h) - var(--composer-fade)), transparent calc(100% - var(--composer-h)));
 }
 .chat-stage [data-slot="message-scroller-content"] { padding-bottom: calc(var(--composer-h) + var(--composer-fade) + 12px); }
-.chat-stage [data-slot="message-scroller-button"][data-direction="end"] { bottom: calc(var(--composer-h) + var(--composer-fade) + 8px); }
+.chat-stage [data-slot="message-scroller-button"][data-direction="end"],
+.chat-stage [data-slot="message-scroller-end-controls"] { bottom: calc(var(--composer-h) + var(--composer-fade) + 8px); }
 
 .chat-composer { position: absolute; inset-inline: 0; bottom: 0; z-index: 5; }
 .composer-shell { background: var(--surface); }

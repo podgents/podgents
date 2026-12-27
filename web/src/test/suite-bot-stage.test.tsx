@@ -105,11 +105,11 @@ vi.mock("@/hooks/useConversation", () => ({
   useConversation: (_cfg: unknown, topicId: string | null) => ({
     topic: topicId ? { id: topicId, workspace_id: "ws-1", title: "Bot Home", visibility: "public", status: "in_progress", mode: "directed", owner: { kind: "agent", id: "bot-1", name: "值班助手" }, participants: [{ kind: "user", id: "u1", name: "陈鹏", role: "member" }], watermark: 1, pending_work: 0, version: 1, created_at: TEST_NOW, updated_at: TEST_NOW } : null,
     messages: mocks.empty, workItems: mocks.empty, runs: mocks.empty, operations: mocks.empty, presence: new Map(),
-    loading: false, failure: null, hasEarlier: false, loadingEarlier: false,
-    actions: { send: vi.fn(async () => undefined), sync: vi.fn(async () => undefined), loadEarlier: vi.fn(), decide: vi.fn(), refreshOperations: vi.fn() },
+    loading: false, failure: null, hasEarlier: false, loadingEarlier: false, hasLater: false, loadingLater: false, loadingRange: false,
+    actions: { send: vi.fn(async () => undefined), sync: vi.fn(async () => undefined), loadEarlier: vi.fn(), loadLater: vi.fn(), loadRangeAfterSequence: vi.fn(async () => null), jumpToLatest: vi.fn(async () => undefined), decide: vi.fn(), refreshOperations: vi.fn() },
   }),
 }));
-vi.mock("@/providers/unread", () => ({ useUnread: () => ({ unread: new Set<string>(), count: 0, isUnread: () => false, markRead: mocks.noop, observe: mocks.noop }) }));
+vi.mock("@/providers/unread", () => ({ useUnread: () => ({ unread: new Set<string>(), count: 0, getReadWatermark: () => undefined, isUnread: () => false, markRead: mocks.noop, observe: mocks.noop }) }));
 
 class MockWebSocket {
   static OPEN = 1;

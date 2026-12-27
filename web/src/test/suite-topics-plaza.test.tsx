@@ -620,7 +620,7 @@ describe("TopicRail filters, subtopics, stage, decisions, resources, unread, dia
       return <div><span data-testid="uc">{u.count}</span><button type="button" onClick={() => u.markRead("a", 6)}>mark</button></div>;
     }
     const uView = renderApp(
-      <UnreadProvider config={CFG} scope="w1|u1" currentTopicId={null} stallTimeoutMs={null} enabled>
+      <UnreadProvider config={CFG} scope="w1|u1" stallTimeoutMs={null} enabled>
         <UnreadProbe />
         <AppFrame active="apps" crumbs={["空间"]} routeKey="apps:1"><div /></AppFrame>
       </UnreadProvider>,
@@ -631,7 +631,7 @@ describe("TopicRail filters, subtopics, stage, decisions, resources, unread, dia
     streamState.events = [makeEnvelope({ type: "message.created", sequence: 1, topicId: "a" })];
     streamState.cursor = 1;
     uView.rerender(
-      <UnreadProvider config={CFG} scope="w1|u1" currentTopicId={null} stallTimeoutMs={null} enabled>
+      <UnreadProvider config={CFG} scope="w1|u1" stallTimeoutMs={null} enabled>
         <UnreadProbe />
         <AppFrame active="apps" crumbs={["空间"]} routeKey="apps:1"><div /></AppFrame>
       </UnreadProvider>,

@@ -11,7 +11,6 @@ export interface UseTopicCardComposerStateParams {
   listTopicId: string;
   sendingRef: RefObject<boolean>;
   attachmentCount: number;
-  onAcknowledge: () => void;
   onUploadFiles: (files: FileList) => Promise<void>;
 }
 
@@ -21,7 +20,6 @@ export function useTopicCardComposerState({
   listTopicId,
   sendingRef,
   attachmentCount,
-  onAcknowledge,
   onUploadFiles,
 }: UseTopicCardComposerStateParams) {
   const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId)));
@@ -141,12 +139,11 @@ export function useTopicCardComposerState({
       setFileDragOver(false);
       const files = event.dataTransfer?.files;
       if (files && files.length > 0) {
-        onAcknowledge();
         expandComposer();
         void onUploadFiles(files);
       }
     },
-    [onAcknowledge, expandComposer, onUploadFiles],
+    [expandComposer, onUploadFiles],
   );
 
   const handleSubmitted = useCallback(() => {
@@ -158,10 +155,9 @@ export function useTopicCardComposerState({
 
   const handleMentionAgent = useCallback(
     (agentName: string) => {
-      onAcknowledge();
       expandComposer({ targetName: agentName });
     },
-    [onAcknowledge, expandComposer],
+    [expandComposer],
   );
 
   return {

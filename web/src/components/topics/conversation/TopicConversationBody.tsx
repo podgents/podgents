@@ -4,6 +4,11 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { Composer } from "@/components/topics/Composer";
 import { FreeModePlanDock } from "@/components/topics/FreeModePlanDock";
 import { MessageStream } from "@/components/topics/MessageStream";
+import type {
+  UnreadJumpTarget,
+  UnreadScrollRequest,
+  VisibleReadSnapshot,
+} from "@/components/topics/stream/useTopicReadingProgress";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { StreamStatusBanner } from "@/components/topics/StreamStatusBanner";
 import { SubtopicStartBanner } from "@/components/topics/SubtopicStartBanner";
@@ -69,6 +74,15 @@ export interface TopicConversationBodyProps {
   searching: boolean;
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  hasLater: boolean;
+  loadingLater: boolean;
+  currentReadWatermark?: number;
+  unreadDividerMessageId: string | null;
+  unreadJumpTarget: UnreadJumpTarget | null;
+  unreadTargetIsLatest: boolean;
+  jumpingToUnread: boolean;
+  unreadScrollRequest: UnreadScrollRequest | null;
+  scrollToEndNonce: number;
   deliveries: Map<string, MessageDelivery>;
   withdrawingMessageId: string | null;
   stopPending: boolean;
@@ -98,6 +112,10 @@ export interface TopicConversationBodyProps {
   onDownloadAttachment: (attachment: MessageAttachment) => void;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onLoadEarlier: () => void;
+  onLoadLater: () => void;
+  onJumpToUnread: () => void;
+  onJumpToLatest: () => void;
+  onVisibleReadProgress: (snapshot: VisibleReadSnapshot) => void;
   onWithdrawMessage: (message: Message) => void;
   onInterruptForMessage: (runIds: string[]) => void;
   onSubmitInteraction: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
@@ -153,6 +171,15 @@ export function TopicConversationBody({
   searching,
   hasEarlier,
   loadingEarlier,
+  hasLater,
+  loadingLater,
+  currentReadWatermark,
+  unreadDividerMessageId,
+  unreadJumpTarget,
+  unreadTargetIsLatest,
+  jumpingToUnread,
+  unreadScrollRequest,
+  scrollToEndNonce,
   deliveries,
   withdrawingMessageId,
   stopPending,
@@ -182,6 +209,10 @@ export function TopicConversationBody({
   onDownloadAttachment,
   onPreviewAttachment,
   onLoadEarlier,
+  onLoadLater,
+  onJumpToUnread,
+  onJumpToLatest,
+  onVisibleReadProgress,
   onWithdrawMessage,
   onInterruptForMessage,
   onSubmitInteraction,
@@ -251,6 +282,20 @@ export function TopicConversationBody({
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={onLoadEarlier}
+            hasLater={hasLater}
+            loadingLater={loadingLater}
+            onLoadLater={onLoadLater}
+            onJumpToLatest={onJumpToLatest}
+            currentReadWatermark={currentReadWatermark}
+            unreadDividerMessageId={unreadDividerMessageId}
+            unreadJumpTarget={unreadJumpTarget}
+            unreadTargetIsLatest={unreadTargetIsLatest}
+            jumpingToUnread={jumpingToUnread}
+            onJumpToUnread={onJumpToUnread}
+            unreadScrollRequest={unreadScrollRequest}
+            scrollToEndNonce={scrollToEndNonce}
+            bottomInset={composerHeight}
+            onVisibleReadProgress={onVisibleReadProgress}
             deliveries={deliveries}
             onWithdrawMessage={onWithdrawMessage}
             withdrawingMessageId={withdrawingMessageId}

@@ -243,7 +243,7 @@ export function BotWorkbench({
     layout.applyInspectorRequest(stage.focusStageSurface);
   }, [layout.applyInspectorRequest, stage.focusStageSurface]);
 
-  useBotWorkbenchGuards(topic?.id ?? null, topic?.watermark ?? 0, inspector.memoryDirty || layout.hasConfigDrafts);
+  useBotWorkbenchGuards(topic?.id ?? null, inspector.memoryDirty || layout.hasConfigDrafts);
 
   const handleNavigateAgents = useCallback(() => actions.navigateOut("agents"), [actions.navigateOut]);
   const handleOpenAgentDetail = useCallback(
@@ -346,8 +346,12 @@ export function BotWorkbench({
             activeRuns={activeRuns}
             operations={conversation.operations}
             failure={conversation.failure}
+            loading={conversation.loading}
             hasEarlier={conversation.hasEarlier}
             loadingEarlier={conversation.loadingEarlier}
+            hasLater={conversation.hasLater}
+            loadingLater={conversation.loadingLater}
+            loadingRange={conversation.loadingRange}
             conversationActions={conversation.actions}
             directory={directory}
             presence={presence}

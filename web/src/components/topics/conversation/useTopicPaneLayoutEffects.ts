@@ -4,7 +4,6 @@ import type { Topic } from "@/lib/conversation";
 import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
 import type { WorkProgress } from "@/lib/workQueue";
 import { useOptionalNotifications } from "@/providers/notifications";
-import { useUnread } from "@/providers/unread";
 
 export interface UseTopicPaneLayoutEffectsParams {
   workspaceId?: string;
@@ -20,7 +19,7 @@ export interface UseTopicPaneLayoutEffectsParams {
   onSidePanelChange?: (open: boolean) => void;
 }
 
-/** Coordinates unread/notification clearing, machine reload signals, composer measurement, and pane lifecycle callbacks. */
+/** Coordinates foreground notification clearing, machine reload signals, composer measurement, and pane lifecycle callbacks. */
 export function useTopicPaneLayoutEffects({
   workspaceId,
   topicId,
@@ -34,7 +33,6 @@ export function useTopicPaneLayoutEffects({
   onNotFound,
   onSidePanelChange,
 }: UseTopicPaneLayoutEffectsParams) {
-  const { markRead: markTopicRead } = useUnread();
   const markNotificationsForTopic = useOptionalNotifications()?.markLinkRead;
   const clearedTopicRef = useRef<string | null>(null);
   const [composerHeight, setComposerHeight] = useState(0);
@@ -54,17 +52,21 @@ export function useTopicPaneLayoutEffects({
   }, [waitingSignature, onReloadMachines]);
 
   const openTopicId = topic?.id ?? null;
-  const openWatermark = topic?.watermark ?? 0;
   useEffect(() => {
     if (!openTopicId) {
       clearedTopicRef.current = null;
       return;
     }
-    markTopicRead(openTopicId, openWatermark);
-    if (clearedTopicRef.current === openTopicId) return;
-    clearedTopicRef.current = openTopicId;
-    void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
-  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+    const clearIfVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (clearedTopicRef.current === openTopicId) return;
+      clearedTopicRef.current = openTopicId;
+      void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
+    };
+    clearIfVisible();
+    document.addEventListener("visibilitychange", clearIfVisible);
+    return () => document.removeEventListener("visibilitychange", clearIfVisible);
+  }, [openTopicId, markNotificationsForTopic]);
 
   useEffect(() => {
     if (!topic || topic.id !== topicId || topic.workspace_id !== workspaceId) return;
