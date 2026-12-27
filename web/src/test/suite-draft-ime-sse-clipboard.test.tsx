@@ -613,7 +613,6 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
         cancellingAll={false}
         subtopics={[]}
         onPointerDown={noop}
-        onAcknowledge={noop}
         onTitleDraftChange={noop}
         onStartRename={noop}
         onCancelRename={noop}
