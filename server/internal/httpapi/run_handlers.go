@@ -123,6 +123,9 @@ func (s *Server) handleRunLogs(w http.ResponseWriter, r *http.Request) {
 const logStreamReplayMax = 2000
 
 func (s *Server) handleStreamRunLogs(w http.ResponseWriter, r *http.Request) {
+	r, finish := s.streamRequest(w, r)
+	defer finish()
+
 	wsID, principal, ok := s.guard(w, r, s.Runs != nil, v1.PermTopicMessage)
 	if !ok {
 		return

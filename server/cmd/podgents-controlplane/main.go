@@ -395,6 +395,8 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	case <-ctx.Done():
 	}
 
+	server.CloseEventStreams()
+
 	// Close terminal WebSockets before HTTP shutdown so remote shells stop immediately instead of
 	// waiting for the session reaper to notice a missing gateway reader.
 	gateway.CloseConnections()
@@ -405,9 +407,14 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	defer shutdownCancel()
 	// Release active workflow leases so a replacement control plane resumes them immediately.
 	wfShutdownCtx, wfShutdownCancel := context.WithTimeout(shutdownCtx, 3*time.Second)
-	services.workflows.Shutdown(wfShutdownCtx)
-	wfShutdownCancel()
+	workflowsStopped := make(chan struct{})
+	go func() {
+		defer close(workflowsStopped)
+		defer wfShutdownCancel()
+		services.workflows.Shutdown(wfShutdownCtx)
+	}()
 	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	<-workflowsStopped
 	if services.publisher != nil {
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if err := services.publisher.Close(pubCtx); err != nil {

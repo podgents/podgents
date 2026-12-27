@@ -84,6 +84,9 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 
 // handleStreamEvents serves SSE: subscribe first, replay by cursor, then switch to live pre-encoded frames.
 func (s *Server) handleStreamEvents(w http.ResponseWriter, r *http.Request) {
+	r, finish := s.streamRequest(w, r)
+	defer finish()
+
 	if err := s.authorize(r, v1.PermEventRead, ""); err != nil {
 		s.failErr(w, r, err)
 		return
