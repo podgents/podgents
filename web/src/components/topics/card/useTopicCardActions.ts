@@ -178,6 +178,7 @@ export function useTopicCardActions({
             authorName: message.quote.author_name,
             excerpt: message.quote.excerpt ?? "",
             attachmentCount: message.quote.attachment_count,
+            verified: true,
           });
         }
         if (message.body?.trim()) {

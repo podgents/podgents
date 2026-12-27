@@ -43,9 +43,13 @@ const EMPTY_CONV = { topic: null as conv.Topic | null, messages: [] as conv.Mess
 
 export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null }) {
   const [st, setSt] = useState(EMPTY_CONV);
-  const rt = useRef({ msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
+  const rt = useRef({ msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), withdrawn: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
   rt.current.msgs = st.messages; rt.current.runs = st.runs;
-  const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>) => { rt.current.msgs = next; setSt((p) => ({ ...p, ...patch, messages: next })); }, []);
+  const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>) => {
+    const clean = rt.current.withdrawn.size ? applyWithdrawn(next, rt.current.withdrawn) : next;
+    rt.current.msgs = clean;
+    setSt((p) => ({ ...p, ...patch, messages: clean }));
+  }, []);
 
   const loadOps = useCallback(async (list: conv.Run[]) => {
     if (!isCatalogReady(config)) return [] as conv.Operation[];
@@ -106,7 +110,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   const refreshOperations = useCallback(async () => { if (isCatalogReady(config)) try { const ops = await loadOps(rt.current.runs); setSt((p) => ({ ...p, operations: ops })); } catch { /* Keep */ } }, [config.baseUrl, config.workspaceId, config.token, loadOps]);
 
   useEffect(() => {
-    const gen = ++rt.current.gen; rt.current.msgs = []; rt.current.seen = 0; rt.current.opRuns = new Set(); rt.current.earlier = false;
+    const gen = ++rt.current.gen; rt.current.msgs = []; rt.current.seen = 0; rt.current.opRuns = new Set(); rt.current.withdrawn = new Set(); rt.current.earlier = false;
     if (!topicId || !isCatalogReady(config)) { setSt(EMPTY_CONV); return; }
     rt.current.initDone = false; setSt({ ...EMPTY_CONV, loading: true });
     void sync("full").finally(() => { if (gen === rt.current.gen) { rt.current.initDone = true; setSt((p) => ({ ...p, loading: false })); } });
@@ -128,8 +132,11 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (sub.topic_id === topicId || e.type.startsWith("operation.")) relevant = true;
     }
     if (withdrawn.size) {
-      setMsgs(applyWithdrawn(rt.current.msgs, withdrawn));
-      if (topicId) for (const id of withdrawn) clearDraftQuoteIfMatch(topicId, id);
+      for (const id of withdrawn) {
+        rt.current.withdrawn.add(id);
+        if (topicId) clearDraftQuoteIfMatch(topicId, id);
+      }
+      setMsgs(rt.current.msgs);
     }
     if (interacted.size && isCatalogReady(config) && topicId) {
       const gen = rt.current.gen;
@@ -141,9 +148,9 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, reply_to_message_id: o?.replyToMessageId, delivery_mode: o?.deliveryMode });
-    setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) })); return msg;
-  }, [config.baseUrl, config.workspaceId, config.token, topicId]);
-  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(applyWithdrawn(rt.current.msgs, new Set([id]))); clearDraftQuoteIfMatch(topicId, id); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+    setMsgs(mergeMsgs(rt.current.msgs, [msg])); return msg;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); rt.current.withdrawn.add(id); setMsgs(rt.current.msgs); clearDraftQuoteIfMatch(topicId, id); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => { if (!isCatalogReady(config) || !topicId) return null; const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload); setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message])); void rt.current.sync?.("delta"); return r; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
 

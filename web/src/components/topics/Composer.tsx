@@ -12,7 +12,8 @@ import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
-import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
+import { getMessage, type MessageAttachment, type MessageDeliveryMode, type TopicResource } from "@/lib/conversation"
+import { ApiFailure } from "@/lib/errors"
 import {
   draftAttachmentsOf,
   mergeDraftSnippet,
@@ -34,7 +35,7 @@ import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
-import { ComposerQuotePreview } from "./MessageQuoteBar"
+import { ComposerQuotePreview, draftQuoteFromMessage } from "./MessageQuoteBar"
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu"
 import type { DirectoryEntry, Directory } from "./directory"
 
@@ -156,6 +157,17 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement | null>(null)
   const blurTimerRef = useRef<number | null>(null)
   const popoverInteractingRef = useRef(false)
+  const quoteRef = useRef<DraftQuote | null>(quote)
+  quoteRef.current = quote
+  const quoteVersionRef = useRef(0)
+  const directoryRef = useRef(directory)
+  directoryRef.current = directory
+
+  const applyQuote = useCallback((next: DraftQuote | null, bumpVersion = true) => {
+    if (bumpVersion) quoteVersionRef.current += 1
+    quoteRef.current = next
+    setQuote(next)
+  }, [])
 
   const clearBlurTimer = useCallback(() => {
     if (blurTimerRef.current !== null) {
@@ -191,22 +203,51 @@ export function Composer({
   )
 
   const clearQuote = useCallback(() => {
-    setQuote(null)
+    applyQuote(null)
     if (draftId) writeDraftQuote(draftId, null)
-  }, [draftId])
+  }, [applyQuote, draftId])
 
-  // Restore the local body, attachments, and pending quote when switching to this draft key.
+  // Restore the local body, attachments, and pending quote locator when switching to this draft key.
   useEffect(() => {
     if (!draftId) {
-      setQuote(null)
+      applyQuote(null)
       return
     }
     const body = readDraft(draftId)
     setValue(body)
-    setQuote(readDraftQuote(draftId))
+    applyQuote(readDraftQuote(draftId))
     onRestoreAttachments?.(draftAttachmentsOf(body))
     editorRef.current?.setMarkdown(body)
-  }, [draftId])
+  }, [draftId, applyQuote])
+
+  // Revalidate persisted quote locators against the server before showing any preview text.
+  const quoteIdToVerify = quote && !quote.verified ? quote.messageId : null
+  useEffect(() => {
+    if (!draftId || !quoteIdToVerify || !topicId || !config?.token || !config?.workspaceId) return
+    const controller = new AbortController()
+    void getMessage(config, topicId, quoteIdToVerify, controller.signal)
+      .then((msg) => {
+        if (controller.signal.aborted || quoteRef.current?.messageId !== quoteIdToVerify) return
+        if (msg.withdrawn_at) {
+          clearQuote()
+          return
+        }
+        const authorName = directoryRef.current.get(msg.author_kind, msg.author_id).name
+        const hydrated = draftQuoteFromMessage(msg, authorName)
+        writeDraftQuote(draftId, hydrated)
+        applyQuote(hydrated, false)
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || quoteRef.current?.messageId !== quoteIdToVerify) return
+        if (
+          error instanceof ApiFailure &&
+          (error.code === "not_found" || error.code === "forbidden" || error.code === "workspace_scope_mismatch")
+        ) {
+          clearQuote()
+        }
+      })
+    return () => controller.abort()
+  }, [draftId, quoteIdToVerify, topicId, config?.baseUrl, config?.workspaceId, config?.token, applyQuote, clearQuote])
 
   // Receive source-attributed review citations and structured message quotes without overwriting input.
   useEffect(() => {
@@ -220,7 +261,7 @@ export function Composer({
       editorRef.current?.focus()
     })
     const unsubQuote = subscribeDraftQuote(draftId, (nextQuote) => {
-      setQuote(nextQuote)
+      applyQuote(nextQuote)
       if (nextQuote) editorRef.current?.focus()
     })
     const unsubFocus = subscribeDraftFocus(draftId, () => {
@@ -231,7 +272,7 @@ export function Composer({
       unsubQuote()
       unsubFocus()
     }
-  }, [draftId, change])
+  }, [draftId, change, applyQuote])
 
   const autoMentionAppliedRef = useRef(false)
   useEffect(() => {
@@ -326,7 +367,8 @@ export function Composer({
     if (!canSend) return
     // The body is already Markdown with references (attachments in place); send it as is.
     const body = editorRef.current?.getMarkdown() ?? value
-    const replyToId = quote?.messageId
+    const replyToId = quoteRef.current?.verified ? quoteRef.current.messageId : undefined
+    const sentQuoteVersion = quoteVersionRef.current
     const result = replyToId
       ? onSend(body, mentionsInText, deliveryMode, replyToId)
       : deliveryMode
@@ -334,9 +376,15 @@ export function Composer({
         : onSend(body, mentionsInText)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
-    if (replyToId) clearQuote()
+    const textUnchanged = (editorRef.current?.getMarkdown() ?? "") === body
+    const quoteUnchanged =
+      Boolean(replyToId) &&
+      quoteRef.current?.messageId === replyToId &&
+      quoteVersionRef.current === sentQuoteVersion
+    // Only clear the quote if both the draft text and active quote still match the sent snapshot.
+    if (quoteUnchanged && textUnchanged) clearQuote()
     // Text typed while awaiting the receipt must not be cleared with it.
-    if ((editorRef.current?.getMarkdown() ?? "") !== body) return
+    if (!textUnchanged) return
     editorRef.current?.clear()
     setValue("")
     setMentionOpen(false)
@@ -488,7 +536,7 @@ export function Composer({
               </button>
             )}
 
-            {quote ? <ComposerQuotePreview quote={quote} onClear={clearQuote} compact={compact} /> : null}
+            {quote?.verified ? <ComposerQuotePreview quote={quote} onClear={clearQuote} compact={compact} /> : null}
 
             <ComposerEditor
               ref={editorRef}

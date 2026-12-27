@@ -37,7 +37,7 @@ export function deriveClientQuoteExcerpt(message: Message): string {
   return "";
 }
 
-/** Builds a lightweight composer quote locator from a message without copying mentions or attachments. */
+/** Builds a lightweight composer quote locator from a live message without copying mentions or attachments. */
 export function draftQuoteFromMessage(message: Message, authorName: string): DraftQuote {
   return {
     messageId: message.id,
@@ -47,6 +47,7 @@ export function draftQuoteFromMessage(message: Message, authorName: string): Dra
     authorName,
     excerpt: deriveClientQuoteExcerpt(message),
     attachmentCount: message.attachments?.length || undefined,
+    verified: true,
   };
 }
 

@@ -305,6 +305,7 @@ func (s *Service) loadMessageForWithdrawTx(ctx context.Context, tx pgx.Tx, works
 		msg.Mentions = []string{}
 	}
 	msg.Meta = sqlkit.UnmarshalJSONOr[map[string]any](rawMeta, nil)
+	extractQuoteLocator(&msg)
 	if len(rawBlocks) > 0 {
 		var blocks []MessageBlock
 		if json.Unmarshal(rawBlocks, &blocks) == nil && len(blocks) > 0 {

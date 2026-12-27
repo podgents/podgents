@@ -16,6 +16,7 @@ import {
   writeDraft,
 } from "@/lib/composerDraft";
 import type { Message } from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
 import { I18nProvider } from "@/lib/i18n";
 import { PreferencesProvider } from "@/providers/preferences";
 import { makeAgent, makeEnvelope, makeMessage, makeTopic, TEST_CONFIG } from "./fixtures";
@@ -23,6 +24,7 @@ import { renderApp } from "./harness";
 
 const mocks = vi.hoisted(() => ({
   getTopic: vi.fn(),
+  getMessage: vi.fn(),
   listMessages: vi.fn(),
   listTopicWorkItems: vi.fn(),
   listTopicRuns: vi.fn(),
@@ -36,6 +38,7 @@ vi.mock("@/lib/conversation", async (importOriginal) => {
   return {
     ...actual,
     getTopic: (...a: unknown[]) => mocks.getTopic(...a),
+    getMessage: (...a: unknown[]) => mocks.getMessage(...a),
     listMessages: (...a: unknown[]) => mocks.listMessages(...a),
     listTopicWorkItems: (...a: unknown[]) => mocks.listTopicWorkItems(...a),
     listTopicRuns: (...a: unknown[]) => mocks.listTopicRuns(...a),
@@ -128,6 +131,10 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     expect(screen.getByText("#4")).toBeInTheDocument();
     expect(readDraft("t1")).toBe("Existing draft text");
 
+    // localStorage must persist ONLY locator fields (messageId + sequence), never author or excerpt.
+    const rawStored = window.localStorage.getItem("podgents.draftQuote.t1");
+    expect(rawStored).toBe(JSON.stringify({ messageId: "m-orig", sequence: 4 }));
+
     // Sending passes replyToMessageId with empty mentions (original @Architect must NOT trigger mention).
     const sendBtn = screen.getByRole("button", { name: "Send" });
     fireEvent.click(sendBtn);
@@ -136,6 +143,174 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
       expect(onSend).toHaveBeenCalledWith("Existing draft text", [], undefined, "m-orig");
     });
     expect(readDraftQuote("t1")).toBeNull();
+  });
+
+  it("strips legacy cached preview from localStorage and clears withdrawn quote on live revalidation", async () => {
+    window.localStorage.setItem(
+      "podgents.draftQuote.t1",
+      JSON.stringify({
+        messageId: "m-withdrawn",
+        sequence: 7,
+        authorName: "StaleAuthor",
+        excerpt: "Stale secret excerpt",
+      }),
+    );
+
+    mocks.getMessage.mockRejectedValueOnce(
+      new ApiFailure({ code: "not_found", message_key: "error.not_found", retryable: false, schema_version: "v1", details: {} }),
+    );
+
+    renderApp(
+      <Composer
+        config={TEST_CONFIG}
+        topicId="t1"
+        directory={directory}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        draftId="t1"
+        onSend={vi.fn()}
+        onOpenSubtopic={noop}
+      />,
+      { locale: "en", withSession: false },
+    );
+
+    // Stale cached author and excerpt must never render.
+    expect(screen.queryByText("StaleAuthor")).not.toBeInTheDocument();
+    expect(screen.queryByText("Stale secret excerpt")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(mocks.getMessage).toHaveBeenCalledWith(TEST_CONFIG, "t1", "m-withdrawn", expect.any(AbortSignal));
+      expect(window.localStorage.getItem("podgents.draftQuote.t1")).toBeNull();
+    });
+  });
+
+  it("preserves a newly selected quote B when an earlier send with quote A completes", async () => {
+    writeDraft("t1", "Reply A");
+    let resolveSend!: (ok: boolean) => void;
+    const onSend = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    renderApp(
+      <Composer
+        directory={directory}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        draftId="t1"
+        onSend={onSend}
+        onOpenSubtopic={noop}
+      />,
+      { locale: "en", withSession: false },
+    );
+
+    const msgA = makeMessage({ id: "m-a", sequence: 1, body: "First message A" });
+    const msgB = makeMessage({ id: "m-b", sequence: 2, body: "Second message B" });
+
+    act(() => {
+      enqueueDraftQuote("t1", draftQuoteFromMessage(msgA, "Alice"));
+    });
+    expect(screen.getByText("First message A")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(onSend).toHaveBeenCalledWith("Reply A", [], undefined, "m-a");
+
+    // User switches to quoting B before A's request finishes.
+    act(() => {
+      enqueueDraftQuote("t1", draftQuoteFromMessage(msgB, "Bob"));
+    });
+    expect(screen.getByText("Second message B")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveSend(true);
+      await Promise.resolve();
+    });
+
+    // Quote B must stay active after A finishes.
+    expect(screen.getByText("Second message B")).toBeInTheDocument();
+    expect(readDraftQuote("t1")?.messageId).toBe("m-b");
+  });
+
+  it("sanitizes stale in-flight listMessages responses that resolve after SSE withdrawal", async () => {
+    let resolveEarlier!: (v: { items: Message[]; after_sequence: number; has_more: boolean }) => void;
+    const initialMsg = makeMessage({ id: "m-50", sequence: 50, body: "Latest message" });
+    const staleEarlierMsg = makeMessage({
+      id: "m-20",
+      sequence: 20,
+      body: "Earlier reply to #10",
+      quote: {
+        message_id: "m-10",
+        sequence: 10,
+        author_kind: "user",
+        author_id: "u1",
+        author_name: "Alice",
+        excerpt: "Secret before withdraw",
+      },
+    });
+
+    mocks.listMessages.mockImplementation((_cfg: unknown, _tid: string, opts: { afterSequence?: number }) => {
+      if (opts?.afterSequence === 0) {
+        return new Promise((resolve) => {
+          resolveEarlier = resolve;
+        });
+      }
+      return Promise.resolve({ items: [initialMsg], after_sequence: 50, has_more: false });
+    });
+
+    const initialStream = { events: [] as ReturnType<typeof makeEnvelope>[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+    const { result, rerender } = renderHook(
+      ({ stream }) => useConversation(TEST_CONFIG, "t1", stream),
+      { initialProps: { stream: initialStream } },
+    );
+
+    await waitFor(() => {
+      expect(result.current.messages.map((m) => m.id)).toEqual(["m-50"]);
+    });
+
+    // Start loading earlier messages (which will return a stale preview of m-10).
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = result.current.actions.loadEarlier();
+    });
+
+    // While loadEarlier is still in flight, SSE reports m-10 was withdrawn.
+    rerender({
+      stream: {
+        ...initialStream,
+        cursor: 1,
+        events: [
+          makeEnvelope({
+            sequence: 1,
+            type: "message.withdrawn",
+            subject: { topic_id: "t1", message_id: "m-10" },
+          }),
+        ],
+      },
+    });
+
+    // Now the stale earlier response resolves containing m-10's old preview and m-10 itself.
+    await act(async () => {
+      resolveEarlier({
+        items: [makeMessage({ id: "m-10", sequence: 10, body: "Secret before withdraw" }), staleEarlierMsg],
+        after_sequence: 20,
+        has_more: false,
+      });
+      await loadPromise;
+    });
+
+    expect(result.current.messages.find((m) => m.id === "m-10")).toBeUndefined();
+    const m20 = result.current.messages.find((m) => m.id === "m-20");
+    expect(m20?.quote).toEqual({ withdrawn: true });
   });
 
   it("renders quote action for both human and agent messages, unified action menu, and redacted quote states", () => {

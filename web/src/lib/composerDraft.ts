@@ -6,14 +6,17 @@ const PREFIX = "podgents.draft.";
 const QUOTE_PREFIX = "podgents.draftQuote.";
 export const NEW_TOPIC_DRAFT = "new-topic";
 export interface DraftSnippetRequest { text: string; mentionName?: string }
-export interface DraftQuote {
+export interface StoredDraftQuote {
   messageId: string;
   sequence: number;
-  authorKind: "user" | "agent" | "system";
-  authorId: string;
+}
+export interface DraftQuote extends StoredDraftQuote {
+  authorKind?: "user" | "agent" | "system";
+  authorId?: string;
   authorName?: string;
-  excerpt: string;
+  excerpt?: string;
   attachmentCount?: number;
+  verified?: boolean;
 }
 
 const snippetListeners = new Map<string, Set<(s: DraftSnippetRequest) => void>>();
@@ -27,32 +30,40 @@ const sub = <T,>(map: Map<string, Set<T>>, k: string, fn: T) => {
 export const readDraft = (draft: string) => readStorage(PREFIX + draft) ?? "";
 export const writeDraft = (draft: string, body: string) => (body.trim() ? writeStorage(PREFIX + draft, body) : removeStorage(PREFIX + draft));
 
+/**
+ * Reads the persisted quote locator (id + sequence only). Any legacy cached preview fields
+ * in localStorage are stripped immediately so withdrawn content cannot resurface offline.
+ */
 export function readDraftQuote(draft: string): DraftQuote | null {
   const raw = readStorage(QUOTE_PREFIX + draft);
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<DraftQuote>;
-    if (typeof parsed.messageId !== "string" || !parsed.messageId || typeof parsed.sequence !== "number") return null;
-    return {
-      messageId: parsed.messageId,
-      sequence: parsed.sequence,
-      authorKind: parsed.authorKind === "agent" || parsed.authorKind === "system" ? parsed.authorKind : "user",
-      authorId: typeof parsed.authorId === "string" ? parsed.authorId : "",
-      authorName: typeof parsed.authorName === "string" ? parsed.authorName : undefined,
-      excerpt: typeof parsed.excerpt === "string" ? parsed.excerpt : "",
-      attachmentCount: typeof parsed.attachmentCount === "number" && parsed.attachmentCount > 0 ? parsed.attachmentCount : undefined,
-    };
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const messageId = typeof parsed.messageId === "string" ? parsed.messageId.trim() : "";
+    const sequence = typeof parsed.sequence === "number" && Number.isFinite(parsed.sequence) && parsed.sequence > 0 ? parsed.sequence : 0;
+    if (!messageId || !sequence) {
+      removeStorage(QUOTE_PREFIX + draft);
+      return null;
+    }
+    const keys = Object.keys(parsed);
+    if (keys.some((k) => k !== "messageId" && k !== "sequence")) {
+      writeStorage(QUOTE_PREFIX + draft, JSON.stringify({ messageId, sequence }));
+    }
+    return { messageId, sequence, verified: false };
   } catch {
+    removeStorage(QUOTE_PREFIX + draft);
     return null;
   }
 }
 
+/** Persists only the quote locator (messageId + sequence) to localStorage; never stores author or excerpt. */
 export function writeDraftQuote(draft: string, quote: DraftQuote | null): void {
   if (!quote) {
     removeStorage(QUOTE_PREFIX + draft);
     return;
   }
-  writeStorage(QUOTE_PREFIX + draft, JSON.stringify(quote));
+  const locator: StoredDraftQuote = { messageId: quote.messageId, sequence: quote.sequence };
+  writeStorage(QUOTE_PREFIX + draft, JSON.stringify(locator));
 }
 
 export function enqueueDraftQuote(draft: string, quote: DraftQuote | null): void {

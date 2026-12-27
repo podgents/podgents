@@ -93,7 +93,11 @@ func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
 				s.fail(w, r, codeInternal, nil)
 				return
 			}
+			routeKind := detectIdempotentMessageRoute(r)
 			if stored.Replay {
+				if s.replayIdempotentMessage(w, r, routeKind, stored.Status, stored.Body) {
+					return
+				}
 				w.Header().Set("Idempotent-Replay", "true")
 				if len(stored.Body) > 0 {
 					w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -128,7 +132,7 @@ func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
 				shouldAbort = false
 				var payload []byte
 				if strings.HasPrefix(recorder.Header().Get("Content-Type"), "application/json") && !recorder.overflow {
-					payload = recorder.body.Bytes()
+					payload = sanitizeIdempotentPayload(routeKind, recorder.body.Bytes())
 				}
 				if err := s.completeIdempotency(r.Context(), key, status, payload); err != nil && s.Logger != nil {
 					s.Logger.Error("idempotency_complete", "error", err,

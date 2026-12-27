@@ -146,7 +146,7 @@ func (s *Service) GetMessage(ctx context.Context, workspaceID, topicID, messageI
 		return Message{}, invalid("message_id", "invalid")
 	}
 	item, err := sqlkit.QueryOneOrNotFound(ctx, s.pool, v1.NewAPIError(v1.ErrNotFound, nil),
-		`SELECT `+messageColumns+` FROM topic_messages m WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = $3`,
+		`SELECT `+messageColumns+` FROM topic_messages m WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = $3 AND m.withdrawn_at IS NULL`,
 		scanMessage, topic.WorkspaceID, topic.ID, messageID)
 	if err != nil {
 		return Message{}, mapDBErr(err, v1.ErrUnavailable)
