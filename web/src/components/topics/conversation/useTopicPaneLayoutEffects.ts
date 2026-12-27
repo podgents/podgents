@@ -10,6 +10,7 @@ export interface UseTopicPaneLayoutEffectsParams {
   workspaceId?: string;
   topicId: string | null;
   topic: Topic | null;
+  pauseRead: boolean;
   conversationFailureCode?: string;
   workStates: WorkProgress[];
   composerRef: RefObject<HTMLDivElement | null>;
@@ -25,6 +26,7 @@ export function useTopicPaneLayoutEffects({
   workspaceId,
   topicId,
   topic,
+  pauseRead,
   conversationFailureCode,
   workStates,
   composerRef,
@@ -60,11 +62,12 @@ export function useTopicPaneLayoutEffects({
       clearedTopicRef.current = null;
       return;
     }
+    if (pauseRead || openTopicId !== topicId || topic?.workspace_id !== workspaceId) return;
     markTopicRead(openTopicId, openWatermark);
     if (clearedTopicRef.current === openTopicId) return;
     clearedTopicRef.current = openTopicId;
     void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
-  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic, pauseRead, topicId, topic?.workspace_id, workspaceId]);
 
   useEffect(() => {
     if (!topic || topic.id !== topicId || topic.workspace_id !== workspaceId) return;

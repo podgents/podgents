@@ -13,16 +13,6 @@ import (
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
-// ListMessagesFilter narrows topic message reads by sequence bounds and optional substring query.
-type ListMessagesFilter struct {
-	AfterSequence int64
-	ToSequence    int64
-	Query         string
-	Limit         int
-}
-
-const maxMessageQueryRunes = 200
-
 // resumeStatusTx reactivates a done or awaiting_feedback topic when a human posts again.
 func (s *Service) resumeStatusTx(ctx context.Context, tx pgx.Tx, topic topicRow, queued bool) error {
 	if topic.Status != "done" && topic.Status != "awaiting_feedback" {
@@ -123,64 +113,6 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 		}
 	}
 	return committed.result.Message, nil
-}
-
-// ListMessages reads messages by topic sequence.
-func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewerID string,
-	after int64, limit int) (MessageList, error) {
-	return s.ListMessagesFiltered(ctx, workspaceID, topicID, viewerID, ListMessagesFilter{
-		AfterSequence: after,
-		Limit:         limit,
-	})
-}
-
-// ListMessagesFiltered reads messages by topic sequence with optional upper bound and substring filter.
-func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID, viewerID string,
-	filter ListMessagesFilter) (MessageList, error) {
-	topic, err := s.loadTopic(ctx, s.pool, workspaceID, topicID, false)
-	if err != nil {
-		return MessageList{}, err
-	}
-	if err := s.authorizeVisible(ctx, s.pool, topic, viewerID); err != nil {
-		return MessageList{}, err
-	}
-	after := max(filter.AfterSequence, int64(0))
-	limit := sqlkit.ClampLimit(filter.Limit, 50, 200)
-	if filter.ToSequence > 0 && after >= filter.ToSequence {
-		return MessageList{Items: []Message{}, After: after}, nil
-	}
-	queryText := strings.TrimSpace(filter.Query)
-	if runes := []rune(queryText); len(runes) > maxMessageQueryRunes {
-		queryText = string(runes[:maxMessageQueryRunes])
-	}
-
-	w := sqlkit.NewWhere().
-		AndEq("m.workspace_id", workspaceID).
-		AndEq("m.topic_id", topicID).
-		And("m.sequence > ?", after).
-		And("m.withdrawn_at IS NULL")
-	if filter.ToSequence > 0 {
-		w.And("m.sequence <= ?", filter.ToSequence)
-	}
-	if queryText != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(queryText)
-		w.And(`m.body ILIKE ? ESCAPE '\'`, "%"+escaped+"%")
-	}
-	limitArg := w.AddArg(limit + 1)
-	sqlText := `SELECT ` + messageColumns + ` FROM topic_messages m ` + w.Clause() + ` ORDER BY m.sequence LIMIT ` + limitArg
-	items, err := sqlkit.QueryAllCap(ctx, s.pool, limit+1, sqlText, scanMessage, w.Args()...)
-	if err != nil {
-		return MessageList{}, mapDBErr(err, v1.ErrUnavailable)
-	}
-	page, hasMore := sqlkit.TrimPage(items, limit)
-	if err := s.hydrateMessages(ctx, s.pool, workspaceID, page); err != nil {
-		return MessageList{}, err
-	}
-	result := MessageList{Items: page, After: after, HasMore: hasMore}
-	if len(page) > 0 {
-		result.After = page[len(page)-1].Sequence
-	}
-	return result, nil
 }
 
 // PendingTargetAgentsForMessage returns agent IDs with pending work items triggered by messageID.

@@ -536,6 +536,12 @@ a.ppl-chip:focus-visible { outline: none; border-color: var(--brand-400); box-sh
 .search-box:focus-within { border-color: var(--line-2); background: var(--surface); }
 .search-box input { border: none; outline: none; box-shadow: none; background: transparent; flex: 1; min-width: 0; color: var(--ink); }
 .search-box kbd { color: var(--ink-4); }
+[data-search-hit] { border-radius: 12px; background: color-mix(in srgb, var(--amber) 5%, transparent); }
+[data-search-hit="current"] {
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+  box-shadow: inset 3px 0 var(--amber);
+}
+::highlight(topic-match) { background-color: rgb(var(--amber-rgb) / 45%); }
 
 .muted { color: var(--ink-3); }
 .small { font-size: 12px; }

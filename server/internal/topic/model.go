@@ -240,11 +240,19 @@ type TopicList struct {
 	HasMore    bool    `json:"has_more"`
 }
 
-// MessageList is a catch-up message response.
-type MessageList struct {
-	Items   []Message `json:"items"`
-	After   int64     `json:"after_sequence"`
-	HasMore bool      `json:"has_more"`
+// MessageLocation identifies a matching message within a topic.
+type MessageLocation struct {
+	ID       string `json:"id"`
+	Sequence int64  `json:"sequence"`
+}
+
+type MessageList = MessagePage[Message]
+
+// MessagePage advances by topic sequence for both search and catch-up reads.
+type MessagePage[T any] struct {
+	Items   []T   `json:"items"`
+	After   int64 `json:"after_sequence"`
+	HasMore bool  `json:"has_more"`
 }
 
 // Topic kind identifiers distinguish standard topics from dedicated bot home topics.

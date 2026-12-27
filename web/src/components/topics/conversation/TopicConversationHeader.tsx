@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { ArrowLeft, ChevronDown, MessageSquare, Pencil, Search, Square, X } from "lucide-react";
+import { ArrowLeft, ChevronDown, MessageSquare, Pencil, Square } from "lucide-react";
 
 import { UserAvatar } from "@/components/avatars/UserAvatar";
 import { AgentPresence } from "@/components/gent/AgentPresence";
@@ -19,6 +19,8 @@ type TopicParticipant = Topic["participants"][number];
 import { entityHref } from "@/lib/entityRoutes";
 import { useI18n } from "@/lib/i18n";
 import type { PresenceEntry, PresenceState } from "@/lib/presence";
+import type { SearchNavigation } from "@/hooks/useTopicMessageSearch";
+import { TopicSearchBar } from "./TopicSearchBar";
 import { TopicHeaderActions } from "./TopicHeaderActions";
 
 const HEADER_AGENT_LIMIT = 4;
@@ -52,8 +54,7 @@ export interface TopicConversationHeaderProps {
   activeDecisionCount: number;
   searching: boolean;
   query: string;
-  filteredCount: number;
-  totalMessageCount: number;
+  navigation: SearchNavigation;
   detailActive: boolean;
   waitingDetail: (agentId: string) => string | undefined;
   onOpenRail?: () => void;
@@ -103,8 +104,7 @@ export const TopicConversationHeader = memo(function TopicConversationHeader({
   activeDecisionCount,
   searching,
   query,
-  filteredCount,
-  totalMessageCount,
+  navigation,
   detailActive,
   waitingDetail,
   onOpenRail,
@@ -359,37 +359,7 @@ export const TopicConversationHeader = memo(function TopicConversationHeader({
       </div>
 
       {searching ? (
-        <div className="search-box animate-rise" style={{ minWidth: 0 }}>
-          <Search className="ic" aria-hidden="true" />
-          <input
-            autoFocus
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                onCloseSearch();
-              }
-            }}
-            placeholder={t("chat.search")}
-            aria-label={t("chat.search")}
-            title={t("chat.searchScope", { count: totalMessageCount })}
-          />
-          {query ? (
-            <span className="small muted mono">
-              {filteredCount}/{totalMessageCount}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="text-ink-4 transition-colors hover:text-ink"
-            aria-label={t("common.close")}
-            onClick={onCloseSearch}
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
+        <TopicSearchBar query={query} navigation={navigation} onChange={onQueryChange} onClose={onCloseSearch} />
       ) : null}
     </div>
   );

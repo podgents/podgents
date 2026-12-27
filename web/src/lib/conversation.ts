@@ -131,6 +131,11 @@ export const createSubtopic = (c: ClientConfig, id: string, body: { title?: stri
 export const startSubtopic = (c: ClientConfig, id: string) => postJson<Topic>(c, tPath(c, id, "/start"), {});
 export const postConclusion = (c: ClientConfig, id: string, body: string) => postJson<Message>(c, tPath(c, id, "/conclusions"), { body });
 export const listTopicWorkItems = (c: ClientConfig, id: string, s?: AbortSignal) => getJson<WorkItem[]>(c, tPath(c, id, "/work-items"), s);
+export type MessageLocation = Pick<Message, "id" | "sequence">;
+export const listMessageLocations = (c: ClientConfig, id: string, query: string, afterSequence: number, signal: AbortSignal) =>
+  getJson<{ items: MessageLocation[]; after_sequence: number; has_more: boolean }>(c, tPath(c, id, "/messages", {
+    query, view: "locations", after_sequence: afterSequence, limit: 200,
+  }), signal);
 export const listTopicResources = (c: ClientConfig, id: string, s?: AbortSignal) => getJson<TopicResource[]>(c, tPath(c, id, "/resources"), s);
 export const listTopicDecisions = (c: ClientConfig, id: string, o: { status?: TopicDecisionStatus } = {}, s?: AbortSignal) => getJson<TopicDecision[]>(c, tPath(c, id, "/decisions", { status: o.status }), s);
 export const createTopicDecision = (c: ClientConfig, id: string, body: CreateTopicDecisionInput, key?: string) => postJson<TopicDecision>(c, tPath(c, id, "/decisions"), body, { idempotencyKey: key });
