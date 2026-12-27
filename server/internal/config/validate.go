@@ -34,6 +34,11 @@ func (c Config) Validate() error {
 	if c.HTTP.Addr == "" {
 		add("http.addr is required")
 	}
+	for _, prefix := range c.HTTP.TrustedProxyCIDRs {
+		if !prefix.IsValid() || prefix.Bits() == 0 || prefix.Addr().Is4In6() || prefix != prefix.Masked() {
+			add(fmt.Sprintf("http.trusted_proxy_cidrs entry %q must be a canonical IPv4 or IPv6 network with a nonzero prefix length", prefix))
+		}
+	}
 	if c.HTTP.PublicURL == "" {
 		add("http.public_url is required")
 	} else if parsed, err := url.Parse(c.HTTP.PublicURL); err != nil || parsed.Scheme == "" || parsed.Host == "" {
