@@ -45,6 +45,7 @@ const (
 	maxRetainedAttachments     = maxAttachments
 	maxRetainedAttachmentBytes = 200 << 20
 	maxAttachmentAge           = 24 * time.Hour
+	maxAttachmentNameAttempts  = 1024
 	attachmentDir              = "attachments"
 )
 
@@ -96,11 +97,19 @@ func (e *Executor) materializeAttachments(ctx context.Context, runID, dir string
 			})
 			continue
 		}
-		localName := resolveAttachmentName(target, index, item.Name, used, managed)
-		path := filepath.Join(target, localName)
-		size, digest, err := e.downloadAttachment(ctx, runID, item.FileID, path)
+		tmpPath, size, digest, err := e.downloadAttachmentToTemp(ctx, runID, item.FileID, target)
 		if err != nil {
 			e.logger().Warn("attachment_download_failed", "run_id", runID,
+				"file_id", item.FileID, "error", err.Error())
+			out = append(out, materializedAttachment{
+				Name: displayName(item.Name), Kind: item.Kind, Sequence: item.Sequence, Failure: "取回失败",
+			})
+			continue
+		}
+		localName, err := commitAttachmentFile(ctx, target, tmpPath, index, item.Name, digest, used, managed)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			e.logger().Warn("attachment_commit_failed", "run_id", runID,
 				"file_id", item.FileID, "error", err.Error())
 			out = append(out, materializedAttachment{
 				Name: displayName(item.Name), Kind: item.Kind, Sequence: item.Sequence, Failure: "取回失败",
@@ -126,24 +135,17 @@ func appendFailure(items []v1.RunAttachment, reason string) []materializedAttach
 	return out
 }
 
-func (e *Executor) downloadAttachment(ctx context.Context, runID, fileID, path string) (int64, string, error) {
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return 0, "", fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return 0, "", err
-	}
+func (e *Executor) downloadAttachmentToTemp(ctx context.Context, runID, fileID, targetDir string) (string, int64, string, error) {
 	downloadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	reader, _, err := e.client.OpenAttachment(downloadCtx, runID, fileID)
 	if err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
 	defer func() { _ = reader.Close() }()
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".podgents-att-*.tmp")
+	tmp, err := os.CreateTemp(targetDir, ".podgents-att-*.tmp")
 	if err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
 	tmpPath := tmp.Name()
 	cleanupTmp := func() {
@@ -152,58 +154,106 @@ func (e *Executor) downloadAttachment(ctx context.Context, runID, fileID, path s
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		cleanupTmp()
-		return 0, "", err
+		return "", 0, "", err
 	}
 	hasher := sha256.New()
 	size, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(reader, maxAttachmentBytes+1))
 	if err != nil {
 		cleanupTmp()
-		return 0, "", err
+		return "", 0, "", err
 	}
 	if size > maxAttachmentBytes {
 		cleanupTmp()
-		return 0, "", fmt.Errorf("attachment exceeds %d bytes", maxAttachmentBytes)
+		return "", 0, "", fmt.Errorf("attachment exceeds %d bytes", maxAttachmentBytes)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return 0, "", err
+		return "", 0, "", err
 	}
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			_ = os.Remove(tmpPath)
-			return 0, "", fmt.Errorf("refusing to overwrite non-regular attachment path %s", filepath.Base(path))
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		_ = os.Remove(tmpPath)
-		return 0, "", err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return 0, "", err
-	}
-	return size, hex.EncodeToString(hasher.Sum(nil)), nil
+	return tmpPath, size, hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-// resolveAttachmentName picks a local filename that never overwrites an existing unowned or
-// user-modified file in target. Confirmed unmodified daemon-owned files may be replaced in place.
-func resolveAttachmentName(target string, index int, name string, used map[string]bool, managed map[string]string) string {
-	for {
-		candidate := localAttachmentName(index, name, used)
-		fullPath := filepath.Join(target, candidate)
-		_, err := os.Lstat(fullPath)
-		if errors.Is(err, os.ErrNotExist) {
-			return candidate
+// commitAttachmentFile places a completed temp file into target without ever overwriting an
+// existing unowned or user-modified file. Name selection happens after download completes using
+// atomic non-overwriting creation (os.Link with O_CREATE|O_EXCL fallback), retrying only on
+// confirmed ErrExist collisions and returning immediately on any other filesystem error.
+func commitAttachmentFile(
+	ctx context.Context,
+	target string,
+	tmpPath string,
+	index int,
+	name string,
+	digest string,
+	used map[string]bool,
+	managed map[string]string,
+) (string, error) {
+	for attempt := 0; attempt < maxAttachmentNameAttempts; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return "", ctx.Err()
 		}
+		candidate := localAttachmentName(index, name, used)
+		dest := filepath.Join(target, candidate)
+
+		err := placeFileExclusive(tmpPath, dest)
 		if err == nil {
-			if expected, ok := managed[candidate]; ok && expected != "" {
-				if isOwnedManagedFile(fullPath, expected) {
-					return candidate
+			_ = os.Remove(tmpPath)
+			return candidate, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+
+		// Collision confirmed: reuse only when the existing file is a verified unmodified copy
+		// of the exact same daemon-downloaded content; otherwise choose a new filename.
+		if expected, ok := managed[candidate]; ok && expected != "" {
+			if isOwnedManagedFile(dest, expected) {
+				if expected == digest {
+					now := time.Now()
+					_ = os.Chtimes(dest, now, now)
+					_ = os.Remove(tmpPath)
+					return candidate, nil
 				}
-				// Content diverged from what the daemon wrote; relinquish ownership so user edits are preserved.
+			} else {
 				delete(managed, candidate)
 			}
 		}
 	}
+	return "", fmt.Errorf("exceeded %d filename collision attempts", maxAttachmentNameAttempts)
+}
+
+// placeFileExclusive atomically publishes src at dest only if dest does not exist.
+// Falls back to O_CREATE|O_EXCL copy on filesystems that do not support hard links.
+func placeFileExclusive(src, dest string) error {
+	err := os.Link(src, dest)
+	if err == nil || errors.Is(err, os.ErrExist) {
+		return err
+	}
+	// Check whether hard linking itself is unsupported rather than a path/permission error.
+	if _, statErr := os.Lstat(filepath.Dir(dest)); statErr != nil {
+		return err
+	}
+	dstFile, openErr := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if openErr != nil {
+		return openErr
+	}
+	srcFile, srcErr := os.Open(src)
+	if srcErr != nil {
+		_ = dstFile.Close()
+		_ = os.Remove(dest)
+		return srcErr
+	}
+	_, copyErr := io.Copy(dstFile, srcFile)
+	_ = srcFile.Close()
+	closeErr := dstFile.Close()
+	if copyErr != nil {
+		_ = os.Remove(dest)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dest)
+		return closeErr
+	}
+	return nil
 }
 
 // localAttachmentName builds a safe, stable, readable local file name:

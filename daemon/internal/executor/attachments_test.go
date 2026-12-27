@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,4 +208,65 @@ func TestMaterializeAttachmentsDoesNotOverwriteUnownedOrEditedFilesAndRefusesSym
 	if _, err := os.Stat(outsideFile); err != nil {
 		t.Fatalf("outside target file was modified: %v", err)
 	}
+}
+
+func TestCommitAttachmentFileFailsImmediatelyOnENOTDIRAndAvoidsDownloadRaceOverwrite(t *testing.T) {
+	// 1. Passing a regular file as the parent directory triggers ENOTDIR; commit must fail immediately without looping.
+	parentFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(parentFile, []byte("file"), 0o600); err != nil {
+		t.Fatalf("write parent file: %v", err)
+	}
+	tmpFile := filepath.Join(t.TempDir(), "src.tmp")
+	if err := os.WriteFile(tmpFile, []byte("payload"), 0o600); err != nil {
+		t.Fatalf("write tmp: %v", err)
+	}
+	used := map[string]bool{}
+	if _, err := commitAttachmentFile(context.Background(), parentFile, tmpFile, 0, "note.txt", "deadbeef", used, map[string]string{}); err == nil {
+		t.Fatal("expected ENOTDIR error when target parent is a regular file")
+	}
+	if len(used) != 1 {
+		t.Fatalf("commitAttachmentFile retried on non-ErrExist error: attempts=%d, want 1", len(used))
+	}
+
+	// 2. If a user creates a same-named file WHILE the attachment is downloading, commit must pick a
+	// new filename instead of overwriting the user's file.
+	workDir := t.TempDir()
+	attDir := filepath.Join(workDir, attachmentDir)
+	raceClient := &raceAttachmentControlPlane{
+		onOpen: func() {
+			_ = os.WriteFile(filepath.Join(attDir, "01-report.txt"), []byte("user-created-mid-download"), 0o600)
+		},
+		body: "daemon-downloaded-report",
+	}
+	exec, _ := newTestExecutor(t, raceClient, &fakeEngine{session: newFakeSession()})
+	res := exec.materializeAttachments(context.Background(), "run-race", workDir, []v1.RunAttachment{
+		{FileID: "f-race", Name: "report.txt", Size: 24, Sequence: 1, Kind: "text"},
+	})
+	if len(res) != 1 || res[0].Failure != "" {
+		t.Fatalf("unexpected materialize result: %+v", res)
+	}
+	if res[0].Path != "attachments/01-report-2.txt" {
+		t.Fatalf("expected alternate filename after mid-download collision, got %q", res[0].Path)
+	}
+	rawUser, err := os.ReadFile(filepath.Join(attDir, "01-report.txt"))
+	if err != nil || string(rawUser) != "user-created-mid-download" {
+		t.Fatalf("user file created during download was overwritten: raw=%q err=%v", string(rawUser), err)
+	}
+	rawDaemon, err := os.ReadFile(filepath.Join(attDir, "01-report-2.txt"))
+	if err != nil || string(rawDaemon) != "daemon-downloaded-report" {
+		t.Fatalf("daemon file content = %q err=%v", string(rawDaemon), err)
+	}
+}
+
+type raceAttachmentControlPlane struct {
+	fakeControlPlane
+	onOpen func()
+	body   string
+}
+
+func (r *raceAttachmentControlPlane) OpenAttachment(_ context.Context, _, _ string) (io.ReadCloser, string, error) {
+	if r.onOpen != nil {
+		r.onOpen()
+	}
+	return io.NopCloser(strings.NewReader(r.body)), "text/plain", nil
 }

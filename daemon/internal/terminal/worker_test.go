@@ -7,9 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -337,6 +340,81 @@ func TestRunSessionDeliversTailFramesAfterSlowUploadRetriesRecover(t *testing.T)
 			tail = tail[len(tail)-64:]
 		}
 		t.Fatalf("tail frame lost during slow upload recovery: len=%d tail=%q", len(out), tail)
+	}
+}
+
+// TestHelperChattySetsidChild is a test-only helper process that detaches into a new session
+// (escaping the shell's process group) and writes to inherited stdout every 100ms.
+func TestHelperChattySetsidChild(t *testing.T) {
+	if os.Getenv("PODGENTS_TEST_CHATTY_SETSID_MODE") == "" {
+		return
+	}
+	pidFile := os.Getenv("PODGENTS_TEST_CHATTY_PID_FILE")
+	if os.Getenv("PODGENTS_TEST_CHATTY_SETSID_MODE") == "spawn" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperChattySetsidChild$")
+		cmd.Env = append(os.Environ(), "PODGENTS_TEST_CHATTY_SETSID_MODE=child")
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			os.Exit(2)
+		}
+		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600)
+		_, _ = os.Stdout.WriteString("parent-ready\n")
+		os.Exit(0)
+	}
+	for {
+		if _, err := os.Stdout.WriteString("tick\n"); err != nil {
+			os.Exit(0)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestRunSessionReleasesGateWhenEscapedDescendantWritesContinuously(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "chatty.pid")
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	gate := draingate.New()
+	cmd := "PODGENTS_TEST_CHATTY_SETSID_MODE=spawn PODGENTS_TEST_CHATTY_PID_FILE=" + pidFile +
+		` "` + os.Args[0] + `" -test.run='^TestHelperChattySetsidChild$'`
+	fake := newFakeClient(controlplane.ShellSession{
+		ID:      "s-chatty-setsid",
+		Target:  "machine",
+		Command: cmd,
+	})
+	worker := New(fake, Options{
+		DataDir: t.TempDir(),
+		Gate:    gate,
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.runSession(context.Background(), fake.session)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runSession hung on continuously writing escaped-PGID descendant")
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("runSession took too long to stop post-exit reading: %s", elapsed)
+	}
+	if !strings.Contains(fake.output(), "parent-ready") {
+		t.Fatalf("output missing parent output before read cap: %q", fake.output())
+	}
+	if gate.Active() != 0 {
+		t.Fatalf("gate active = %d, want 0", gate.Active())
 	}
 }
 

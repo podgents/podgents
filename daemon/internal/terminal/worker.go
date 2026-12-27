@@ -181,8 +181,9 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 	close(processDone)
 	stopInput()
 
-	// Drain readers without cutting off slow PostShellOutput retries: only enforce a read-side
-	// stall timeout when no reader is waiting on a full outputs channel and no new bytes arrive.
+	// Drain readers without cutting off slow PostShellOutput retries, while still enforcing a
+	// bounded post-exit reading budget so an escaped-PGID descendant that keeps writing cannot
+	// pin the session or drain gate indefinitely.
 	drained := waitForReadersDrain(ctx, readersDone, outputs, &pumpState, process.closeReaders)
 	if drained {
 		close(outputs)
@@ -214,11 +215,13 @@ func (w *Worker) runSession(ctx context.Context, session controlplane.ShellSessi
 type pumpTracker struct {
 	inSend    atomic.Int32
 	readCount atomic.Int64
+	readBytes atomic.Int64
 }
 
-// waitForReadersDrain waits for readersDone while distinguishing upload backpressure from a
-// genuinely wedged read fd (e.g. a descendant that escaped the process group via setsid).
-// It never signals any PID; on a true read stall it only closes the local reader fds.
+// waitForReadersDrain waits for readersDone while distinguishing upload backpressure from both
+// silent wedged fds and continuously writing escaped-PGID descendants. It never signals any PID;
+// once a post-exit read bound expires it only closes local reader fds so already-queued frames
+// still flush via postOutput.
 func waitForReadersDrain(
 	ctx context.Context,
 	readersDone <-chan struct{},
@@ -228,8 +231,12 @@ func waitForReadersDrain(
 ) bool {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+
 	lastReads := state.readCount.Load()
+	exitBytes := state.readBytes.Load()
 	stallStart := time.Now()
+	lastTick := time.Now()
+	var activeReadElapsed time.Duration
 	closedLocal := false
 
 	for {
@@ -239,24 +246,41 @@ func waitForReadersDrain(
 		case <-ctx.Done():
 			closeReaders()
 			return waitForChannel(readersDone, outputDrainHardLimit)
-		case <-ticker.C:
+		case now := <-ticker.C:
+			delta := now.Sub(lastTick)
+			lastTick = now
+
+			postExitBytes := state.readBytes.Load() - exitBytes
+			uploading := state.inSend.Load() > 0
+			if !uploading {
+				activeReadElapsed += delta
+			}
+
+			// Enforce hard bounds on post-exit reading (wall time while not upload-blocked, or
+			// total new bytes read after shell exit) so a chatty setsid descendant cannot pin Gate.
+			readCapExceeded := activeReadElapsed >= outputPostExitReadLimit || postExitBytes >= outputPostExitReadBytes
+			if !closedLocal && readCapExceeded {
+				closedLocal = true
+				closeReaders()
+				stallStart = now
+				continue
+			}
+
 			currentReads := state.readCount.Load()
-			// Active reads or upload backpressure mean readers are making forward progress or waiting
-			// on PostShellOutput retries; keep waiting so queued tail frames are never truncated.
-			if currentReads != lastReads || state.inSend.Load() > 0 || len(outputs) > 0 {
+			if !closedLocal && (currentReads != lastReads || uploading || len(outputs) > 0) {
 				lastReads = currentReads
-				stallStart = time.Now()
+				stallStart = now
 				continue
 			}
 			if !closedLocal {
-				if time.Since(stallStart) >= outputReadStallLimit {
+				if now.Sub(stallStart) >= outputReadStallLimit {
 					closedLocal = true
 					closeReaders()
-					stallStart = time.Now()
+					stallStart = now
 				}
 				continue
 			}
-			if time.Since(stallStart) >= outputDrainHardLimit {
+			if now.Sub(stallStart) >= outputDrainHardLimit {
 				return false
 			}
 		}
@@ -280,6 +304,7 @@ func pumpOutput(
 		count, err := reader.Read(buffer)
 		if count > 0 {
 			state.readCount.Add(1)
+			state.readBytes.Add(int64(count))
 			payload := make([]byte, count)
 			copy(payload, buffer[:count])
 			state.inSend.Add(1)
@@ -466,8 +491,10 @@ func waitForChannel(ch <-chan struct{}, limit time.Duration) bool {
 }
 
 const (
-	outputReadStallLimit = 500 * time.Millisecond
-	outputDrainHardLimit = time.Second
+	outputReadStallLimit    = 500 * time.Millisecond
+	outputPostExitReadLimit = time.Second
+	outputPostExitReadBytes = 1 << 20
+	outputDrainHardLimit    = time.Second
 )
 
 var errNoShell = errors.New("terminal: no usable shell found")

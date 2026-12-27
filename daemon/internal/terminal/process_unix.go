@@ -125,8 +125,8 @@ func (p *shellProcess) resize(cols, rows int) {
 }
 
 // wait observes the primary shell exiting, terminates any lingering descendants in its process
-// group BEFORE reaping the zombie (so the kernel guarantees PGID ownership and prevents PID reuse
-// hazards), and then reaps the shell process.
+// group and disables further signaling in the SAME critical section BEFORE calling Wait() to reap,
+// guaranteeing PGID ownership and preventing any signal from reaching a reused PID after reap.
 func (p *shellProcess) wait() error {
 	if p == nil || p.command == nil {
 		return nil
@@ -135,6 +135,10 @@ func (p *shellProcess) wait() error {
 		p.mu.Lock()
 		if !p.exited {
 			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+			p.exited = true
+			if p.done != nil {
+				close(p.done)
+			}
 		}
 		p.mu.Unlock()
 	}
