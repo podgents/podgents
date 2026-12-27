@@ -1,0 +1,200 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useTopicMessageActions } from "@/components/topics/useTopicMessageActions";
+import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { useConversation } from "@/hooks/useConversation";
+import * as api from "@/lib/conversation";
+import { ApiFailure } from "@/lib/errors";
+import { makeEnvelope, makeMessage, makeTopic, TEST_CONFIG } from "./fixtures";
+
+vi.mock("@/lib/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+
+const idle: Parameters<typeof useConversation>[2] = { events: [], cursor: 0, status: "open", attempts: 1, resetReason: null };
+const msg = (sequence: number, topic_id = "t1") => makeMessage({ id: `m${sequence}`, sequence, topic_id });
+const page = (...items: api.Message[]) => ({ items, after_sequence: items.at(-1)?.sequence ?? 0, has_more: false });
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+const initialProps = { config: TEST_CONFIG, id: "t1", stream: idle, quickDraft: "reply", hydrated: true };
+const mutated = vi.fn(), setQuickDraft = vi.fn();
+function renderConversation(props = initialProps) {
+  return renderHook(({ config, id, stream, quickDraft, hydrated }) => {
+    const conversation = useConversation(config, hydrated ? id : null, stream);
+    const draft = useAttachmentDraft(config);
+    const actions = useTopicMessageActions({ config, topic: makeTopic({ id }), conversation, attachmentDraft: draft,
+      onTopicMutated: mutated, quickDraft, setQuickDraft, hydrated });
+    return { ...conversation, draft, ui: actions };
+  }, { initialProps: props });
+}
+
+beforeEach(() => {
+  vi.spyOn(api, "getTopic").mockImplementation(async (cfg, id) => makeTopic({ id, workspace_id: cfg.workspaceId, watermark: 10 }));
+  vi.spyOn(api, "listMessages").mockImplementation(async (_, id) => page(msg(10, id)));
+  vi.spyOn(api, "listTopicWorkItems").mockResolvedValue([]);
+  vi.spyOn(api, "listTopicRuns").mockResolvedValue([]);
+  vi.spyOn(api, "postMessage").mockResolvedValue(msg(12));
+});
+afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
+
+describe("conversation synchronization", () => {
+  it.each(["topic", "workspace", "server", "round trip"])("ignores late send, withdrawal and form receipts after a %s switch", async (change) => {
+    const post = deferred<api.Message>(), withdraw = deferred<api.Message>(), form = deferred<api.SubmitMessageInteractionResult>();
+    vi.mocked(api.postMessage).mockReturnValueOnce(post.promise);
+    vi.spyOn(api, "withdrawMessage").mockReturnValueOnce(withdraw.promise);
+    vi.spyOn(api, "submitMessageInteraction").mockReturnValueOnce(form.promise);
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    act(() => result.current.draft.attach({ id: "doc", name: "note.txt", status: "ready" }));
+    let pending!: Promise<unknown[]>;
+    act(() => {
+      pending = Promise.all([result.current.ui.send("[note](attachment:doc)", [], "interrupt"),
+        result.current.ui.withdrawUserMessage(msg(10)), result.current.ui.handleSubmitInteraction("m10", "form", {})]);
+    });
+    const next = { ...initialProps, id: change === "topic" || change === "round trip" ? "t2" : "t1",
+      config: { ...TEST_CONFIG, ...(change === "workspace" ? { workspaceId: "other" } : change === "server" ? { baseUrl: "http://other.test" } : {}) } };
+    rerender(next);
+    if (change === "round trip") rerender(initialProps);
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const calls = vi.mocked(api.getTopic).mock.calls.length;
+    await act(async () => {
+      post.resolve(msg(12));
+      withdraw.resolve(msg(10));
+      form.resolve({ message: msg(9), reply_message: msg(13) } as api.SubmitMessageInteractionResult);
+      expect((await pending)[0]).toBe(false);
+    });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([10]);
+    expect(result.current.draft.items).toHaveLength(1);
+    expect(result.current.ui.restoreDraftRequest).toBeNull();
+    expect(mutated).not.toHaveBeenCalled();
+    expect(api.getTopic).toHaveBeenCalledTimes(calls);
+    await act(() => result.current.actions.sync());
+    expect(vi.mocked(api.listMessages).mock.calls.at(-1)?.[2]?.afterSequence).toBe(10);
+  });
+
+  it("shows a receipt ahead of a missing message without advancing the scan cursor", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    await act(async () => { await result.current.ui.send("new", []); });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([10, 12]);
+    vi.mocked(api.listMessages).mockResolvedValueOnce(page(msg(11), msg(12)));
+    await act(() => result.current.actions.sync());
+    expect(vi.mocked(api.listMessages).mock.calls[1]?.[2]?.afterSequence).toBe(10);
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([10, 11, 12]);
+  });
+
+  it("backfills behind an interaction receipt and hides the source payload on withdrawal", async () => {
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const interaction = { id: "i", message_id: "m10", reply_message_id: "m12", block_id: "form", kind: "form" as const,
+      actor_id: "u1", payload: { note: "sensitive" }, created_at: "", updated_at: "" };
+    vi.spyOn(api, "submitMessageInteraction").mockResolvedValue({ interaction,
+      message: { ...msg(10), interactions: [interaction] }, reply_message: msg(12) });
+    vi.mocked(api.listMessages).mockResolvedValueOnce(page(msg(11), msg(12)));
+    await act(() => result.current.ui.handleSubmitInteraction("m10", "form", interaction.payload));
+    expect(vi.mocked(api.listMessages).mock.calls[1]?.[2]?.afterSequence).toBe(10);
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([10, 11, 12]);
+    const event = makeEnvelope({ type: "message.withdrawn", sequence: 1, subject: { message_id: "m12" } });
+    rerender({ ...initialProps, stream: { ...idle, cursor: 1, events: [event] } });
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([10, 11]);
+    expect(result.current.messages[0]?.interactions?.[0]?.payload).toEqual({});
+  });
+
+  it("scans withdrawn gaps even when the initial or earlier window is empty", async () => {
+    vi.mocked(api.getTopic).mockResolvedValue(makeTopic({ watermark: 350 }));
+    vi.mocked(api.listMessages).mockResolvedValueOnce(page()).mockResolvedValueOnce(page())
+      .mockResolvedValueOnce(page(msg(51))).mockResolvedValueOnce(page(msg(2))).mockResolvedValueOnce(page());
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.hasEarlier).toBe(true));
+    await act(() => result.current.actions.loadEarlier());
+    await act(async () => { expect(await result.current.actions.loadUntilSequence(51)).toBe(true); });
+    await act(() => result.current.actions.loadEarlier());
+    expect(result.current.hasEarlier).toBe(false);
+    await act(() => result.current.actions.loadEarlier());
+    await act(() => result.current.actions.sync());
+    expect(vi.mocked(api.listMessages).mock.calls.map(([, , o]) => [o?.afterSequence, o?.toSequence])).toEqual([
+      [250, undefined], [150, 250], [50, 150], [0, 50], [350, undefined],
+    ]);
+  });
+
+  it("does not reinsert a withdrawn message from a stale page or interaction fetch", async () => {
+    const { result, rerender } = renderConversation();
+    await waitFor(() => expect(result.current.messages).toHaveLength(1));
+    const stale = deferred<api.MessagePage>(), detail = deferred<api.Message>();
+    vi.mocked(api.listMessages).mockReturnValueOnce(stale.promise);
+    vi.spyOn(api, "getMessage").mockReturnValueOnce(detail.promise);
+    const event = (type: string, sequence: number) => makeEnvelope({ type, sequence, subject: { message_id: "m10" } });
+    rerender({ ...initialProps, stream: { ...idle, cursor: 1, events: [event("message.interacted", 1)] } });
+    const sync = result.current.actions.sync("full");
+    await waitFor(() => expect(api.listMessages).toHaveBeenCalledTimes(2));
+    rerender({ ...initialProps, stream: { ...idle, cursor: 2, events: [event("message.withdrawn", 2)] } });
+    await act(async () => { stale.resolve(page(msg(10))); detail.resolve(msg(10)); await sync; });
+    expect(result.current.messages).toEqual([]);
+  });
+});
+
+describe("message retries", () => {
+  const sent = () => vi.mocked(api.postMessage).mock.calls.map(([, , body]) => body.client_message_id);
+  it("reuses only the uncertain submission with the same body, recipients, attachments and delivery mode", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const fail = async (body: string, mentions = ["a1"], mode?: api.MessageDeliveryMode) => {
+      vi.mocked(api.postMessage).mockRejectedValueOnce(new TypeError("offline"));
+      await act(async () => { expect(await result.current.ui.send(body, mentions, mode)).toBe(false); });
+    };
+    await fail("one");
+    await fail("one");
+    await fail("two");
+    await fail("two", ["a2"]);
+    await fail("two", ["a2"], "interrupt");
+    const text = "[doc](attachment:f1)";
+    await fail(text);
+    act(() => result.current.draft.attach({ id: "f1", status: "ready", name: "doc" }));
+    await fail(text);
+    await act(async () => { expect(await result.current.ui.send(text, ["a1"])).toBe(true); });
+    expect(result.current.draft.items).toHaveLength(0);
+    act(() => result.current.draft.attach({ id: "f1", status: "ready", name: "doc" }));
+    await act(async () => { await result.current.ui.send(text, ["a1"]); });
+    const ids = sent();
+    expect(ids.every(Boolean)).toBe(true);
+    expect(ids[0]).toBe(ids[1]);
+    expect(ids[6]).toBe(ids[7]);
+    expect(new Set(ids).size).toBe(7);
+    vi.mocked(api.postMessage).mockRejectedValueOnce(new ApiFailure({ schema_version: "v1", code: "invalid_argument", message_key: "error.invalid_argument", retryable: false }));
+    await act(async () => { await result.current.ui.send("bad", []); await result.current.ui.send("bad", []); });
+    expect(sent().at(-1)).not.toBe(sent().at(-2));
+  });
+
+  it("keeps later attachments including a reselected copy of the same file", async () => {
+    const { result } = renderConversation();
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const post = deferred<api.Message>();
+    vi.mocked(api.postMessage).mockReturnValueOnce(post.promise);
+    const attach = (id: string) => result.current.draft.attach({ id, name: id, status: "ready" });
+    act(() => { attach("f1"); attach("f2"); });
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.ui.send("[one](attachment:f1)[two](attachment:f2)", []); });
+    act(() => { result.current.draft.remove("f2"); attach("f2"); attach("f3"); });
+    await act(async () => { post.resolve(msg(12)); await pending; });
+    expect(result.current.draft.items.map((item) => item.id)).toEqual(["f2", "f3"]);
+  });
+
+  it("retries across card hydration and preserves a quick draft edited in flight", async () => {
+    const { result, rerender } = renderConversation({ ...initialProps, hydrated: false });
+    vi.mocked(api.postMessage).mockRejectedValueOnce(new TypeError("offline"));
+    await act(() => result.current.ui.submitQuickReply());
+    rerender(initialProps);
+    await waitFor(() => expect(result.current.topic).not.toBeNull());
+    const post = deferred<api.Message>();
+    vi.mocked(api.postMessage).mockReturnValueOnce(post.promise);
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.ui.submitQuickReply(); });
+    rerender({ ...initialProps, quickDraft: "another message" });
+    await act(async () => { post.resolve(msg(12)); await pending; });
+    expect(sent()[1]).toBe(sent()[0]);
+    expect(setQuickDraft).not.toHaveBeenCalled();
+  });
+});

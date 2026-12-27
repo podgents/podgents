@@ -221,15 +221,23 @@ func TestTopicDecisionsCRUDAndProvenance(t *testing.T) {
 	expectStatus(t, posted, http.StatusOK, "post message to withdraw")
 	withdrawnMsgID := str(posted.body, "id")
 
-	recordedBeforeWithdraw := env.request(http.MethodPost, decisionsPath, memberToken, map[string]any{
-		"title":             "先记决定后撤回原话",
-		"source_message_id": withdrawnMsgID,
-	})
+	recordDecision := func() response {
+		return env.requestWithHeaders(http.MethodPost, decisionsPath, memberToken, map[string]any{
+			"title":             "先记决定后撤回原话",
+			"source_message_id": withdrawnMsgID,
+		}, map[string]string{"Idempotency-Key": "decision-before-withdraw"})
+	}
+	recordedBeforeWithdraw := recordDecision()
 	expectStatus(t, recordedBeforeWithdraw, http.StatusCreated, "create decision before message withdraw")
 	withdrawnDecisionID := str(recordedBeforeWithdraw.body, "id")
 
 	expectStatus(t, env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages/"+withdrawnMsgID+"/withdraw", memberToken, nil), http.StatusOK, "withdraw message")
 
+	replayed := recordDecision()
+	expectStatus(t, replayed, http.StatusCreated, "replay decision after withdrawal")
+	if str(replayed.body, "source_excerpt") != "" || str(replayed.body, "id") != withdrawnDecisionID {
+		t.Fatalf("unexpected decision replay: %s", replayed.raw)
+	}
 	for label, resp := range map[string]response{
 		"get after withdraw":   env.request(http.MethodGet, decisionsPath+"/"+withdrawnDecisionID, ownerToken, nil),
 		"patch after withdraw": env.request(http.MethodPatch, decisionsPath+"/"+withdrawnDecisionID, ownerToken, map[string]any{"rationale": "更新说明"}),

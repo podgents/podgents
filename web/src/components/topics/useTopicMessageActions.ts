@@ -1,0 +1,129 @@
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+
+import { useToast } from "@/components/ui/toast";
+import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import type { useConversation } from "@/hooks/useConversation";
+import type { ClientConfig } from "@/lib/api";
+import { referencedAttachmentIds } from "@/lib/attachmentRef";
+import { postMessage, type Message, type MessageDeliveryMode, type Topic } from "@/lib/conversation";
+import { ApiFailure, isNetworkFailure } from "@/lib/errors";
+import { useI18n } from "@/lib/i18n";
+import { createClientMessageId, localizeTopicFailure } from "./topicMutations";
+
+interface Params {
+  config: ClientConfig;
+  topic: Topic | null;
+  conversation: ReturnType<typeof useConversation>;
+  attachmentDraft: ReturnType<typeof useAttachmentDraft>;
+  onTopicMutated?: () => void;
+  onWithdraw?: () => void;
+  acknowledge?: () => void;
+  quickDraft?: string;
+  setQuickDraft?: (text: string) => void;
+  hydrated?: boolean;
+}
+
+function uncertain(error: unknown) {
+  if (isNetworkFailure(error) || (error instanceof DOMException && ["AbortError", "TimeoutError"].includes(error.name))) return true;
+  if (!(error instanceof ApiFailure) || !error.retryable) return false;
+  const status = Number(error.details.status);
+  if (status >= 400 && status < 500) return status === 408;
+  return error.code === "unavailable" || error.code === "internal_error";
+}
+
+export function useTopicMessageActions({
+  config, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw,
+  acknowledge, quickDraft, setQuickDraft, hydrated = true,
+}: Params) {
+  const { t } = useI18n();
+  const { toast } = useToast();
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
+  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const session = useMemo(() => ({
+    active: false, busy: false, draft: "",
+    retry: null as { payload: string; id: string } | null,
+  }), [config.baseUrl, config.workspaceId, config.token, topic?.id]);
+  useLayoutEffect(() => {
+    session.active = true;
+    setSending(false);
+    setSendError(null);
+    setWithdrawingMessageId(null);
+    setRestoreDraftRequest(null);
+    return () => { session.active = false; };
+  }, [session]);
+  useLayoutEffect(() => { session.draft = quickDraft ?? ""; }, [session, quickDraft]);
+
+  const submit = useCallback(async (source: "composer" | "quick" | Message, text: string, mentions?: string[], deliveryMode?: MessageDeliveryMode) => {
+    if (!topic || !session.active || session.busy) return false;
+    const refs = new Set(referencedAttachmentIds(text));
+    const submitted = source === "composer" ? attachmentDraft.items.filter((item) => item.status === "ready" && refs.has(item.id.toLowerCase())) : [];
+    const attachmentIds = submitted.map((item) => item.id);
+    const payload = JSON.stringify([typeof source === "string" ? source : source.id, text, mentions, attachmentIds, deliveryMode]);
+    const clientMessageId = session.retry?.payload === payload ? session.retry.id : createClientMessageId();
+    session.retry = null;
+    session.busy = true;
+    acknowledge?.();
+    setSending(true);
+    setSendError(null);
+    try {
+      const result = source === "quick" && (!hydrated || !conversation.topic)
+        ? await postMessage(config, topic.id, { body_format: "markdown", body: text, client_message_id: clientMessageId })
+        : await conversation.actions.send(text, { mentions, clientMessageId, deliveryMode, attachmentIds: attachmentIds.length ? attachmentIds : undefined });
+      if (!session.active || result.topic_id !== topic.id) return false;
+    } catch (error) {
+      if (!session.active) return false;
+      if (uncertain(error)) session.retry = { payload, id: clientMessageId };
+      if (typeof source !== "string") throw error;
+      setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+      return false;
+    } finally {
+      session.busy = false;
+      if (session.active) setSending(false);
+    }
+    if (source === "composer") attachmentDraft.removeSubmitted(submitted);
+    if (source === "quick" && session.draft === quickDraft) setQuickDraft?.("");
+    if (deliveryMode === "interrupt") void conversation.actions.sync("delta");
+    onTopicMutated?.();
+    return true;
+  }, [session, topic, attachmentDraft, acknowledge, hydrated, conversation, config, quickDraft, setQuickDraft, onTopicMutated, t]);
+
+  const send = useCallback((text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) =>
+    submit("composer", text, mentions, deliveryMode), [submit]);
+  const submitQuickReply = useCallback(async () => {
+    if (quickDraft?.trim()) await submit("quick", quickDraft.trim());
+  }, [quickDraft, submit]);
+  const handleQuickReply = useCallback(async (text: string, replyTo: Message) => {
+    const mentions = replyTo.author_kind === "agent" && topic?.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
+      ? [replyTo.author_id] : undefined;
+    if (!await submit(replyTo, text, mentions)) throw new Error("Quick reply was not sent");
+  }, [topic, submit]);
+  const handleSubmitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
+    if (!session.active) return;
+    const result = await conversation.actions.submitInteraction(messageId, blockId, payload);
+    if (session.active && result) onTopicMutated?.();
+  }, [session, conversation.actions, onTopicMutated]);
+
+  const withdrawUserMessage = useCallback(async (message: Message) => {
+    if (!session.active || withdrawingMessageId || message.topic_id !== topic?.id) return;
+    setWithdrawingMessageId(message.id);
+    try {
+      const receipt = await conversation.actions.withdraw(message.id);
+      if (!session.active || !receipt) return;
+      onWithdraw?.();
+      if (message.body?.trim()) {
+        setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+      }
+      onTopicMutated?.();
+    } catch (error) {
+      if (!session.active) return;
+      toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
+      void conversation.actions.sync("delta");
+    } finally {
+      if (session.active) setWithdrawingMessageId(null);
+    }
+  }, [session, topic?.id, withdrawingMessageId, conversation.actions, onWithdraw, onTopicMutated, toast, t]);
+
+  return { sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest, handleSubmitInteraction, handleQuickReply, submitQuickReply };
+}

@@ -133,7 +133,7 @@ func scanRoutingDecision(row sqlkit.Scanner) (RoutingDecision, bool, error) {
 func (s *Service) routingContext(ctx context.Context, workspaceID, topicID, note string) (string, error) {
 	parts, err := sqlkit.QueryScalars[string](ctx, s.pool, `
 		SELECT body FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2
+		WHERE workspace_id = $1 AND topic_id = $2 AND withdrawn_at IS NULL
 		ORDER BY sequence DESC LIMIT 20`, workspaceID, topicID)
 	if err != nil {
 		return "", v1.NewAPIError(v1.ErrUnavailable, nil)

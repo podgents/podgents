@@ -77,7 +77,7 @@ func newCollabFixture(t *testing.T, name string) *collabFixture {
 		return id
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	pub := &events.Publisher{Journal: db, Hub: events.NewHub()}
+	pub := &events.Publisher{Journal: db, Hub: events.NewHub(), SyncObservers: true}
 	svc := New(pool, allowAllUsage{}, pub, Options{Logger: logger})
 	pub.Observers = append(pub.Observers, NewSubtopicNotifier(svc, logger))
 	return &collabFixture{

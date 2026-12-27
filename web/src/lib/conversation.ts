@@ -119,8 +119,15 @@ export const listTopics = (c: ClientConfig, query: { q?: string; status?: TopicS
 export const getTopic = (c: ClientConfig, id: string, s?: AbortSignal) => getJson<Topic>(c, tPath(c, id), s);
 export const createTopic = (c: ClientConfig, body: TopicWrite, key?: string) => postJson<Topic>(c, cfgPath(c, "/topics"), body, { idempotencyKey: key });
 export const updateTopic = (c: ClientConfig, id: string, body: TopicUpdate, ifMatch?: number) => patchJson<Topic>(c, tPath(c, id), body, { ifMatch });
+export interface MessagePage { items: Message[]; after_sequence: number; has_more: boolean; }
+
+// Only a completed scan covers withdrawn sequence numbers up to the topic watermark.
+export function scannedThrough(page: MessagePage, after: number, watermark: number): number {
+  return Math.max(after, page.after_sequence ?? 0, page.items.at(-1)?.sequence ?? 0, page.has_more ? 0 : watermark);
+}
+
 export const listMessages = (c: ClientConfig, id: string, o: { afterSequence?: number; toSequence?: number; limit?: number } = {}, s?: AbortSignal) =>
-  getJson<{ items: Message[]; after_sequence: number; has_more: boolean }>(c, tPath(c, id, "/messages", { after_sequence: o.afterSequence, to_sequence: o.toSequence, limit: o.limit }), s);
+  getJson<MessagePage>(c, tPath(c, id, "/messages", { after_sequence: o.afterSequence, to_sequence: o.toSequence, limit: o.limit }), s);
 export const getMessage = (c: ClientConfig, topicId: string, msgId: string, s?: AbortSignal) => getJson<Message>(c, tPath(c, topicId, `/messages/${encodeSegment(msgId)}`), s);
 export const submitMessageInteraction = (c: ClientConfig, topicId: string, msgId: string, blockId: string, payload: Record<string, unknown>, o?: { clientMessageId?: string; idempotencyKey?: string }) =>
   postJson<SubmitMessageInteractionResult>(c, tPath(c, topicId, `/messages/${encodeSegment(msgId)}/interactions/${encodeSegment(blockId)}/submit`), { payload, ...(o?.clientMessageId ? { client_message_id: o.clientMessageId } : {}) }, { idempotencyKey: o?.idempotencyKey ?? idempotencyKey() });
