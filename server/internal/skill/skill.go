@@ -203,10 +203,14 @@ func (s *Service) Get(ctx context.Context, workspaceID, skillID string) (Skill, 
 // binding validation can report a specific reason. IDs outside the workspace are
 // omitted; callers treat them as unavailable without leaking existence.
 func (s *Service) Refs(ctx context.Context, workspaceID string, ids []string) (map[string]Ref, error) {
+	return s.RefsWith(ctx, s.pool, workspaceID, ids)
+}
+
+func (s *Service) RefsWith(ctx context.Context, q sqlkit.Querier, workspaceID string, ids []string) (map[string]Ref, error) {
 	if len(ids) == 0 {
 		return make(map[string]Ref), nil
 	}
-	out, err := sqlkit.QueryMap(ctx, s.pool, `
+	out, err := sqlkit.QueryMap(ctx, q, `
 		SELECT id, name, version, deleted_at IS NOT NULL, is_builtin, builtin_key
 		FROM skills WHERE workspace_id = $1 AND id = ANY($2::uuid[])`,
 		func(row sqlkit.Scanner) (string, Ref, error) {
@@ -224,7 +228,11 @@ func (s *Service) Refs(ctx context.Context, workspaceID string, ids []string) (m
 // when the version does not exist or the skill is deleted. Callers must refuse to
 // run in that case and must not substitute a same-named skill's current content.
 func (s *Service) ResolveContent(ctx context.Context, workspaceID, skillID string, version int) (string, bool, error) {
-	content, err := sqlkit.QueryScalar[string](ctx, s.pool, `
+	return s.ResolveContentWith(ctx, s.pool, workspaceID, skillID, version)
+}
+
+func (s *Service) ResolveContentWith(ctx context.Context, q sqlkit.Querier, workspaceID, skillID string, version int) (string, bool, error) {
+	content, err := sqlkit.QueryScalar[string](ctx, q, `
 		SELECT v.content
 		FROM skill_versions v JOIN skills s ON s.id = v.skill_id
 		WHERE v.workspace_id = $1 AND v.skill_id = $2 AND v.version = $3 AND s.deleted_at IS NULL`,

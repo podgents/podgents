@@ -17,6 +17,7 @@ import (
 func TestBotUnifiedCapabilitiesInStandardTopic(t *testing.T) {
 	env := newBotTestEnv(t, "podgents_bot_unified_topic_it")
 	env.setNow(time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC))
+	env.runs.SetClock(env.now)
 
 	ownerToken, ownerID := env.registerUser("unified-owner@example.dev", "Owner")
 	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Unified Bot WS"}).body, "id")

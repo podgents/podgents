@@ -204,6 +204,11 @@ func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
 	previous := q.Get("previous") == "true" || q.Get("previous") == "1"
 	timestamps := q.Get("timestamps") != "false" && q.Get("timestamps") != "0"
 	follow := q.Get("follow") == "true" || q.Get("follow") == "1"
+	if follow {
+		var finish func()
+		r, finish = s.streamRequest(w, r)
+		defer finish()
+	}
 
 	stream, err := s.Infra.OpenKubePodLogs(r.Context(), wsID, pathParam(r, "cluster_id"),
 		pathParam(r, "namespace"), pathParam(r, "pod"), q.Get("container"), tail, previous, timestamps, follow)
@@ -237,6 +242,9 @@ func (s *Server) handleKubePodLogs(w http.ResponseWriter, r *http.Request) {
 
 	reader := bufio.NewReaderSize(stream, 64<<10)
 	for {
+		if r.Context().Err() != nil {
+			return
+		}
 		line, readErr := reader.ReadString('\n')
 		if len(line) > 0 {
 			clean := strings.TrimRight(line, "\r\n")

@@ -268,7 +268,7 @@ func (s *Service) verifyHandoffTx(ctx context.Context, tx pgx.Tx, workspaceID st
 		if err != nil {
 			return nil, "", err
 		}
-		usable, err := s.canUse(ctx, workspaceID, target, originUser, brief.CreatedBy == originUser)
+		usable, err := s.canUse(ctx, tx, workspaceID, target, originUser, brief.CreatedBy == originUser)
 		if err != nil {
 			return nil, "", err
 		}

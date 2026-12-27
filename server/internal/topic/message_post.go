@@ -366,11 +366,11 @@ func (s *Service) ensureMessageUnreadTx(ctx context.Context, tx pgx.Tx, workspac
 }
 
 // RunReply returns the newest non-failure agent message posted with runID's credential.
-func (s *Service) RunReply(ctx context.Context, workspaceID, topicID, runID string) (Message, bool, error) {
+func (s *Service) RunReply(ctx context.Context, q sqlkit.Querier, workspaceID, topicID, runID string) (Message, bool, error) {
 	if strings.TrimSpace(runID) == "" {
 		return Message{}, false, nil
 	}
-	item, err := scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+`
+	item, err := scanMessage(q.QueryRow(ctx, `SELECT `+messageColumns+`
 		FROM topic_messages m
 		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.author_kind = 'agent'
 		  AND m.meta->>'run_id' = $3

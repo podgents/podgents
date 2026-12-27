@@ -125,6 +125,14 @@ func (s *Service) Claim(ctx context.Context, m machine.Credential, req v1.RunCla
 	return v1.RunClaimResponse{Lease: lease}, nil
 }
 
+// Execution errors are local to one candidate. A savepoint protects the
+// remaining candidates if a configuration query fails in PostgreSQL.
+func (s *Service) prepareExecutionTx(ctx context.Context, tx pgx.Tx, workspaceID, agentID, userID, slotID string) (agent.Execution, error) {
+	return sqlkit.WithTxValue(ctx, tx, func(sp pgx.Tx) (agent.Execution, error) {
+		return s.agents.PrepareExecutionForSlot(ctx, sp, workspaceID, agentID, userID, slotID)
+	})
+}
+
 // leaseQueuedTx creates a new attempt for a queued run (retry/requeue/failover).
 func (s *Service) leaseQueuedTx(ctx context.Context, tx pgx.Tx, m machine.Credential, localOwner *string, isOfficial bool,
 	daemonInstance string, machinesSnap *map[string]machineSnapshot, limit, active int, now time.Time, events []v1.EventEnvelope,
@@ -186,7 +194,7 @@ func (s *Service) leaseQueuedTx(ctx context.Context, tx pgx.Tx, m machine.Creden
 		if !ok {
 			continue
 		}
-		execution, err := s.agents.PrepareExecutionForSlot(ctx, run.WorkspaceID, run.AgentID, run.OriginUserID, slotID)
+		execution, err := s.prepareExecutionTx(ctx, tx, run.WorkspaceID, run.AgentID, run.OriginUserID, slotID)
 		if err != nil {
 			if failErr := s.failQueuedRunTx(ctx, tx, run, "context", "", "", false, "agent_config_unavailable", failedRuns); failErr != nil {
 				return nil, events, failErr
@@ -306,7 +314,7 @@ func (s *Service) claimNewTx(ctx context.Context, tx pgx.Tx, m machine.Credentia
 		if !ok {
 			continue
 		}
-		execution, err := s.agents.PrepareExecutionForSlot(ctx, m.WorkspaceID, work.AgentID, work.OriginUserID, slotID)
+		execution, err := s.prepareExecutionTx(ctx, tx, m.WorkspaceID, work.AgentID, work.OriginUserID, slotID)
 		if err != nil {
 			if err := s.releaseWorkTx(ctx, tx, work.WorkspaceID, work.ID); err != nil {
 				return nil, events, err
