@@ -173,12 +173,7 @@ export function useTopicCardActions({
           enqueueDraftQuote(topic.id, {
             messageId: message.quote.message_id,
             sequence: message.quote.sequence,
-            authorKind: message.quote.author_kind ?? "user",
-            authorId: message.quote.author_id ?? "",
-            authorName: message.quote.author_name,
-            excerpt: message.quote.excerpt ?? "",
-            attachmentCount: message.quote.attachment_count,
-            verified: true,
+            verified: false,
           });
         }
         if (message.body?.trim()) {

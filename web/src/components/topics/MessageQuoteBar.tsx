@@ -1,6 +1,7 @@
 import { memo } from "react";
-import { CornerUpLeft, Paperclip, X } from "lucide-react";
+import { CornerUpLeft, Paperclip, RotateCw, X } from "lucide-react";
 
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { cn } from "@/lib/cn";
 import type { DraftQuote } from "@/lib/composerDraft";
 import type { Message, MessageQuote } from "@/lib/conversation";
@@ -22,7 +23,8 @@ export function deriveClientQuoteExcerpt(message: Message): string {
       .replace(FENCED_CODE_RE, " ")
       .replace(MD_LINK_RE, "$1")
       .replace(ATTACH_RAW_RE, "")
-      .replace(/[#`*>]/g, " ")
+      .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+      .replace(/[`*>]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
     if (cleaned) {
@@ -153,6 +155,9 @@ export interface ComposerQuotePreviewProps {
   quote: DraftQuote;
   onClear: () => void;
   compact?: boolean;
+  verifying?: boolean;
+  verifyFailed?: boolean;
+  onRetryVerify?: () => void;
 }
 
 /** Compact quote strip seated inside the composer card without altering typed text. */
@@ -160,19 +165,24 @@ export const ComposerQuotePreview = memo(function ComposerQuotePreview({
   quote,
   onClear,
   compact = false,
+  verifying = false,
+  verifyFailed = false,
+  onRetryVerify,
 }: ComposerQuotePreviewProps) {
   const { t } = useI18n();
+  const isVerified = Boolean(quote.verified);
   const attachmentFallback =
-    !quote.excerpt && quote.attachmentCount && quote.attachmentCount > 0
+    isVerified && !quote.excerpt && quote.attachmentCount && quote.attachmentCount > 0
       ? quote.attachmentCount === 1
         ? t("chat.quote.attachmentOne")
         : t("chat.quote.attachments", { count: quote.attachmentCount })
       : "";
-  const preview = quote.excerpt || attachmentFallback;
+  const preview = isVerified ? quote.excerpt || attachmentFallback : "";
 
   return (
     <div
       data-slot="composer-quote-preview"
+      data-state={isVerified ? "verified" : verifyFailed ? "error" : "verifying"}
       className={cn(
         "flex items-center gap-2 border-b border-line-soft/80 text-tiny",
         compact ? "px-3 py-1.5" : "px-4 py-2 desk:pe-11",
@@ -180,13 +190,31 @@ export const ComposerQuotePreview = memo(function ComposerQuotePreview({
     >
       <CornerUpLeft className="size-3.5 shrink-0 text-brand-500" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {quote.authorName ? (
+        {isVerified && quote.authorName ? (
           <span className="max-w-[32%] shrink-0 truncate font-medium text-ink-2">{quote.authorName}</span>
         ) : null}
         {quote.sequence > 0 ? (
           <span className="shrink-0 text-[11px] tabular-nums text-ink-4">#{quote.sequence}</span>
         ) : null}
-        {preview ? <span className="min-w-0 flex-1 truncate text-ink-3">{preview}</span> : null}
+        {isVerified ? (
+          preview ? <span className="min-w-0 flex-1 truncate text-ink-3">{preview}</span> : null
+        ) : verifyFailed ? (
+          onRetryVerify ? (
+            <button
+              type="button"
+              data-slot="composer-quote-retry"
+              onClick={onRetryVerify}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-tiny font-medium text-brand-soft transition-colors hover:bg-surface-3 hover:text-ink"
+            >
+              <RotateCw className="size-3" aria-hidden="true" />
+              <span>{t("error.retry")}</span>
+            </button>
+          ) : null
+        ) : verifying ? (
+          <span className="inline-flex items-center text-ink-4" aria-label={t("common.loading")}>
+            <MosaicSpinner size={10} />
+          </span>
+        ) : null}
       </div>
       <button
         type="button"

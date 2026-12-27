@@ -5,6 +5,7 @@ import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/re
 import { Composer } from "@/components/topics/Composer";
 import { MessageItem } from "@/components/topics/MessageItem";
 import { draftQuoteFromMessage } from "@/components/topics/MessageQuoteBar";
+import { useTopicPaneActions } from "@/components/topics/conversation/useTopicPaneActions";
 import { useMessageJump } from "@/components/topics/useMessageJump";
 import { buildDirectory } from "@/components/topics/directory";
 import { ToastProvider } from "@/components/ui/toast";
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   listOperations: vi.fn(),
   postMessage: vi.fn(),
   withdrawMessage: vi.fn(),
+  submitMessageInteraction: vi.fn(),
 }));
 
 vi.mock("@/lib/conversation", async (importOriginal) => {
@@ -45,6 +47,7 @@ vi.mock("@/lib/conversation", async (importOriginal) => {
     listOperations: (...a: unknown[]) => mocks.listOperations(...a),
     postMessage: (...a: unknown[]) => mocks.postMessage(...a),
     withdrawMessage: (...a: unknown[]) => mocks.withdrawMessage(...a),
+    submitMessageInteraction: (...a: unknown[]) => mocks.submitMessageInteraction(...a),
   };
 });
 
@@ -311,6 +314,211 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     expect(result.current.messages.find((m) => m.id === "m-10")).toBeUndefined();
     const m20 = result.current.messages.find((m) => m.id === "m-20");
     expect(m20?.quote).toEqual({ withdrawn: true });
+  });
+
+  it("blocks sending while verifying a restored quote, supports retry and dismiss", async () => {
+    writeDraft("t1", "Follow-up reply");
+    window.localStorage.setItem("podgents.draftQuote.t1", JSON.stringify({ messageId: "m-9", sequence: 9 }));
+
+    let rejectFirst!: (err: unknown) => void;
+    let callCount = 0;
+    mocks.getMessage.mockImplementation(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return Promise.resolve(makeMessage({ id: "m-9", sequence: 9, author_kind: "agent", author_id: "a1", body: "Verified live quote #9" }));
+    });
+
+    const onSend = vi.fn().mockResolvedValue(true);
+    renderApp(
+      <Composer
+        config={TEST_CONFIG}
+        topicId="t1"
+        directory={directory}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        draftId="t1"
+        onSend={onSend}
+        onOpenSubtopic={noop}
+      />,
+      { locale: "en", withSession: false },
+    );
+
+    // During verification: placeholder shows #9 + dismiss button, and Send is disabled.
+    expect(screen.getByText("#9")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove quote" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    // Transient error keeps Send disabled and exposes Retry.
+    await act(async () => {
+      rejectFirst(new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} }));
+      await Promise.resolve();
+    });
+    const retryBtn = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+
+    // Clicking Retry hydrates live preview and unlocks Send with replyToMessageId.
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(screen.getByText("Verified live quote #9")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send" })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(onSend).toHaveBeenCalledWith("Follow-up reply", [], undefined, "m-9");
+    });
+  });
+
+  it("restores only an unverified quote locator when withdrawing a reply so withdrawn targets re-verify", async () => {
+    mocks.getMessage.mockRejectedValueOnce(
+      new ApiFailure({ code: "not_found", message_key: "error.not_found", retryable: false, schema_version: "v1", details: {} }),
+    );
+    const withdrawSpy = vi.fn().mockResolvedValue(null);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <PreferencesProvider>
+        <I18nProvider preferred="en">
+          <ToastProvider>{children}</ToastProvider>
+        </I18nProvider>
+      </PreferencesProvider>
+    );
+
+    renderApp(
+      <Composer
+        config={TEST_CONFIG}
+        topicId="t1"
+        directory={directory}
+        presence={new Map()}
+        sending={false}
+        failure={null}
+        attachments={[]}
+        onUpload={async () => undefined}
+        onRemoveAttachment={noop}
+        draftId="t1"
+        onSend={vi.fn()}
+        onOpenSubtopic={noop}
+      />,
+      { locale: "en", withSession: false },
+    );
+
+    const { result } = renderHook(
+      () =>
+        useTopicPaneActions({
+          config: TEST_CONFIG,
+          topic,
+          activeRuns: [],
+          workStates: [],
+          conversation: {
+            actions: { send: vi.fn(), withdraw: withdrawSpy, submitInteraction: vi.fn(), decide: vi.fn(), sync: vi.fn(), refreshOperations: vi.fn(), loadEarlier: vi.fn(), loadUntilSequence: vi.fn() },
+            operations: [],
+            runs: [],
+          } as unknown as ReturnType<typeof useConversation>,
+          attachmentDraft: { items: [], reset: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
+          topicDecisions: { reload: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["topicDecisions"],
+        }),
+      { wrapper },
+    );
+
+    const replyB = makeMessage({
+      id: "m-b",
+      sequence: 6,
+      body: "Reply B",
+      quote: {
+        message_id: "m-a",
+        sequence: 1,
+        author_kind: "user",
+        author_id: "u2",
+        author_name: "Bob",
+        excerpt: "Original A withdrawn in flight",
+      },
+    });
+
+    await act(async () => {
+      await result.current.withdrawUserMessage(replyB);
+    });
+
+    // Stale author/excerpt from replyB.quote must never render; live getMessage 404 clears the locator.
+    expect(screen.queryByText("Original A withdrawn in flight")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.getMessage).toHaveBeenCalledWith(TEST_CONFIG, "t1", "m-a", expect.any(AbortSignal));
+      expect(readDraftQuote("t1")).toBeNull();
+    });
+  });
+
+  it("drops late send and submitInteraction responses after switching to another topic", async () => {
+    let resolveSend!: (m: Message) => void;
+    let resolveInteract!: (r: { interaction: unknown; message: Message; reply_message?: Message }) => void;
+
+    mocks.getTopic.mockImplementation(async (_cfg: unknown, tid: string) => makeTopic({ id: tid, watermark: tid === "t1" ? 50 : 2 }));
+    mocks.listMessages.mockImplementation(async (_cfg: unknown, tid: string) =>
+      tid === "t1"
+        ? { items: [makeMessage({ id: "t1-m1", topic_id: "t1", sequence: 1, body: "T1 msg" })], after_sequence: 1, has_more: false }
+        : { items: [makeMessage({ id: "t2-m1", topic_id: "t2", sequence: 2, body: "T2 msg" })], after_sequence: 2, has_more: false },
+    );
+    mocks.postMessage.mockImplementation(
+      () =>
+        new Promise<Message>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    mocks.submitMessageInteraction.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveInteract = resolve;
+        }),
+    );
+
+    const stream = { events: [] as ReturnType<typeof makeEnvelope>[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+    const { result, rerender } = renderHook(
+      ({ tid }) => useConversation(TEST_CONFIG, tid, stream),
+      { initialProps: { tid: "t1" } },
+    );
+
+    await waitFor(() => {
+      expect(result.current.messages.map((m) => m.id)).toEqual(["t1-m1"]);
+    });
+
+    // Fire send and submitInteraction on t1, then immediately switch to t2 before they resolve.
+    let sendPromise!: Promise<Message>;
+    let interactPromise!: Promise<unknown>;
+    act(() => {
+      sendPromise = result.current.actions.send("Late reply on t1", { replyToMessageId: "t1-m1" });
+      interactPromise = result.current.actions.submitInteraction("t1-m1", "blk_1", { ok: true });
+    });
+
+    rerender({ tid: "t2" });
+    await waitFor(() => {
+      expect(result.current.messages.map((m) => m.id)).toEqual(["t2-m1"]);
+    });
+
+    // Resolve stale t1 responses with high sequence and quote preview; t2 state must remain untouched.
+    await act(async () => {
+      resolveSend(
+        makeMessage({
+          id: "t1-m99",
+          topic_id: "t1",
+          sequence: 99,
+          body: "Leaked from t1",
+          quote: { message_id: "t1-m1", sequence: 1, author_name: "SecretT1", excerpt: "Private T1 excerpt" },
+        }),
+      );
+      resolveInteract({
+        interaction: { id: "int-1" },
+        message: makeMessage({ id: "t1-m1", topic_id: "t1", sequence: 1, body: "T1 msg" }),
+        reply_message: makeMessage({ id: "t1-m100", topic_id: "t1", sequence: 100, body: "Interaction from t1" }),
+      });
+      await Promise.all([sendPromise, interactPromise]);
+    });
+
+    expect(result.current.messages.map((m) => m.id)).toEqual(["t2-m1"]);
+    expect(result.current.messages.map((m) => m.sequence)).toEqual([2]);
   });
 
   it("renders quote action for both human and agent messages, unified action menu, and redacted quote states", () => {

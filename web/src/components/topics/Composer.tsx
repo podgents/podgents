@@ -145,6 +145,8 @@ export function Composer({
   const isMobile = useIsMobile()
   const [value, setValue] = useState("")
   const [quote, setQuote] = useState<DraftQuote | null>(() => (draftId ? readDraftQuote(draftId) : null))
+  const [quoteVerifyState, setQuoteVerifyState] = useState<"idle" | "verifying" | "error">("idle")
+  const [quoteRetrySeq, setQuoteRetrySeq] = useState(0)
   const [tall, setTall] = useState(false)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState("")
@@ -167,6 +169,7 @@ export function Composer({
     if (bumpVersion) quoteVersionRef.current += 1
     quoteRef.current = next
     setQuote(next)
+    if (!next || next.verified) setQuoteVerifyState("idle")
   }, [])
 
   const clearBlurTimer = useCallback(() => {
@@ -220,11 +223,19 @@ export function Composer({
     editorRef.current?.setMarkdown(body)
   }, [draftId, applyQuote])
 
-  // Revalidate persisted quote locators against the server before showing any preview text.
+  // Revalidate persisted quote locators against the server before showing any preview text or allowing send.
   const quoteIdToVerify = quote && !quote.verified ? quote.messageId : null
   useEffect(() => {
-    if (!draftId || !quoteIdToVerify || !topicId || !config?.token || !config?.workspaceId) return
+    if (!draftId || !quoteIdToVerify) {
+      setQuoteVerifyState("idle")
+      return
+    }
+    if (!topicId || !config?.token || !config?.workspaceId) {
+      setQuoteVerifyState("error")
+      return
+    }
     const controller = new AbortController()
+    setQuoteVerifyState("verifying")
     void getMessage(config, topicId, quoteIdToVerify, controller.signal)
       .then((msg) => {
         if (controller.signal.aborted || quoteRef.current?.messageId !== quoteIdToVerify) return
@@ -244,10 +255,12 @@ export function Composer({
           (error.code === "not_found" || error.code === "forbidden" || error.code === "workspace_scope_mismatch")
         ) {
           clearQuote()
+          return
         }
+        setQuoteVerifyState("error")
       })
     return () => controller.abort()
-  }, [draftId, quoteIdToVerify, topicId, config?.baseUrl, config?.workspaceId, config?.token, applyQuote, clearQuote])
+  }, [draftId, quoteIdToVerify, quoteRetrySeq, topicId, config?.baseUrl, config?.workspaceId, config?.token, applyQuote, clearQuote])
 
   // Receive source-attributed review citations and structured message quotes without overwriting input.
   useEffect(() => {
@@ -359,8 +372,10 @@ export function Composer({
   }, [directory.participants, value])
 
   // Attachments without text are allowed: the references in the body are content.
+  // Hold sending while a restored quote locator is still verifying or failed verification.
   const uploading = attachments.some((item) => item.status === "uploading")
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !uploading && !sending
+  const quoteBlockingSend = Boolean(quote && !quote.verified)
+  const canSend = (value.trim().length > 0 || attachments.length > 0) && !uploading && !sending && !quoteBlockingSend
   const showInterrupt = canSend && Boolean(canInterrupt?.(mentionsInText))
 
   const submit = async (deliveryMode?: MessageDeliveryMode) => {
@@ -536,7 +551,16 @@ export function Composer({
               </button>
             )}
 
-            {quote?.verified ? <ComposerQuotePreview quote={quote} onClear={clearQuote} compact={compact} /> : null}
+            {quote ? (
+              <ComposerQuotePreview
+                quote={quote}
+                onClear={clearQuote}
+                compact={compact}
+                verifying={quoteVerifyState === "verifying"}
+                verifyFailed={quoteVerifyState === "error"}
+                onRetryVerify={() => setQuoteRetrySeq((n) => n + 1)}
+              />
+            ) : null}
 
             <ComposerEditor
               ref={editorRef}

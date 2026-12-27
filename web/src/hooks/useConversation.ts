@@ -147,11 +147,33 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
 
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
+    const gen = rt.current.gen;
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, reply_to_message_id: o?.replyToMessageId, delivery_mode: o?.deliveryMode });
-    setMsgs(mergeMsgs(rt.current.msgs, [msg])); return msg;
+    if (gen === rt.current.gen) setMsgs(mergeMsgs(rt.current.msgs, [msg]));
+    return msg;
   }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); rt.current.withdrawn.add(id); setMsgs(rt.current.msgs); clearDraftQuoteIfMatch(topicId, id); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => { if (!isCatalogReady(config) || !topicId) return null; const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload); setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message])); void rt.current.sync?.("delta"); return r; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  const withdraw = useCallback(async (id: string) => {
+    if (!isCatalogReady(config) || !topicId) return null;
+    const gen = rt.current.gen;
+    const w = await conv.withdrawMessage(config, topicId, id);
+    clearDraftQuoteIfMatch(topicId, id);
+    if (gen === rt.current.gen) {
+      rt.current.withdrawn.add(id);
+      setMsgs(rt.current.msgs);
+      void rt.current.sync?.("delta");
+    }
+    return w;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
+    if (!isCatalogReady(config) || !topicId) return null;
+    const gen = rt.current.gen;
+    const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
+    if (gen === rt.current.gen) {
+      setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
+      void rt.current.sync?.("delta");
+    }
+    return r;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
 
   useEffect(() => { if (!topicId) return; const onVis = () => { if (document.visibilityState !== "hidden") void refreshOperations(); }; window.addEventListener("focus", onVis); document.addEventListener("visibilitychange", onVis); return () => { window.removeEventListener("focus", onVis); document.removeEventListener("visibilitychange", onVis); }; }, [topicId, refreshOperations]);
