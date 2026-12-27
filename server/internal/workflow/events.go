@@ -73,13 +73,15 @@ func (s *Service) startEventRun(ctx context.Context, workspaceID, workflowID, to
 				SET status = 'skipped_round_ended', reason = 'round_ended' WHERE id = $1`, fireID)
 			return "", err
 		}
+		// Lock the workflow before the active-run index, as in handoff and scheduling.
 		createdBy, err := sqlkit.QueryScalar[string](ctx, tx, `
 			SELECT created_by::text FROM workflows
 			WHERE workspace_id = $1 AND id = $2 AND enabled AND deleted_at IS NULL AND archived_at IS NULL
 			  AND NOT EXISTS (SELECT 1 FROM work_groups g
 			                  WHERE g.id = workflows.work_group_id
 			                    AND g.workspace_id = workflows.workspace_id
-			                    AND g.archived_at IS NOT NULL)`,
+			                    AND g.archived_at IS NOT NULL)
+			FOR NO KEY UPDATE OF workflows`,
 			workspaceID, workflowID)
 		if sqlkit.IsNotFound(err) {
 			_, updateErr := tx.Exec(ctx, `UPDATE workflow_event_fires
@@ -172,6 +174,7 @@ func (s *Service) StartAutomation(ctx context.Context, workspaceID, topicID, wor
 		if err != nil {
 			return startResult{}, err
 		}
+		// Take the last_run_at update lock before contending for the active-run index.
 		var workflowGroup, createdBy string
 		if err := tx.QueryRow(ctx, `
 			SELECT coalesce(work_group_id::text, ''), created_by::text FROM workflows w
@@ -179,7 +182,8 @@ func (s *Service) StartAutomation(ctx context.Context, workspaceID, topicID, wor
 			  AND w.archived_at IS NULL
 			  AND NOT EXISTS (SELECT 1 FROM work_groups g
 			                  WHERE g.id = w.work_group_id AND g.workspace_id = w.workspace_id
-			                    AND g.archived_at IS NOT NULL)`,
+			                    AND g.archived_at IS NOT NULL)
+			FOR NO KEY UPDATE OF w`,
 			workspaceID, workflowID).Scan(&workflowGroup, &createdBy); err != nil {
 			if sqlkit.IsNotFound(err) {
 				return startResult{}, conflict("automation_unavailable")

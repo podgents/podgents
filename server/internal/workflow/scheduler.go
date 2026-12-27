@@ -1,8 +1,10 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -99,6 +101,13 @@ func (s *Service) scanDue(ctx context.Context) error {
 			activeSet[id] = true
 		}
 
+		// Gate locks survive savepoint release. Order only the claimed batch so
+		// scanners lock bots consistently and each bot keeps its due order.
+		if s.botHook != nil {
+			slices.SortStableFunc(items, func(a, b dueWorkflow) int {
+				return cmp.Or(cmp.Compare(a.workspaceID, b.workspaceID), cmp.Compare(a.botAgentID, b.botAgentID))
+			})
+		}
 		out := make([]launchItem, 0, len(items))
 		for _, item := range items {
 			active := activeSet[item.id]
