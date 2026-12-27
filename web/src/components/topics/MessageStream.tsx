@@ -257,7 +257,7 @@ export const MessageStream = memo(function MessageStream({
           request={unreadScrollRequest}
           scrollToEndNonce={scrollToEndNonce}
           unreadDividerMessageId={unreadDividerMessageId}
-          bottomInset={bottomInset}
+          messagesCount={messages.length}
           viewport={viewport}
         />
         <ReadingProgressTracker

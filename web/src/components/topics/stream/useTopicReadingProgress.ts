@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import type { LoadUnreadRangeResult } from "@/hooks/useConversation";
 import type { Message, Topic } from "@/lib/conversation";
 import { useReducedMotion } from "@/providers/preferences";
 import { useUnread } from "@/providers/unread";
@@ -9,6 +10,7 @@ const OPEN_DWELL_MS = 650;
 export interface VisibleReadSnapshot {
   maxVisibleSequence: number;
   userDriven: boolean;
+  didScroll: boolean;
   reachedEnd: boolean;
   scrollDirection: "up" | "down" | "none";
 }
@@ -34,7 +36,7 @@ export interface UseTopicReadingProgressParams {
   passive?: boolean;
   /** Suppresses initial unread auto-landing when an explicit jump target is active. */
   hasExternalJump?: boolean;
-  loadRangeAfterSequence?: (afterSequence: number) => Promise<Message | null>;
+  loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
   jumpToLatest?: () => Promise<void>;
 }
 
@@ -64,6 +66,7 @@ export function useTopicReadingProgress({
   const [scrollToEndNonce, setScrollToEndNonce] = useState(0);
 
   const initializedTopicIdRef = useRef<string | null>(null);
+  const lastObservedWatermarkRef = useRef<number>(-1);
   const initialLandedRef = useRef(false);
   const farUnreadGateRef = useRef(false);
   const openSettledRef = useRef(false);
@@ -72,6 +75,16 @@ export function useTopicReadingProgress({
   const pendingScrollToEndRef = useRef(false);
   const searchingRef = useRef(searching);
   searchingRef.current = searching;
+  const topicRef = useRef(topic);
+  topicRef.current = topic;
+  const activeTopicIdRef = useRef<string | null>(topic?.id ?? null);
+  activeTopicIdRef.current = topic?.id ?? null;
+  const passiveRef = useRef(passive);
+  passiveRef.current = passive;
+  const hasLaterRef = useRef(hasLater);
+  hasLaterRef.current = hasLater;
+  const sessionFloorRef = useRef(sessionFloor);
+  sessionFloorRef.current = sessionFloor;
 
   const topicId = topic?.id ?? null;
   const topicWatermark = topic?.watermark ?? 0;
@@ -92,9 +105,11 @@ export function useTopicReadingProgress({
   // Initialize reading baseline per topic without creating fake unread on first visit,
   // and capture mid-session unread arrivals when the user is scrolled up or in background.
   useEffect(() => {
-    if (!topic) {
+    const currentTopic = topicRef.current;
+    if (!topicId || !currentTopic) {
       clearDwellTimer();
       initializedTopicIdRef.current = null;
+      lastObservedWatermarkRef.current = -1;
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
       openSettledRef.current = false;
@@ -106,9 +121,10 @@ export function useTopicReadingProgress({
       return;
     }
 
-    if (initializedTopicIdRef.current !== topic.id) {
+    if (initializedTopicIdRef.current !== topicId) {
       clearDwellTimer();
-      initializedTopicIdRef.current = topic.id;
+      initializedTopicIdRef.current = topicId;
+      lastObservedWatermarkRef.current = topicWatermark;
       initialLandedRef.current = false;
       farUnreadGateRef.current = false;
       latestSnapshotRef.current = null;
@@ -116,29 +132,32 @@ export function useTopicReadingProgress({
       setLatchedAnchorId(null);
       setUnreadScrollRequest(null);
 
-      const saved = getReadWatermark(topic.id);
-      observe([topic]);
+      const saved = getReadWatermark(topicId);
+      observe([currentTopic]);
 
-      if (saved !== undefined && topic.watermark > saved) {
+      if (saved !== undefined && topicWatermark > saved) {
         setSessionFloor(saved);
         openSettledRef.current = false;
       } else {
         setSessionFloor(null);
-        openSettledRef.current = !passive;
+        openSettledRef.current = !passiveRef.current;
       }
       return;
     }
 
-    observe([topic]);
-    const latestRead = getReadWatermark(topic.id);
-    if (sessionFloor === null && latestRead !== undefined && topic.watermark > latestRead) {
+    if (topicWatermark <= lastObservedWatermarkRef.current) return;
+    lastObservedWatermarkRef.current = topicWatermark;
+    observe([currentTopic]);
+    const latestRead = getReadWatermark(topicId);
+    if (sessionFloorRef.current === null && latestRead !== undefined && topicWatermark > latestRead) {
       const hidden = typeof document !== "undefined" && document.visibilityState !== "visible";
-      const readingLiveBottom = !hidden && !passive && !searching && !hasLater && Boolean(latestSnapshotRef.current?.reachedEnd);
+      const readingLiveBottom =
+        !hidden && !passiveRef.current && !searchingRef.current && !hasLaterRef.current && Boolean(latestSnapshotRef.current?.reachedEnd);
       if (!readingLiveBottom) {
         setSessionFloor(latestRead);
       }
     }
-  }, [topic, topicId, topicWatermark, passive, searching, hasLater, sessionFloor, getReadWatermark, observe, clearDwellTimer]);
+  }, [topicId, topicWatermark, getReadWatermark, observe, clearDwellTimer]);
 
   // Resolve the visual unread divider anchor by message ID, falling forward if withdrawn.
   const unreadDividerMessageId = useMemo(() => {
@@ -189,12 +208,16 @@ export function useTopicReadingProgress({
   );
 
   // Land directly on the first unread message once when opening a topic with loaded unread messages,
-  // or engage the far-unread gate when the first unread lies outside the initial window.
+  // and always engage the far-unread gate (including on passive cards) when first unread lies outside the window.
   useEffect(() => {
     if (!topic || loading || messages.length === 0 || initialLandedRef.current) return;
     if (searching) return;
 
     initialLandedRef.current = true;
+    if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
+      farUnreadGateRef.current = true;
+      return;
+    }
     if (passive || hasExternalJump) return;
 
     if (unreadJumpTarget?.kind === "loaded") {
@@ -204,28 +227,27 @@ export function useTopicReadingProgress({
         behavior: "auto",
         nonce: (prev?.nonce ?? 0) + 1,
       }));
-    } else if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
-      farUnreadGateRef.current = true;
     }
   }, [topic, loading, messages.length, searching, passive, hasExternalJump, unreadJumpTarget]);
+
+  // Keep far-unread protection aligned with whether the unread boundary is outside the loaded window.
+  useEffect(() => {
+    if (unreadJumpTarget?.kind === "remote" && unreadJumpTarget.direction === "above") {
+      farUnreadGateRef.current = true;
+    } else if (unreadJumpTarget?.kind === "loaded") {
+      farUnreadGateRef.current = false;
+    }
+  }, [unreadJumpTarget]);
 
   const commitVisibleRead = useCallback(
     (snapshot: VisibleReadSnapshot) => {
       if (!topic || searching || searchingRef.current || snapshot.maxVisibleSequence <= 0) return;
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      if (passive && !snapshot.userDriven) return;
-
-      if (farUnreadGateRef.current) {
-        if (snapshot.userDriven && snapshot.reachedEnd && snapshot.scrollDirection === "down") {
-          farUnreadGateRef.current = false;
-          openSettledRef.current = true;
-        } else {
-          return;
-        }
-      }
+      if (passive && (!snapshot.userDriven || !snapshot.didScroll || snapshot.scrollDirection !== "down")) return;
+      if (farUnreadGateRef.current) return;
 
       if (!openSettledRef.current) {
-        if (snapshot.userDriven) {
+        if (snapshot.userDriven && snapshot.didScroll) {
           clearDwellTimer();
           openSettledRef.current = true;
         } else {
@@ -237,7 +259,7 @@ export function useTopicReadingProgress({
               if (farUnreadGateRef.current) return;
               openSettledRef.current = true;
               if (latestSnapshotRef.current) {
-                commitVisibleRead({ ...latestSnapshotRef.current, userDriven: false });
+                commitVisibleRead({ ...latestSnapshotRef.current, userDriven: false, didScroll: false });
               }
             }, OPEN_DWELL_MS);
           }
@@ -273,7 +295,7 @@ export function useTopicReadingProgress({
         return;
       }
       if (latestSnapshotRef.current) {
-        commitVisibleRead({ ...latestSnapshotRef.current, userDriven: false });
+        commitVisibleRead({ ...latestSnapshotRef.current, userDriven: false, didScroll: false });
       }
     };
     document.addEventListener("visibilitychange", onVisibilityOrFocus);
@@ -305,20 +327,27 @@ export function useTopicReadingProgress({
     }
 
     if (!loadRangeAfterSequence) return;
+    const requestTopicId = topic.id;
+    const requestWatermark = topic.watermark;
+    const afterSequence = unreadJumpTarget.afterSequence;
     setJumpingToUnread(true);
     try {
-      const first = await loadRangeAfterSequence(unreadJumpTarget.afterSequence);
-      farUnreadGateRef.current = false;
-      if (first) {
-        setSessionFloor(unreadJumpTarget.afterSequence);
-        setLatchedAnchorId(first.id);
+      const result = await loadRangeAfterSequence(afterSequence);
+      if (activeTopicIdRef.current !== requestTopicId) return;
+      if (result.status === "found") {
+        farUnreadGateRef.current = false;
+        setSessionFloor(afterSequence);
+        setLatchedAnchorId(result.message.id);
         setUnreadScrollRequest((prev) => ({
-          messageId: first.id,
+          messageId: result.message.id,
           behavior: "auto",
           nonce: (prev?.nonce ?? 0) + 1,
         }));
-      } else if (typeof document === "undefined" || document.visibilityState === "visible") {
-        markRead(topic.id, topic.watermark);
+      } else if (result.status === "empty") {
+        farUnreadGateRef.current = false;
+        if (typeof document === "undefined" || document.visibilityState === "visible") {
+          markRead(requestTopicId, requestWatermark);
+        }
       }
     } finally {
       setJumpingToUnread(false);

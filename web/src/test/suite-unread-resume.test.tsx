@@ -1,15 +1,16 @@
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import type { EventEnvelope } from "@contracts/event-envelope";
 
 import { MessageStream } from "@/components/topics/MessageStream";
 import { buildDirectory } from "@/components/topics/directory";
 import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
-import { useConversation } from "@/hooks/useConversation";
+import { useConversation, type LoadUnreadRangeResult } from "@/hooks/useConversation";
 import type { Message } from "@/lib/conversation";
 import { PreferencesProvider } from "@/providers/preferences";
 import { UnreadProvider, useUnread } from "@/providers/unread";
-import { makeMessage, makeTopic, TEST_CONFIG } from "./fixtures";
+import { makeEnvelope, makeMessage, makeTopic, TEST_CONFIG, TEST_NOW } from "./fixtures";
 import { installFetchMock, jsonResponse, renderApp } from "./harness";
 
 function makeMessages(startSeq: number, endSeq: number, topicId = "t1", skipSeqs: number[] = []): Message[] {
@@ -39,13 +40,13 @@ function setDocumentVisibility(state: DocumentVisibilityState) {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
-describe("UnreadProvider storage isolation and first-visit baseline", () => {
+describe("UnreadProvider storage isolation, monotonic watermarks, and first-visit baseline", () => {
   beforeEach(() => {
     window.localStorage.clear();
     setDocumentVisibility("visible");
   });
 
-  it("isolates read progress per (workspace, user, topic), preserves scopes on switch, and avoids fake unread on first visit", () => {
+  it("isolates read progress per (workspace, user, topic), ignores stale watermarks, and avoids fake unread on first visit", () => {
     window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 4 } }));
     window.localStorage.setItem("podgents.topicRead.ws-2|u1", JSON.stringify({ seen: { t1: 12 } }));
 
@@ -61,6 +62,13 @@ describe("UnreadProvider storage isolation and first-visit baseline", () => {
     expect(result.current.getReadWatermark("t1")).toBe(4);
     expect(result.current.isUnread("t1", 6)).toBe(true);
     expect(result.current.isUnread("t1", 4)).toBe(false);
+
+    // Observing a newer watermark then a stale lower watermark keeps the higher watermark without regressing.
+    act(() => {
+      result.current.observe([makeTopic({ id: "t1", watermark: 11 })]);
+      result.current.observe([makeTopic({ id: "t1", watermark: 10 })]);
+    });
+    expect(result.current.isUnread("t1")).toBe(true);
 
     // First-time observation of an unseen topic initializes its baseline without marking it unread.
     act(() => {
@@ -157,7 +165,6 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       hasLater: false,
     });
 
-    // Divider anchors to first unread message ID (#6) and initial scroll targets it.
     expect(result.current.reading.unreadDividerMessageId).toBe("m-6");
     expect(result.current.reading.unreadJumpTarget).toEqual({ kind: "loaded", messageId: "m-6", sequence: 6 });
     expect(result.current.reading.unreadScrollRequest?.messageId).toBe("m-6");
@@ -167,6 +174,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 8,
         userDriven: false,
+        didScroll: false,
         reachedEnd: false,
         scrollDirection: "none",
       });
@@ -190,6 +198,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 12,
         userDriven: true,
+        didScroll: true,
         reachedEnd: true,
         scrollDirection: "down",
       });
@@ -210,11 +219,11 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 8,
         userDriven: false,
+        didScroll: false,
         reachedEnd: false,
         scrollDirection: "none",
       });
     });
-    // Not cleared immediately at t=0.
     expect(result.current.unread.getReadWatermark("t1")).toBe(5);
 
     act(() => {
@@ -228,6 +237,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 3,
         userDriven: true,
+        didScroll: true,
         reachedEnd: false,
         scrollDirection: "up",
       });
@@ -239,6 +249,7 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 12,
         userDriven: true,
+        didScroll: true,
         reachedEnd: true,
         scrollDirection: "down",
       });
@@ -247,14 +258,14 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.unread.isUnread("t1", 12)).toBe(false);
   });
 
-  it("never passively advances unread on compact cards without explicit user scrolling", () => {
-    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5 } }));
-    const topic = makeTopic({ id: "t1", watermark: 8 });
-    const messages = makeMessages(1, 8, "t1");
+  it("protects compact cards from non-scrolling clicks, upward scroll, and far-away unread clears", () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5, t2: 10 } }));
+    const nearTopic = makeTopic({ id: "t1", watermark: 8 });
+    const nearMessages = makeMessages(1, 8, "t1");
 
-    const { result } = renderProgress({
-      topic,
-      messages,
+    const { result: nearCard } = renderProgress({
+      topic: nearTopic,
+      messages: nearMessages,
       loading: false,
       searching: false,
       hasEarlier: false,
@@ -262,33 +273,80 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       passive: true,
     });
 
+    // Passive dwell, zero-scroll click, and upward scroll must NOT advance unread on a card.
     act(() => {
-      result.current.reading.handleVisibleReadProgress({
+      nearCard.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 8,
         userDriven: false,
+        didScroll: false,
         reachedEnd: true,
         scrollDirection: "none",
       });
       vi.advanceTimersByTime(2000);
-    });
-    expect(result.current.unread.getReadWatermark("t1")).toBe(5);
-
-    // Explicit user scrolling inside the card viewport advances read progress.
-    act(() => {
-      result.current.reading.handleVisibleReadProgress({
+      nearCard.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 8,
         userDriven: true,
+        didScroll: false,
+        reachedEnd: true,
+        scrollDirection: "none",
+      });
+      nearCard.current.reading.handleVisibleReadProgress({
+        maxVisibleSequence: 8,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+    });
+    expect(nearCard.current.unread.getReadWatermark("t1")).toBe(5);
+
+    // Genuine downward scroll inside the card advances read progress when unread is loaded.
+    act(() => {
+      nearCard.current.reading.handleVisibleReadProgress({
+        maxVisibleSequence: 8,
+        userDriven: true,
+        didScroll: true,
         reachedEnd: true,
         scrollDirection: "down",
       });
     });
-    expect(result.current.unread.getReadWatermark("t1")).toBe(8);
+    expect(nearCard.current.unread.getReadWatermark("t1")).toBe(8);
+
+    // Far-away unread on a passive card (seen=10, loaded=[151..250]) stays gated even on scrolling in the tail.
+    const farTopic = makeTopic({ id: "t2", watermark: 250 });
+    const farTail = makeMessages(151, 250, "t2");
+    const { result: farCard } = renderProgress({
+      topic: farTopic,
+      messages: farTail,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+      passive: true,
+    });
+
+    act(() => {
+      farCard.current.reading.handleVisibleReadProgress({
+        maxVisibleSequence: 250,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: false,
+        scrollDirection: "up",
+      });
+      farCard.current.reading.handleVisibleReadProgress({
+        maxVisibleSequence: 250,
+        userDriven: true,
+        didScroll: true,
+        reachedEnd: true,
+        scrollDirection: "down",
+      });
+    });
+    expect(farCard.current.unread.getReadWatermark("t2")).toBe(10);
   });
 
   it("handles withdrawn first unread messages by falling forward and converges withdrawn tails", () => {
     window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5 } }));
     const topic = makeTopic({ id: "t1", watermark: 10 });
-    // Sequence #6 and trailing #10 were withdrawn.
     const messages = makeMessages(1, 10, "t1", [6, 10]);
 
     const { result, rerender } = renderProgress({
@@ -303,7 +361,6 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.reading.unreadDividerMessageId).toBe("m-7");
     expect(result.current.reading.unreadJumpTarget).toEqual({ kind: "loaded", messageId: "m-7", sequence: 7 });
 
-    // If #7 is also withdrawn mid-session, divider falls forward to #8.
     rerender({
       topic,
       messages: makeMessages(1, 10, "t1", [6, 7, 10]),
@@ -314,11 +371,11 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     });
     expect(result.current.reading.unreadDividerMessageId).toBe("m-8");
 
-    // Reaching #9 (the final non-withdrawn message) converges to watermark #10.
     act(() => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 9,
         userDriven: true,
+        didScroll: true,
         reachedEnd: true,
         scrollDirection: "down",
       });
@@ -326,15 +383,26 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
     expect(result.current.unread.getReadWatermark("t1")).toBe(10);
   });
 
-  it("guards far-away unread from passive clearing and loads the range on jump without advancing to watermark", async () => {
-    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 10 } }));
-    const topic = makeTopic({ id: "t1", watermark: 250 });
+  it("preserves far-unread gate on request failure or topic switch and only converges on confirmed empty range", async () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 10, t2: 5 } }));
+    const topic1 = makeTopic({ id: "t1", watermark: 250 });
+    const topic2 = makeTopic({ id: "t2", watermark: 8 });
     const tailMessages = makeMessages(151, 250, "t1");
     const rangeMessages = makeMessages(6, 105, "t1", [11]);
-    const loadRangeAfterSequence = vi.fn(async () => rangeMessages.find((m) => m.sequence > 10) ?? null);
+
+    let nextResult: LoadUnreadRangeResult = { status: "error" };
+    let resolveDeferred: ((r: LoadUnreadRangeResult) => void) | null = null;
+    const loadRangeAfterSequence = vi.fn(async (): Promise<LoadUnreadRangeResult> => {
+      if (resolveDeferred) {
+        return new Promise<LoadUnreadRangeResult>((resolve) => {
+          resolveDeferred = resolve;
+        });
+      }
+      return nextResult;
+    });
 
     const { result, rerender } = renderProgress({
-      topic,
+      topic: topic1,
       messages: tailMessages,
       loading: false,
       searching: false,
@@ -343,39 +411,74 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       loadRangeAfterSequence,
     });
 
-    expect(result.current.reading.unreadJumpTarget).toEqual({
-      kind: "remote",
-      direction: "above",
-      afterSequence: 10,
+    // 1. Network error must NOT clear farUnreadGate or mark watermark read.
+    await act(async () => {
+      await result.current.reading.handleJumpToUnread();
     });
-
-    // Passive dwell and upward scrolling in the latest tail must NOT mark #250 as read.
+    expect(result.current.unread.getReadWatermark("t1")).toBe(10);
     act(() => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 250,
-        userDriven: false,
-        reachedEnd: true,
-        scrollDirection: "none",
-      });
-      vi.advanceTimersByTime(1500);
-      result.current.reading.handleVisibleReadProgress({
-        maxVisibleSequence: 200,
         userDriven: true,
-        reachedEnd: false,
-        scrollDirection: "up",
+        didScroll: true,
+        reachedEnd: true,
+        scrollDirection: "down",
       });
     });
     expect(result.current.unread.getReadWatermark("t1")).toBe(10);
 
-    // Jumping to first unread loads the range around #10 and anchors on #12 (since #11 was withdrawn).
+    // 2. Stale response must NOT clear farUnreadGate or mark watermark read.
+    nextResult = { status: "stale" };
     await act(async () => {
       await result.current.reading.handleJumpToUnread();
     });
-    expect(loadRangeAfterSequence).toHaveBeenCalledWith(10);
+    expect(result.current.unread.getReadWatermark("t1")).toBe(10);
+
+    // 3. Switching topic mid-flight while range fetch resolves as empty must NOT mark old topic read.
+    let pendingPromise!: Promise<void>;
+    let finishPending!: (r: LoadUnreadRangeResult) => void;
+    loadRangeAfterSequence.mockImplementationOnce(
+      () =>
+        new Promise<LoadUnreadRangeResult>((resolve) => {
+          finishPending = resolve;
+        }),
+    );
+    act(() => {
+      pendingPromise = result.current.reading.handleJumpToUnread();
+    });
+    rerender({
+      topic: topic2,
+      messages: makeMessages(1, 8, "t2"),
+      loading: false,
+      searching: false,
+      hasEarlier: false,
+      hasLater: false,
+      loadRangeAfterSequence,
+    });
+    await act(async () => {
+      finishPending({ status: "empty" });
+      await pendingPromise;
+    });
+    expect(result.current.unread.getReadWatermark("t1")).toBe(10);
+
+    // 4. Returning to topic1 and receiving a valid found result anchors on #12 and tracks visible progress only.
+    rerender({
+      topic: topic1,
+      messages: tailMessages,
+      loading: false,
+      searching: false,
+      hasEarlier: true,
+      hasLater: false,
+      loadRangeAfterSequence,
+    });
+    nextResult = { status: "found", message: rangeMessages.find((m) => m.sequence > 10)! };
+    await act(async () => {
+      await result.current.reading.handleJumpToUnread();
+    });
     expect(result.current.reading.unreadScrollRequest?.messageId).toBe("m-12");
 
     rerender({
-      topic,
+      topic: topic1,
       messages: rangeMessages,
       loading: false,
       searching: false,
@@ -384,26 +487,68 @@ describe("useTopicReadingProgress strict foreground semantics", () => {
       loadRangeAfterSequence,
     });
     expect(result.current.reading.unreadDividerMessageId).toBe("m-12");
-
-    // Viewing #12..#18 in detached mode advances read only to #18, never jumping to watermark #250.
     act(() => {
       result.current.reading.handleVisibleReadProgress({
         maxVisibleSequence: 18,
         userDriven: true,
+        didScroll: true,
         reachedEnd: false,
         scrollDirection: "down",
       });
     });
     expect(result.current.unread.getReadWatermark("t1")).toBe(18);
   });
+
+  it("does not enter a render loop when card and drawer observe stale and fresh watermarks for the same topic", () => {
+    window.localStorage.setItem("podgents.topicRead.ws-1|u1", JSON.stringify({ seen: { t1: 5 } }));
+    const staleTopic = makeTopic({ id: "t1", watermark: 10 });
+    const freshTopic = makeTopic({ id: "t1", watermark: 11 });
+    let renderCount = 0;
+
+    renderHook(
+      () => {
+        renderCount += 1;
+        const card = useTopicReadingProgress({
+          topic: staleTopic,
+          messages: makeMessages(1, 10, "t1"),
+          loading: false,
+          searching: false,
+          hasEarlier: false,
+          hasLater: false,
+          passive: true,
+        });
+        const drawer = useTopicReadingProgress({
+          topic: freshTopic,
+          messages: makeMessages(1, 11, "t1"),
+          loading: false,
+          searching: false,
+          hasEarlier: false,
+          hasLater: false,
+          passive: false,
+        });
+        return { card, drawer };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <PreferencesProvider>
+            <UnreadProvider config={TEST_CONFIG} scope="ws-1|u1" stallTimeoutMs={null} enabled={false}>
+              {children}
+            </UnreadProvider>
+          </PreferencesProvider>
+        ),
+      },
+    );
+
+    expect(renderCount).toBeLessThan(10);
+  });
 });
 
-describe("useConversation range loading without advancing live cursor", () => {
+describe("useConversation range loading and detached window contiguity", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("loads a far-away unread range in detached mode without advancing delta cursor, supports loadLater and jumpToLatest", async () => {
+  it("keeps detached range contiguous across out-of-window interactions and form replies, without skipping sequences on loadLater", async () => {
     const allMessages = makeMessages(1, 250, "t1", [11]);
     let watermark = 250;
     const messageCalls: string[] = [];
@@ -429,94 +574,158 @@ describe("useConversation range loading without advancing live cursor", () => {
           });
         },
       ],
+      [
+        /\/topics\/t1\/messages\/m-230$/,
+        () => jsonResponse(makeMessage({ id: "m-230", topic_id: "t1", sequence: 230, body: "Updated #230" })),
+      ],
+      [
+        /\/topics\/t1\/messages\/m-50\/interactions\/blk-1\/submit$/,
+        () =>
+          jsonResponse({
+            interaction: { id: "i-1", block_id: "blk-1", user_id: "u1", payload: { choice: "ok" }, created_at: TEST_NOW },
+            message: makeMessage({ id: "m-50", topic_id: "t1", sequence: 50, body: "Message #50 submitted" }),
+            reply_message: makeMessage({ id: "m-251", topic_id: "t1", sequence: 251, body: "Reply #251" }),
+          }),
+      ],
       [/\/topics\/t1\/work-items$/, () => jsonResponse([])],
       [/\/topics\/t1\/runs(\?|$)/, () => jsonResponse([])],
     ]);
+
     try {
+      const initialStream = { events: [] as EventEnvelope[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+      const { result, rerender } = renderHook(
+        ({ stream }) => useConversation(TEST_CONFIG, "t1", stream),
+        { initialProps: { stream: initialStream } },
+      );
 
-    const stream = { events: [], cursor: 0, status: "open", attempts: 1, resetReason: null };
-    const { result } = renderHook(() => useConversation(TEST_CONFIG, "t1", stream));
+      await waitFor(() => expect(result.current.messages).toHaveLength(100));
+      expect(result.current.messages[0]?.sequence).toBe(151);
 
-    await waitFor(() => expect(result.current.messages).toHaveLength(100));
-    expect(result.current.messages[0]?.sequence).toBe(151);
-    expect(result.current.hasEarlier).toBe(true);
-    expect(result.current.hasLater).toBe(false);
+      // Jump to far unread after sequence 10: fetches [6..106] (skipping withdrawn #11 -> returns #12).
+      let rangeResult!: LoadUnreadRangeResult;
+      await act(async () => {
+        rangeResult = await result.current.actions.loadRangeAfterSequence(10);
+      });
+      expect(rangeResult).toEqual({
+        status: "found",
+        message: expect.objectContaining({ id: "m-12", sequence: 12 }),
+      });
+      expect(result.current.hasLater).toBe(true);
+      const windowEndBefore = result.current.messages.at(-1)?.sequence ?? 0;
+      expect(windowEndBefore).toBe(106);
 
-    // Jump to far unread after sequence 10: fetches [6..105], skips withdrawn #11 -> returns #12.
-    let firstUnreadId: string | null = null;
-    await act(async () => {
-      const firstUnread = await result.current.actions.loadRangeAfterSequence(10);
-      firstUnreadId = firstUnread?.id ?? null;
-    });
-    expect(firstUnreadId).toBe("m-12");
-    expect(result.current.hasLater).toBe(true);
-    expect(result.current.messages[0]?.sequence).toBe(6);
+      // Out-of-window message.interacted for #230 must NOT pollute the detached window.
+      rerender({
+        stream: {
+          events: [
+            makeEnvelope({
+              type: "message.interacted",
+              sequence: 1,
+              topicId: "t1",
+              subject: { message_id: "m-230" },
+            }),
+          ],
+          cursor: 1,
+          status: "open",
+          attempts: 1,
+          resetReason: null,
+        },
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.messages.some((m) => m.id === "m-230")).toBe(false);
 
-    // Delta sync while detached updates topic watermark without querying messages from seq 105.
-    const callsBeforeDelta = messageCalls.length;
-    watermark = 251;
-    allMessages.push(makeMessage({ id: "m-251", topic_id: "t1", sequence: 251, body: "Message #251" }));
-    await act(async () => {
-      await result.current.actions.sync("delta");
-    });
-    expect(messageCalls.length).toBe(callsBeforeDelta);
-    expect(result.current.topic?.watermark).toBe(251);
-    expect(result.current.hasLater).toBe(true);
+      // Submitting an interaction inside the detached window updates #50 in-place without merging out-of-window reply #251.
+      watermark = 251;
+      allMessages.push(makeMessage({ id: "m-251", topic_id: "t1", sequence: 251, body: "Reply #251" }));
+      await act(async () => {
+        await result.current.actions.submitInteraction("m-50", "blk-1", { choice: "ok" });
+      });
+      expect(result.current.messages.find((m) => m.id === "m-50")?.body).toBe("Message #50 submitted");
+      expect(result.current.messages.some((m) => m.id === "m-251")).toBe(false);
 
-    // loadLater extends downward from the detached range.
-    await act(async () => {
-      await result.current.actions.loadLater();
-    });
-    expect(result.current.messages.length).toBeGreaterThan(150);
+      // Delta sync while detached updates topic watermark without fetching messages from windowEnd.
+      const callsBeforeDelta = messageCalls.length;
+      await act(async () => {
+        await result.current.actions.sync("delta");
+      });
+      expect(messageCalls.length).toBe(callsBeforeDelta);
+      expect(result.current.topic?.watermark).toBe(251);
 
-    // jumpToLatest exits detached mode and restores the live tail.
-    await act(async () => {
-      await result.current.actions.jumpToLatest();
-    });
-    expect(result.current.hasLater).toBe(false);
-    expect(result.current.messages.at(-1)?.sequence).toBe(251);
+      // loadLater advances contiguously from windowEnd (106), never skipping #107..229!
+      await act(async () => {
+        await result.current.actions.loadLater();
+      });
+      expect(messageCalls.at(-1)).toContain("after_sequence=106");
+      expect(result.current.messages.some((m) => m.sequence === 107)).toBe(true);
+
+      // jumpToLatest exits detached mode and restores the live tail.
+      await act(async () => {
+        await result.current.actions.jumpToLatest();
+      });
+      expect(result.current.hasLater).toBe(false);
+      expect(result.current.messages.at(-1)?.sequence).toBe(251);
     } finally {
       fetcher.restore();
     }
   });
 });
 
-describe("MessageStream unread divider and jump controls", () => {
-  it("renders the unread divider above the anchored message and shows top jump pill for remote unread", async () => {
+describe("MessageStream unread divider, jump controls, and single-consumption scroll anchor", () => {
+  it("renders the unread divider and consumes unreadScrollRequest once without re-scrolling on composer resize or search toggle", async () => {
     const topic = makeTopic({ id: "t1", watermark: 10 });
     const messages = makeMessages(1, 5, "t1");
     const directory = buildDirectory(topic, [], []);
     const onJumpToUnread = vi.fn();
+    const scrollIntoViewSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
-    renderApp(
-      <MessageStream
-        topic={topic}
-        messages={messages}
-        workStates={[]}
-        runs={[]}
-        operations={[]}
-        directory={directory}
-        currentUserId="u1"
-        decidingId={null}
-        decideFailure={null}
-        onDecide={vi.fn()}
-        onOpenSubtopic={vi.fn()}
-        onDownload={vi.fn()}
-        onPreviewAttachment={vi.fn()}
-        hasEarlier={true}
-        loadingEarlier={false}
-        onLoadEarlier={vi.fn()}
-        unreadDividerMessageId="m-3"
-        unreadJumpTarget={{ kind: "remote", direction: "above", afterSequence: 0 }}
-        onJumpToUnread={onJumpToUnread}
-      />,
-      { locale: "zh-CN", withSession: false },
-    );
+    try {
+      const baseProps = {
+        topic,
+        messages,
+        workStates: [],
+        runs: [],
+        operations: [],
+        directory,
+        currentUserId: "u1",
+        decidingId: null,
+        decideFailure: null,
+        onDecide: vi.fn(),
+        onOpenSubtopic: vi.fn(),
+        onDownload: vi.fn(),
+        onPreviewAttachment: vi.fn(),
+        hasEarlier: true,
+        loadingEarlier: false,
+        onLoadEarlier: vi.fn(),
+        unreadDividerMessageId: "m-3",
+        unreadJumpTarget: { kind: "remote" as const, direction: "above" as const, afterSequence: 0 },
+        onJumpToUnread,
+        unreadScrollRequest: { messageId: "m-3", behavior: "auto" as const, nonce: 1 },
+        bottomInset: 64,
+      };
 
-    expect(screen.getByRole("separator", { name: "未读消息" })).toBeInTheDocument();
-    const jumpBtn = await screen.findByRole("button", { name: "跳至首条未读" });
-    expect(jumpBtn).toHaveAttribute("data-direction", "start");
-    fireEvent.click(jumpBtn);
-    expect(onJumpToUnread).toHaveBeenCalledTimes(1);
+      const view = renderApp(<MessageStream {...baseProps} />, { locale: "zh-CN", withSession: false });
+
+      expect(screen.getByRole("separator", { name: "未读消息" })).toBeInTheDocument();
+      const jumpBtn = await screen.findByRole("button", { name: "跳至首条未读" });
+      expect(jumpBtn).toHaveAttribute("data-direction", "start");
+      fireEvent.click(jumpBtn);
+      expect(onJumpToUnread).toHaveBeenCalledTimes(1);
+
+      // Let the initial rAF scroll run once.
+      await new Promise((r) => setTimeout(r, 40));
+      const initialCalls = scrollIntoViewSpy.mock.calls.length;
+
+      // Resizing the composer (bottomInset) or toggling search/divider must NOT re-trigger the consumed nonce.
+      view.rerender(<MessageStream {...baseProps} bottomInset={140} unreadDividerMessageId={null} />);
+      view.rerender(<MessageStream {...baseProps} bottomInset={180} unreadDividerMessageId="m-3" />);
+      await new Promise((r) => setTimeout(r, 40));
+      expect(scrollIntoViewSpy.mock.calls.length).toBe(initialCalls);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { lsGet, lsSet, useEventRefresh } from "@/hooks/useAsyncResource";
 import { useEventStream } from "@/hooks/useControlPlane";
 import type { ClientConfig } from "@/lib/api";
@@ -39,6 +39,9 @@ function readSeen(scope: string): Record<string, number> {
 export function UnreadProvider({ config, scope, stallTimeoutMs, enabled, children }: { config: ClientConfig; scope: string; stallTimeoutMs: number | null; enabled: boolean; children: ReactNode }) {
   const [store, setStore] = useState<Store>(() => ({ scope, seen: readSeen(scope), watermarks: {} }));
   const stream = useEventStream(config, enabled && Boolean(config.workspaceId && config.token), { stallTimeoutMs });
+  const activeSeen = useMemo(() => (store.scope === scope ? store.seen : readSeen(scope)), [store.scope, store.seen, scope]);
+  const activeSeenRef = useRef(activeSeen);
+  activeSeenRef.current = activeSeen;
 
   useEffect(() => {
     setStore((cur) => (cur.scope === scope ? cur : { scope, seen: readSeen(scope), watermarks: {} }));
@@ -54,7 +57,8 @@ export function UnreadProvider({ config, scope, stallTimeoutMs, enabled, childre
     setStore((cur) => {
       let seen = cur.seen, watermarks = cur.watermarks, changed = false;
       for (const t of topics) {
-        if (watermarks[t.id] !== t.watermark) {
+        const prevWm = watermarks[t.id];
+        if (prevWm === undefined || t.watermark > prevWm) {
           if (watermarks === cur.watermarks) watermarks = { ...watermarks };
           watermarks[t.id] = t.watermark;
           changed = true;
@@ -68,6 +72,8 @@ export function UnreadProvider({ config, scope, stallTimeoutMs, enabled, childre
       return changed ? { ...cur, seen, watermarks } : cur;
     });
   }, []);
+
+  const getReadWatermark = useCallback((id: string) => activeSeenRef.current[id], []);
 
   const markRead = useCallback((id: string, wm: number) => {
     if (!Number.isFinite(wm) || wm < 0) return;
@@ -90,7 +96,6 @@ export function UnreadProvider({ config, scope, stallTimeoutMs, enabled, childre
   useEventRefresh(stream, enabled, (e) => Boolean(e.subject?.topic_id), () => void reload(), { debounceMs: 600, scopeKey: scope });
 
   const value = useMemo<UnreadValue>(() => {
-    const activeSeen = store.scope === scope ? store.seen : readSeen(scope);
     const activeWatermarks = store.scope === scope ? store.watermarks : {};
     const unread = new Set<string>();
     for (const [id, wm] of Object.entries(activeWatermarks)) {
@@ -99,12 +104,12 @@ export function UnreadProvider({ config, scope, stallTimeoutMs, enabled, childre
     return {
       unread,
       count: unread.size,
-      getReadWatermark: (id) => activeSeen[id],
+      getReadWatermark,
       isUnread: (id, wm) => (wm === undefined ? unread.has(id) : activeSeen[id] !== undefined && wm > activeSeen[id]!),
       markRead,
       observe,
     };
-  }, [store, scope, markRead, observe]);
+  }, [store.scope, store.watermarks, scope, activeSeen, getReadWatermark, markRead, observe]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

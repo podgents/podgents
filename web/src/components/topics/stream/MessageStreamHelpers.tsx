@@ -93,17 +93,20 @@ export function ScrollToUnread({
   request,
   scrollToEndNonce = 0,
   unreadDividerMessageId,
-  bottomInset = 0,
+  messagesCount = 0,
   viewport,
 }: {
   request?: UnreadScrollRequest | null;
   scrollToEndNonce?: number;
   unreadDividerMessageId?: string | null;
-  bottomInset?: number;
+  messagesCount?: number;
   viewport: RefObject<HTMLDivElement | null>;
 }) {
   const { scrollToMessage, scrollToEnd } = useMessageScroller();
   const lastEndNonceRef = useRef(scrollToEndNonce);
+  const consumedNonceRef = useRef<number | null>(null);
+  const unreadDividerRef = useRef(unreadDividerMessageId);
+  unreadDividerRef.current = unreadDividerMessageId;
 
   useEffect(() => {
     if (scrollToEndNonce === lastEndNonceRef.current) return;
@@ -115,10 +118,11 @@ export function ScrollToUnread({
   }, [scrollToEndNonce, scrollToEnd]);
 
   useEffect(() => {
-    if (!request?.messageId) return;
+    if (!request?.messageId || consumedNonceRef.current === request.nonce) return;
     const frame = window.requestAnimationFrame(() => {
+      if (consumedNonceRef.current === request.nonce) return;
       const root = viewport.current;
-      const useDivider = unreadDividerMessageId === request.messageId;
+      const useDivider = unreadDividerRef.current === request.messageId;
       const dividerEl = useDivider ? root?.querySelector<HTMLElement>('[data-message-id="unread-divider"]') ?? null : null;
       const targetEl = dividerEl ?? (root ? findMessageRow(root, request.messageId) : null);
       const anchorId = dividerEl ? "unread-divider" : request.messageId;
@@ -127,12 +131,13 @@ export function ScrollToUnread({
         const vpRect = root.getBoundingClientRect();
         const elRect = targetEl.getBoundingClientRect();
         if (vpRect.height > 0) {
-          const spacer = root.querySelector<HTMLElement>('[data-message-scroller-spacer]');
+          const spacer = root.querySelector<HTMLElement>("[data-message-scroller-spacer]");
           const spacerHeight = spacer && !spacer.hidden ? spacer.getBoundingClientRect().height : 0;
           const targetTop = elRect.top - vpRect.top + root.scrollTop;
           const contentHeight = Math.max(0, root.scrollHeight - spacerHeight);
           const remaining = contentHeight - targetTop;
           if (remaining <= root.clientHeight) {
+            consumedNonceRef.current = request.nonce;
             scrollToEnd({ behavior: request.behavior });
             return;
           }
@@ -144,12 +149,15 @@ export function ScrollToUnread({
         scrollMargin: 12,
         behavior: request.behavior,
       });
-      if (!scrolled && targetEl && typeof targetEl.scrollIntoView === "function") {
+      if (scrolled) {
+        consumedNonceRef.current = request.nonce;
+      } else if (targetEl && typeof targetEl.scrollIntoView === "function") {
+        consumedNonceRef.current = request.nonce;
         targetEl.scrollIntoView({ block: "start", behavior: request.behavior });
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [request?.messageId, request?.behavior, request?.nonce, unreadDividerMessageId, bottomInset, scrollToMessage, scrollToEnd, viewport]);
+  }, [request?.messageId, request?.behavior, request?.nonce, messagesCount, scrollToMessage, scrollToEnd, viewport]);
 
   return null;
 }
@@ -199,6 +207,7 @@ export function ReadingProgressTracker({
     const prevScrollTop = lastScrollTopRef.current;
     lastScrollTopRef.current = scrollTop;
     const delta = prevScrollTop === null ? 0 : scrollTop - prevScrollTop;
+    const didScroll = Math.abs(delta) > 1;
     const scrollDirection: "up" | "down" | "none" = delta > 1 ? "down" : delta < -1 ? "up" : "none";
     const userDriven = Date.now() - lastUserIntentAtRef.current <= USER_INTENT_WINDOW_MS;
 
@@ -233,7 +242,7 @@ export function ReadingProgressTracker({
     const reachedEnd = contentHeight - scrollTop - root.clientHeight <= EDGE_TOLERANCE_PX;
 
     if (!searching && maxVisibleSequence > 0) {
-      onVisibleReadProgress?.({ maxVisibleSequence, userDriven, reachedEnd, scrollDirection });
+      onVisibleReadProgress?.({ maxVisibleSequence, userDriven, didScroll, reachedEnd, scrollDirection });
     }
 
     if (searching || !unreadJumpTarget) {

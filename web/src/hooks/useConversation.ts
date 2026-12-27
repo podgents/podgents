@@ -36,6 +36,12 @@ export function useTopicList(config: ClientConfig, events: readonly EventEnvelop
   return { topics: feed.items, loading: useMinimumVisible(feed.loading), failure: feed.failure, hasMore: feed.hasMore, loadingMore: useMinimumVisible(feed.loadingMore), reload: feed.reload, loadMore: feed.loadMore, remove: feed.remove };
 }
 
+export type LoadUnreadRangeResult =
+  | { status: "found"; message: conv.Message }
+  | { status: "empty" }
+  | { status: "stale" }
+  | { status: "error" };
+
 const EMPTY_CONV = {
   topic: null as conv.Topic | null,
   messages: [] as conv.Message[],
@@ -62,6 +68,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     earlier: false,
     later: false,
     detached: false,
+    windowEndSeq: 0,
     hasEarlier: false,
     inFlight: 0,
     initDone: false,
@@ -95,6 +102,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       let windowAfter = 0;
       if (windowed) {
         rt.current.detached = false;
+        rt.current.windowEndSeq = 0;
         windowAfter = Math.max(0, nextTopic.watermark - PAGE);
         incoming = (await conv.listMessages(config, topicId, { afterSequence: windowAfter, limit: PAGE })).items;
       } else if (!detached) {
@@ -110,8 +118,8 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
       const operations = await loadOps(runs); if (gen !== rt.current.gen) return;
       if (detached) {
-        const currentMax = maxSeq(rt.current.msgs);
-        setSt((p) => ({ ...p, topic: nextTopic, hasLater: nextTopic.watermark > currentMax, workItems, runs, operations, failure: null }));
+        const windowEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
+        setSt((p) => ({ ...p, topic: nextTopic, hasLater: nextTopic.watermark > windowEnd, workItems, runs, operations, failure: null }));
         return;
       }
       const messages = windowed ? mergeMsgs([], incoming) : mergeMsgs(rt.current.msgs, incoming);
@@ -150,11 +158,13 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     rt.current.later = true;
     setSt((p) => ({ ...p, loadingLater: true }));
     try {
-      const curMax = maxSeq(rt.current.msgs);
-      const page = await conv.listMessages(config, topicId, { afterSequence: curMax, limit: PAGE });
+      const curEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
+      const page = await conv.listMessages(config, topicId, { afterSequence: curEnd, limit: PAGE });
       if (gen !== rt.current.gen) return;
       const msgs = mergeMsgs(rt.current.msgs, page.items);
+      const nextEnd = Math.max(curEnd, maxSeq(page.items));
       const reachedEnd = !page.has_more;
+      rt.current.windowEndSeq = reachedEnd ? 0 : nextEnd;
       if (reachedEnd) rt.current.detached = false;
       setMsgs(msgs, { hasLater: !reachedEnd, failure: null });
       if (reachedEnd) void rt.current.sync?.("delta");
@@ -167,28 +177,31 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
 
   /** Loads the sequence window containing the first visible message after `afterSequence` without advancing the live tail cursor when detached. */
-  const loadRangeAfterSequence = useCallback(async (afterSequence: number): Promise<conv.Message | null> => {
-    if (!isCatalogReady(config) || !topicId) return null;
+  const loadRangeAfterSequence = useCallback(async (afterSequence: number): Promise<LoadUnreadRangeResult> => {
+    if (!isCatalogReady(config) || !topicId) return { status: "stale" };
     const cur = rt.current.msgs;
     const coversBoundary = !rt.current.hasEarlier || (cur[0]?.sequence ?? Infinity) <= afterSequence + 1;
     if (coversBoundary) {
       const local = cur.find((x) => x.sequence > afterSequence) ?? null;
-      if (local) return local;
+      if (local) return { status: "found", message: local };
     }
     const gen = rt.current.gen;
     setSt((p) => ({ ...p, loadingRange: true }));
     try {
       const after = Math.max(0, afterSequence - RANGE_CONTEXT_BEFORE);
       const page = await conv.listMessages(config, topicId, { afterSequence: after, limit: PAGE });
-      if (gen !== rt.current.gen) return null;
+      if (gen !== rt.current.gen) return { status: "stale" };
       const firstUnread = page.items.find((x) => x.sequence > afterSequence) ?? null;
-      if (!firstUnread) return null;
+      if (!firstUnread) {
+        return page.has_more ? { status: "error" } : { status: "empty" };
+      }
       const fetchedMax = maxSeq(page.items);
       const currentMin = rt.current.msgs[0]?.sequence ?? Infinity;
       const connectsToLive = !rt.current.detached && (!page.has_more || fetchedMax >= currentMin - 1);
       if (connectsToLive) {
         const merged = mergeMsgs(rt.current.msgs, page.items);
         rt.current.detached = false;
+        rt.current.windowEndSeq = 0;
         setMsgs(merged, {
           hasEarlier: after > 0 && (merged[0]?.sequence ?? 0) > 1,
           hasLater: false,
@@ -197,16 +210,17 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       } else {
         const ranged = mergeMsgs([], page.items);
         rt.current.detached = page.has_more;
+        rt.current.windowEndSeq = page.has_more ? fetchedMax : 0;
         setMsgs(ranged, {
           hasEarlier: after > 0 && (ranged[0]?.sequence ?? 0) > 1,
           hasLater: page.has_more,
           failure: null,
         });
       }
-      return firstUnread;
+      return { status: "found", message: firstUnread };
     } catch (err) {
       if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
-      return null;
+      return { status: "error" };
     } finally {
       if (gen === rt.current.gen) setSt((p) => ({ ...p, loadingRange: false }));
     }
@@ -215,6 +229,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
   const jumpToLatest = useCallback(async () => {
     if (!rt.current.detached) return;
     rt.current.detached = false;
+    rt.current.windowEndSeq = 0;
     await sync("full");
   }, [sync]);
 
@@ -245,6 +260,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     rt.current.earlier = false;
     rt.current.later = false;
     rt.current.detached = false;
+    rt.current.windowEndSeq = 0;
     rt.current.hasEarlier = false;
     if (!topicId || !isCatalogReady(config)) { setSt(EMPTY_CONV); return; }
     rt.current.initDone = false; setSt({ ...EMPTY_CONV, loading: true });
@@ -273,7 +289,23 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)));
     if (interacted.size && isCatalogReady(config) && topicId) {
       const gen = rt.current.gen;
-      void Promise.all([...interacted].map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => { if (gen === rt.current.gen) { const v = res.filter((x): x is conv.Message => Boolean(x)); if (v.length) setMsgs(mergeMsgs(rt.current.msgs, v)); } });
+      const targetIds = rt.current.detached
+        ? [...interacted].filter((id) => rt.current.msgs.some((x) => x.id === id))
+        : [...interacted];
+      if (targetIds.length) {
+        void Promise.all(targetIds.map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => {
+          if (gen !== rt.current.gen) return;
+          const valid = res.filter((x): x is conv.Message => Boolean(x));
+          if (!valid.length) return;
+          if (rt.current.detached) {
+            const loadedIds = new Set(rt.current.msgs.map((x) => x.id));
+            const inWindow = valid.filter((x) => loadedIds.has(x.id));
+            if (inWindow.length) setMsgs(mergeMsgs(rt.current.msgs, inWindow));
+          } else {
+            setMsgs(mergeMsgs(rt.current.msgs, valid));
+          }
+        });
+      }
     }
     if (relevant) { if (rt.current.evTimer !== null) window.clearTimeout(rt.current.evTimer); rt.current.evTimer = window.setTimeout(() => { rt.current.evTimer = null; void sync("delta"); }, 300); }
   }, [stream.events, stream.cursor, topicId, sync, setMsgs]);
@@ -283,6 +315,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
     if (rt.current.detached) {
       rt.current.detached = false;
+      rt.current.windowEndSeq = 0;
       void sync("full");
     } else {
       setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) }));
@@ -290,7 +323,19 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     return msg;
   }, [config.baseUrl, config.workspaceId, config.token, topicId, sync]);
   const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(rt.current.msgs.filter((x) => !x.id || x.id !== id)); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => { if (!isCatalogReady(config) || !topicId) return null; const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload); setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message])); void rt.current.sync?.("delta"); return r; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
+    if (!isCatalogReady(config) || !topicId) return null;
+    const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
+    if (rt.current.detached) {
+      const inWindow = rt.current.msgs.some((x) => x.id === r.message.id);
+      if (inWindow) setMsgs(mergeMsgs(rt.current.msgs, [r.message]));
+      if (r.reply_message) setSt((p) => ({ ...p, hasLater: true }));
+    } else {
+      setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
+    }
+    void rt.current.sync?.("delta");
+    return r;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
   const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
 
   useEffect(() => { if (!topicId) return; const onVis = () => { if (document.visibilityState !== "hidden") void refreshOperations(); }; window.addEventListener("focus", onVis); document.addEventListener("visibilitychange", onVis); return () => { window.removeEventListener("focus", onVis); document.removeEventListener("visibilitychange", onVis); }; }, [topicId, refreshOperations]);

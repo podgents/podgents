@@ -7,6 +7,7 @@ import { MessageStream } from "@/components/topics/MessageStream";
 import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
+import type { LoadUnreadRangeResult } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
 import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
@@ -48,7 +49,7 @@ export interface TopicCardFeedProps {
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onLoadEarlier: () => void;
   onLoadLater?: () => void;
-  onLoadRangeAfterSequence?: (afterSequence: number) => Promise<Message | null>;
+  onLoadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
   onJumpToLatestRange?: () => Promise<void>;
   onWithdrawMessage: (message: Message) => void;
   onInterruptForMessage: (runIds: string[]) => void;
