@@ -85,6 +85,9 @@ export function NewTopicStage({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const activeDraftKeyRef = useRef(draftKey);
+  activeDraftKeyRef.current = draftKey;
+  const submitGenRef = useRef(0);
   const attachmentDraft = useAttachmentDraft(config, draftKey);
   const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey);
   const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT, draftScope));
@@ -118,6 +121,9 @@ export function NewTopicStage({
 
   // Restore saved new-topic defaults and scoped draft attachments on workspace or user change.
   useEffect(() => {
+    submitGenRef.current += 1;
+    setSubmitting(false);
+    setFailure(null);
     const draft = readNewTopicDefaults(config.workspaceId);
     setVisibility(draft?.visibility ?? "public");
     setMode(draft?.mode ?? "free");
@@ -327,6 +333,10 @@ export function NewTopicStage({
     const rawBody = editorRef.current?.getMarkdown() ?? activeFirst;
     const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments);
     if (hasLocalDraftAttachment(body)) return;
+    const targetKey = draftKey;
+    const targetScope = draftScope;
+    const targetWorkspaceId = config.workspaceId;
+    const gen = ++submitGenRef.current;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -345,16 +355,21 @@ export function NewTopicStage({
           body,
         },
       });
+      writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
+      writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
+      if (activeDraftKeyRef.current !== targetKey || submitGenRef.current !== gen) return;
       attachmentDraft.reset();
-      writeNewTopicDefaults(config.workspaceId, { visibility, mode, participants });
-      writeDraft(NEW_TOPIC_DRAFT, "", draftScope);
       editorRef.current?.clear();
       setFirst("");
       onCreated(topic);
     } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
+      if (activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
+        setFailure(error instanceof ApiFailure ? error : null);
+      }
     } finally {
-      setSubmitting(false);
+      if (activeDraftKeyRef.current === targetKey && submitGenRef.current === gen) {
+        setSubmitting(false);
+      }
     }
   };
 

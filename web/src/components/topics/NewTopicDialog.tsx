@@ -101,6 +101,9 @@ export function NewTopicDialog({
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const activeScopeRef = useRef({ open, key: draftKey });
+  activeScopeRef.current = { open, key: draftKey };
+  const submitGenRef = useRef(0);
   const attachmentDraft = useAttachmentDraft(config, open ? draftKey : "__closed__");
   const [syncedDraft, setSyncedDraft] = useState({ open, key: draftKey });
   const [first, setFirst] = useState(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""));
@@ -140,6 +143,9 @@ export function NewTopicDialog({
 
   // Restore the scoped local draft whenever the dialog opens or the active user/workspace changes.
   useEffect(() => {
+    submitGenRef.current += 1;
+    setSubmitting(false);
+    setFailure(null);
     if (!open) {
       setSyncedDraft((cur) => (cur.open ? { open: false, key: draftKey } : cur));
       return;
@@ -361,6 +367,10 @@ export function NewTopicDialog({
     const rawBody = editorRef.current?.getMarkdown() ?? activeFirst;
     const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments);
     if (hasLocalDraftAttachment(body)) return;
+    const targetKey = draftKey;
+    const targetScope = draftScope;
+    const targetWorkspaceId = config.workspaceId;
+    const gen = ++submitGenRef.current;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -381,17 +391,22 @@ export function NewTopicDialog({
           body,
         },
       });
+      writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
+      writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
+      if (!activeScopeRef.current.open || activeScopeRef.current.key !== targetKey || submitGenRef.current !== gen) return;
       attachmentDraft.reset();
-      writeNewTopicDefaults(config.workspaceId, { visibility, mode, participants });
-      writeDraft(NEW_TOPIC_DRAFT, "", draftScope);
       reset();
       editorRef.current?.clear();
       setFirst("");
       onCreated(topic);
     } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
+      if (activeScopeRef.current.open && activeScopeRef.current.key === targetKey && submitGenRef.current === gen) {
+        setFailure(error instanceof ApiFailure ? error : null);
+      }
     } finally {
-      setSubmitting(false);
+      if (activeScopeRef.current.open && activeScopeRef.current.key === targetKey && submitGenRef.current === gen) {
+        setSubmitting(false);
+      }
     }
   };
 

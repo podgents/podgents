@@ -73,7 +73,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
-  const topic = conversation.topic;
+  const topic = conversation.topic?.id === topicId ? conversation.topic : null;
   const isCreating = !topicId && creating;
   const parentTopicId = topic?.parent_topic_id ?? null;
 

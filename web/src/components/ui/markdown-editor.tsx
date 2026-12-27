@@ -100,7 +100,18 @@ export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, Mar
 
   useImperativeHandle(ref, () => ({
     focus: () => viewRef.current?.focus(), view: () => viewRef.current, getMarkdown: () => viewRef.current?.state.doc.toString() ?? latest.current.value,
-    setMarkdown: (next, caret) => { const v = viewRef.current; if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: next }, selection: { anchor: caret ?? Math.min(next.length, v.state.selection.main.head) } }) },
+    setMarkdown: (next, caret) => {
+      const v = viewRef.current; if (!v) return
+      const cur = v.state.doc.toString()
+      const anchor = caret ?? Math.min(next.length, v.state.selection.main.head)
+      if (cur === next) {
+        if (v.state.selection.main.head !== anchor || v.state.selection.main.anchor !== anchor) v.dispatch({ selection: { anchor } })
+        return
+      }
+      let pre = 0; while (pre < cur.length && pre < next.length && cur[pre] === next[pre]) pre += 1
+      let suf = 0; while (suf < cur.length - pre && suf < next.length - pre && cur[cur.length - 1 - suf] === next[next.length - 1 - suf]) suf += 1
+      v.dispatch({ changes: { from: pre, to: cur.length - suf, insert: next.slice(pre, next.length - suf) }, selection: { anchor } })
+    },
     insertText: (text) => { const v = viewRef.current; if (v) { v.dispatch(v.state.replaceSelection(text)); v.focus() } },
     clear: () => { const v = viewRef.current; if (v?.state.doc.length) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: "" } }) },
     selection: () => { const r = viewRef.current?.state.selection.main; return { start: r?.from ?? 0, end: r?.to ?? 0 } },

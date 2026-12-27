@@ -17,7 +17,7 @@ import { extractComposerMentions, hasComposerMention, shiftBoundMentions } from 
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
 import { useAttachmentDraft, type DraftAttachment } from "@/hooks/useAttachmentDraft";
 import { useBeforeUnloadGuard } from "@/hooks/useBeforeUnloadGuard";
-import { useTopicList } from "@/hooks/useConversation";
+import { useConversation, useTopicList } from "@/hooks/useConversation";
 import {
   SSE_BACKOFF_MAX_MS,
   SSE_STABLE_OPEN_MS,
@@ -31,6 +31,7 @@ import {
   NEW_TOPIC_DRAFT,
   clearAllDrafts,
   draftAttachmentsOf,
+  enqueueDraftSnippet,
   readDraft,
   scopedDraftKey,
   writeDraft,
@@ -48,6 +49,12 @@ const apiMocks = vi.hoisted(() => ({
   fetchFileBlob: vi.fn(),
   createTopicDecision: vi.fn(),
   listTopics: vi.fn(),
+  getTopic: vi.fn(),
+  listMessages: vi.fn(),
+  listTopicWorkItems: vi.fn(),
+  listTopicRuns: vi.fn(),
+  postMessage: vi.fn(),
+  createTopic: vi.fn(),
 }));
 
 vi.mock("@/lib/api", async (orig) => ({
@@ -61,6 +68,12 @@ vi.mock("@/lib/conversation", async (orig) => ({
   fetchFileBlob: (...args: unknown[]) => apiMocks.fetchFileBlob(...args),
   createTopicDecision: (...args: unknown[]) => apiMocks.createTopicDecision(...args),
   listTopics: (...args: unknown[]) => apiMocks.listTopics(...args),
+  getTopic: (...args: unknown[]) => apiMocks.getTopic(...args),
+  listMessages: (...args: unknown[]) => apiMocks.listMessages(...args),
+  listTopicWorkItems: (...args: unknown[]) => apiMocks.listTopicWorkItems(...args),
+  listTopicRuns: (...args: unknown[]) => apiMocks.listTopicRuns(...args),
+  postMessage: (...args: unknown[]) => apiMocks.postMessage(...args),
+  createTopic: (...args: unknown[]) => apiMocks.createTopic(...args),
 }));
 
 const noop = () => undefined;
@@ -93,6 +106,12 @@ beforeEach(() => {
   apiMocks.uploadFile.mockReset();
   apiMocks.fetchFileBlob.mockReset().mockResolvedValue(new Blob(["png"], { type: "image/png" }));
   apiMocks.createTopicDecision.mockReset().mockResolvedValue({ id: "dec-1" });
+  apiMocks.getTopic.mockReset();
+  apiMocks.listMessages.mockReset().mockResolvedValue({ items: [], has_more: false });
+  apiMocks.listTopicWorkItems.mockReset().mockResolvedValue([]);
+  apiMocks.listTopicRuns.mockReset().mockResolvedValue([]);
+  apiMocks.postMessage.mockReset();
+  apiMocks.createTopic.mockReset();
   apiMocks.listTopics.mockReset().mockResolvedValue({ items: [], has_more: false });
   mockObjectUrl("blob:draft-");
 });
@@ -508,6 +527,170 @@ describe("Draft isolation and local attachment recovery", () => {
     expect(screen.queryByText("late-a.txt")).not.toBeInTheDocument();
     expect(readDraft("topic-b", { userId: "u1", workspaceId: TEST_CONFIG.workspaceId })).toBe("");
   });
+
+  it("preserves topic A uploaded draft attachment across real useConversation A -> B -> A switches and blocks late send/create writes", async () => {
+    const topicA = makeTopic({ id: "topic-a", title: "A", participants: [] });
+    const topicB = makeTopic({ id: "topic-b", title: "B", participants: [] });
+    const dirA = buildDirectory(topicA, [], []);
+    const dirB = buildDirectory(topicB, [], []);
+    const idleStream = { events: [] as EventEnvelope[], cursor: 0, status: "open", attempts: 1, resetReason: null };
+
+    apiMocks.getTopic.mockImplementation(async (_cfg: unknown, id: string) => (id === "topic-a" ? topicA : topicB));
+    apiMocks.uploadFile.mockResolvedValueOnce({ id: "file-keep-a", name: "keep-a.txt", content_type: "text/plain", size_bytes: 5 });
+
+    const latestConv: { current: ReturnType<typeof useConversation> | null } = { current: null };
+    function LivePaneHarness({ topicId }: { topicId: string }) {
+      const draftScope = { userId: "u1", workspaceId: TEST_CONFIG.workspaceId };
+      const draftKey = scopedDraftKey(topicId, draftScope);
+      const conversation = useConversation(TEST_CONFIG, topicId, idleStream);
+      latestConv.current = conversation;
+      const attachmentDraft = useAttachmentDraft(TEST_CONFIG, draftKey);
+      const topic = conversation.topic?.id === topicId ? conversation.topic : null;
+      return topic ? (
+        <Composer
+          directory={topic.id === "topic-a" ? dirA : dirB}
+          presence={new Map()}
+          sending={false}
+          failure={null}
+          attachments={attachmentDraft.items}
+          onUpload={attachmentDraft.upload}
+          onRetryAttachment={attachmentDraft.retry}
+          onRemoveAttachment={attachmentDraft.remove}
+          onRestoreAttachments={attachmentDraft.restore}
+          onSend={async () => true}
+          onOpenSubtopic={noop}
+          draftId={topic.id}
+          draftScope={draftScope}
+        />
+      ) : (
+        <div data-testid="conv-loading">loading</div>
+      );
+    }
+
+    // 1. Load topic A, upload an unsent attachment, switch directly to B (without manual loading flag), then back to A.
+    const pane = renderZh(<LivePaneHarness topicId="topic-a" />);
+    await waitFor(() => expect(screen.getByRole("textbox")).toBeInTheDocument());
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["hello"], "keep-a.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() => expect(screen.getByText("keep-a.txt")).toBeInTheDocument());
+    await waitFor(() => expect(readDraft("topic-a", { userId: "u1", workspaceId: TEST_CONFIG.workspaceId })).toContain("file-keep-a"));
+
+    // Switch directly to B: stale topic A editor must stop mounting on the first frame so A's draft is never wiped.
+    pane.rerender(<LivePaneHarness topicId="topic-b" />);
+    await waitFor(() => expect(screen.getByRole("textbox")).toBeInTheDocument());
+    expect(editorText(screen.getByRole("textbox"))).toBe("");
+    expect(screen.queryByText("keep-a.txt")).not.toBeInTheDocument();
+    expect(readDraft("topic-a", { userId: "u1", workspaceId: TEST_CONFIG.workspaceId })).toContain("file-keep-a");
+
+    // Switch back to A: uploaded attachment is still intact and ready.
+    pane.rerender(<LivePaneHarness topicId="topic-a" />);
+    await waitFor(() => expect(screen.getByText("keep-a.txt")).toBeInTheDocument());
+    expect(editorText(screen.getByRole("textbox"))).toContain("attachment:file-keep-a");
+
+    // 2. Late postMessage from topic A must not merge into topic B's messages after switching.
+    let resolveLatePost: ((m: ReturnType<typeof makeMessage>) => void) | null = null;
+    apiMocks.postMessage.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveLatePost = resolve; }),
+    );
+    const pendingSend = latestConv.current!.actions.send("from A late");
+    pane.rerender(<LivePaneHarness topicId="topic-b" />);
+    await waitFor(() => expect(latestConv.current?.topic?.id).toBe("topic-b"));
+    await act(async () => {
+      resolveLatePost?.(makeMessage({ id: "m-late-a", topic_id: "topic-a", body: "from A late", sequence: 99 }));
+      await pendingSend;
+    });
+    expect(latestConv.current?.messages).toEqual([]);
+    pane.unmount();
+
+    // 3. Late createTopic from workspace A must not clear workspace B's editor/attachments or call onCreated.
+    const cfgA = { ...TEST_CONFIG, workspaceId: "ws-a" };
+    const cfgB = { ...TEST_CONFIG, workspaceId: "ws-b" };
+    let resolveStageCreate: ((t: ReturnType<typeof makeTopic>) => void) | null = null;
+    apiMocks.createTopic.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveStageCreate = resolve; }),
+    );
+    const onCreatedStage = vi.fn();
+    const stageView = renderZh(
+      <NewTopicStage
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onCreated={onCreatedStage}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "ws-a topic");
+    fireEvent.click(screen.getByRole("button", { name: /创建并发送/ }));
+    await waitFor(() => expect(apiMocks.createTopic).toHaveBeenCalledTimes(1));
+
+    stageView.rerender(
+      <NewTopicStage
+        config={cfgB}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onCreated={onCreatedStage}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "ws-b active draft");
+    await act(async () => {
+      resolveStageCreate?.(makeTopic({ id: "t-created-a" }));
+      await Promise.resolve();
+    });
+    expect(editorText(screen.getByRole("textbox"))).toBe("ws-b active draft");
+    expect(onCreatedStage).not.toHaveBeenCalled();
+    stageView.unmount();
+
+    // Same late createTopic guard for NewTopicDialog.
+    window.localStorage.clear();
+    let resolveDialogCreate: ((t: ReturnType<typeof makeTopic>) => void) | null = null;
+    apiMocks.createTopic.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveDialogCreate = resolve; }),
+    );
+    const onCreatedDialog = vi.fn();
+    const dialogView = renderZh(
+      <NewTopicDialog
+        open
+        config={cfgA}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={onCreatedDialog}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "dialog ws-a");
+    fireEvent.click(screen.getByRole("button", { name: /创建并发送/ }));
+    await waitFor(() => expect(apiMocks.createTopic).toHaveBeenCalledTimes(2));
+
+    dialogView.rerender(
+      <NewTopicDialog
+        open
+        config={cfgB}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        groups={[]}
+        projects={[]}
+        onClose={noop}
+        onCreated={onCreatedDialog}
+      />,
+    );
+    typeInto(screen.getByRole("textbox"), "dialog ws-b draft");
+    await act(async () => {
+      resolveDialogCreate?.(makeTopic({ id: "t-created-dialog-a" }));
+      await Promise.resolve();
+    });
+    expect(editorText(screen.getByRole("textbox"))).toBe("dialog ws-b draft");
+    expect(onCreatedDialog).not.toHaveBeenCalled();
+  });
 });
 
 describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeunload", () => {
@@ -600,6 +783,8 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
         onRemoveAttachment={noop}
         onSend={onSend}
         onOpenSubtopic={noop}
+        draftId="t-dup"
+        draftScope={{ userId: "u1", workspaceId: TEST_CONFIG.workspaceId }}
       />,
     );
 
@@ -644,6 +829,27 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
     fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("`😀` @Alex ", ["a-alex"]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeDisabled());
+
+    // 5. Programmatic edits (rich-text bold + quoted snippet with prepended mention) preserve the 2nd Alex binding.
+    onSend.mockClear();
+    typeInto(editor, "@");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
+    typeInto(editor, "重点");
+    act(() => {
+      const view = editorOf(editor);
+      view.dispatch({ selection: { anchor: 6, head: 8 } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "文字格式" }));
+    fireEvent.click(screen.getByLabelText("粗体"));
+    expect(editorText(editor)).toBe("@Alex **重点**");
+
+    act(() => {
+      enqueueDraftSnippet("t-dup", { text: "> 引用上下文", mentionName: "Gemini" }, { userId: "u1", workspaceId: TEST_CONFIG.workspaceId });
+    });
+    expect(editorText(editor)).toContain("@Gemini @Alex **重点**");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Gemini @Alex **重点**\n\n> 引用上下文\n", ["a-short", "a-alex"]));
   });
 
   it("ignores Enter while IME is composing (isComposing and Safari keyCode 229) across inputs", () => {

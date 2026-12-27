@@ -168,6 +168,8 @@ export function Composer({
     [draftScope?.userId, draftScope?.workspaceId, session?.user?.id, config?.workspaceId, session?.workspace?.id],
   )
   const draftKey = draftId ? scopedDraftKey(draftId, effectiveDraftScope) : "__inline__"
+  const draftKeyRef = useRef(draftKey)
+  draftKeyRef.current = draftKey
   const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey)
   const [value, setValue] = useState(() => (draftId ? readDraft(draftId, effectiveDraftScope) : ""))
   const valueRef = useRef(value)
@@ -264,6 +266,21 @@ export function Composer({
       const current = editorRef.current?.getMarkdown() ?? readDraft(draftId, effectiveDraftScope)
       const next = mergeDraftSnippet(current, snippet)
       if (next === current) return
+      // Map bound mentions across exact prefix/suffix insertions so simultaneous quote + mention prepend keeps bindings intact.
+      const trimmed = current.trimEnd()
+      const snippetText = snippet.text.trimEnd()
+      const mentionPrefix = snippet.mentionName && !hasComposerMention(current, snippet.mentionName) ? `@${snippet.mentionName} ` : ""
+      if (trimmed) {
+        const ranges: MarkdownTextChange[] = []
+        if (mentionPrefix) ranges.push({ fromA: 0, toA: 0, fromB: 0, toB: mentionPrefix.length })
+        const suffixFromB = mentionPrefix.length + trimmed.length
+        const suffixInsert = `\n\n${snippetText}\n`
+        ranges.push({ fromA: trimmed.length, toA: current.length, fromB: suffixFromB, toB: suffixFromB + suffixInsert.length })
+        const mapped = mapBoundMentions(boundMentionsRef.current, ranges, next)
+        boundMentionsRef.current = mapped
+        setBoundMentions(mapped)
+        valueRef.current = next
+      }
       editorRef.current?.setMarkdown(next, next.length)
       change(next)
       editorRef.current?.focus()
@@ -384,6 +401,7 @@ export function Composer({
   const submit = async (deliveryMode?: MessageDeliveryMode) => {
     if (!canSend) return
     // The body is already Markdown with references (attachments in place); finalize any just-completed upload IDs.
+    const targetDraftKey = draftKeyRef.current
     const rawBody = editorRef.current?.getMarkdown() ?? activeValue
     const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments)
     if (hasLocalDraftAttachment(body)) return
@@ -391,6 +409,7 @@ export function Composer({
     const result = deliveryMode ? onSend(body, mentions, deliveryMode) : onSend(body, mentions)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
+    if (draftKeyRef.current !== targetDraftKey) return
     // Text typed while awaiting the receipt must not be cleared with it.
     const currentBody = editorRef.current?.getMarkdown() ?? ""
     if (currentBody !== rawBody && currentBody !== body) return

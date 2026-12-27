@@ -39,13 +39,23 @@ export function useTopicList(config: ClientConfig, events: readonly EventEnvelop
   return { topics: feed.items, loading: useMinimumVisible(feed.loading), failure: feed.failure, hasMore: feed.hasMore, loadingMore: useMinimumVisible(feed.loadingMore), reload: feed.reload, loadMore: feed.loadMore, remove: feed.remove };
 }
 
-const EMPTY_CONV = { topic: null as conv.Topic | null, messages: [] as conv.Message[], workItems: [] as conv.WorkItem[], runs: [] as conv.Run[], operations: [] as conv.Operation[], loading: false, failure: null as ApiFailure | null, hasEarlier: false, loadingEarlier: false };
+const EMPTY_CONV = { scope: "", topic: null as conv.Topic | null, messages: [] as conv.Message[], workItems: [] as conv.WorkItem[], runs: [] as conv.Run[], operations: [] as conv.Operation[], loading: false, failure: null as ApiFailure | null, hasEarlier: false, loadingEarlier: false };
 
 export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null }) {
-  const [st, setSt] = useState(EMPTY_CONV);
-  const rt = useRef({ msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
-  rt.current.msgs = st.messages; rt.current.runs = st.runs;
-  const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>) => { rt.current.msgs = next; setSt((p) => ({ ...p, ...patch, messages: next })); }, []);
+  const scopeKey = topicId ? `${config.baseUrl}|${config.workspaceId}|${config.token}|${topicId}` : "";
+  const [st, setSt] = useState(() => ({ ...EMPTY_CONV, scope: scopeKey }));
+  const activeSt = st.scope === scopeKey
+    ? st
+    : (topicId && isCatalogReady(config)
+      ? { ...EMPTY_CONV, scope: scopeKey, loading: true }
+      : { ...EMPTY_CONV, scope: scopeKey });
+  const rt = useRef({ scope: scopeKey, msgs: [] as conv.Message[], runs: [] as conv.Run[], gen: 0, seen: 0, opRuns: new Set<string>(), earlier: false, inFlight: 0, initDone: false, catchUp: null as number | null, evTimer: null as number | null, sync: null as ((m?: "full" | "delta") => Promise<void>) | null });
+  rt.current.msgs = activeSt.messages; rt.current.runs = activeSt.runs;
+  const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>, expectedGen?: number) => {
+    if (expectedGen !== undefined && expectedGen !== rt.current.gen) return;
+    rt.current.msgs = next;
+    setSt((p) => (p.scope === rt.current.scope ? { ...p, ...patch, messages: next } : { ...EMPTY_CONV, ...patch, scope: rt.current.scope, messages: next }));
+  }, []);
 
   const loadOps = useCallback(async (list: conv.Run[]) => {
     if (!isCatalogReady(config)) return [] as conv.Operation[];
@@ -64,27 +74,27 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       const [workItems, runs] = await Promise.all([conv.listTopicWorkItems(config, topicId), conv.listTopicRuns(config, topicId, 30)]);
       const operations = await loadOps(runs); if (gen !== rt.current.gen) return;
       const messages = windowed ? mergeMsgs([], incoming) : mergeMsgs(rt.current.msgs, incoming);
-      setMsgs(messages, { topic: nextTopic, hasEarlier: (messages[0]?.sequence ?? 0) > 1, workItems, runs, operations, failure: null });
+      setMsgs(messages, { topic: nextTopic, hasEarlier: (messages[0]?.sequence ?? 0) > 1, workItems, runs, operations, failure: null }, gen);
       if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen) void rt.current.sync?.("delta"); }, 0); }
-    } catch (err) { if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) })); } finally { rt.current.inFlight -= 1; }
+    } catch (err) { if (gen === rt.current.gen) setSt((p) => (p.scope === rt.current.scope ? { ...p, failure: asFail(err) } : p)); } finally { rt.current.inFlight -= 1; }
   }, [config.baseUrl, config.workspaceId, config.token, topicId, loadOps, setMsgs]);
   rt.current.sync = sync;
 
   const runEarlier = useCallback(async <R,>(fn: (gen: number) => Promise<R>, fb: R): Promise<R> => {
-    const gen = rt.current.gen; rt.current.earlier = true; setSt((p) => ({ ...p, loadingEarlier: true }));
-    try { return await fn(gen); } catch (err) { if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) })); return fb; }
-    finally { rt.current.earlier = false; setSt((p) => ({ ...p, loadingEarlier: false })); }
+    const gen = rt.current.gen; rt.current.earlier = true; setSt((p) => (p.scope === rt.current.scope ? { ...p, loadingEarlier: true } : p));
+    try { return await fn(gen); } catch (err) { if (gen === rt.current.gen) setSt((p) => (p.scope === rt.current.scope ? { ...p, failure: asFail(err) } : p)); return fb; }
+    finally { rt.current.earlier = false; if (gen === rt.current.gen) setSt((p) => (p.scope === rt.current.scope ? { ...p, loadingEarlier: false } : p)); }
   }, []);
 
   const loadEarlier = useCallback(async () => {
     const oldest = rt.current.msgs[0]?.sequence ?? 0;
     if (!isCatalogReady(config) || !topicId || rt.current.earlier || !rt.current.msgs.length) return;
-    if (oldest <= 1) { setSt((p) => ({ ...p, hasEarlier: false })); return; }
+    if (oldest <= 1) { setSt((p) => (p.scope === scopeKey ? { ...p, hasEarlier: false } : p)); return; }
     await runEarlier(async (gen) => {
       const page = await conv.listMessages(config, topicId, { afterSequence: Math.max(0, oldest - 1 - PAGE), limit: PAGE });
-      if (gen === rt.current.gen) { const msgs = mergeMsgs(rt.current.msgs, page.items); setMsgs(msgs, { hasEarlier: (msgs[0]?.sequence ?? 0) > 1, failure: null }); }
+      if (gen === rt.current.gen) { const msgs = mergeMsgs(rt.current.msgs, page.items); setMsgs(msgs, { hasEarlier: (msgs[0]?.sequence ?? 0) > 1, failure: null }, gen); }
     }, undefined);
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, runEarlier, setMsgs]);
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, runEarlier, setMsgs]);
 
   const loadUntilSequence = useCallback(async (target: number): Promise<boolean> => {
     const cur = rt.current.msgs;
@@ -95,21 +105,33 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       for (let cursor = (rt.current.msgs[0]?.sequence ?? 0) - 1; cursor >= target;) {
         const after = Math.max(target - 1, cursor - 200), page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: cursor, limit: 200 });
         if (gen !== rt.current.gen) return false;
-        if (page.items.length) { const m = mergeMsgs(rt.current.msgs, page.items); setMsgs(m, { hasEarlier: after > 0 && (m[0]?.sequence ?? 0) > 1 }); } else if (after === 0) setSt((p) => ({ ...p, hasEarlier: false }));
+        if (page.items.length) { const m = mergeMsgs(rt.current.msgs, page.items); setMsgs(m, { hasEarlier: after > 0 && (m[0]?.sequence ?? 0) > 1 }, gen); } else if (after === 0) setSt((p) => (p.scope === scopeKey ? { ...p, hasEarlier: false } : p));
         if (rt.current.msgs.some((x) => x.sequence === target)) return true;
         if (after <= target - 1 || after <= 0) break; cursor = after;
       }
       return rt.current.msgs.some((x) => x.sequence === target);
     }, false);
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, runEarlier, setMsgs]);
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, runEarlier, setMsgs]);
 
-  const refreshOperations = useCallback(async () => { if (isCatalogReady(config)) try { const ops = await loadOps(rt.current.runs); setSt((p) => ({ ...p, operations: ops })); } catch { /* Keep */ } }, [config.baseUrl, config.workspaceId, config.token, loadOps]);
+  const refreshOperations = useCallback(async () => {
+    if (!isCatalogReady(config)) return;
+    const gen = rt.current.gen;
+    const targetScope = scopeKey;
+    try {
+      const ops = await loadOps(rt.current.runs);
+      if (gen === rt.current.gen && rt.current.scope === targetScope) {
+        setSt((p) => (p.scope === targetScope ? { ...p, operations: ops } : p));
+      }
+    } catch { /* Keep */ }
+  }, [config.baseUrl, config.workspaceId, config.token, scopeKey, loadOps]);
 
   useEffect(() => {
-    const gen = ++rt.current.gen; rt.current.msgs = []; rt.current.seen = 0; rt.current.opRuns = new Set(); rt.current.earlier = false;
-    if (!topicId || !isCatalogReady(config)) { setSt(EMPTY_CONV); return; }
-    rt.current.initDone = false; setSt({ ...EMPTY_CONV, loading: true });
-    void sync("full").finally(() => { if (gen === rt.current.gen) { rt.current.initDone = true; setSt((p) => ({ ...p, loading: false })); } });
+    const gen = ++rt.current.gen;
+    rt.current.scope = scopeKey;
+    rt.current.msgs = []; rt.current.seen = 0; rt.current.opRuns = new Set(); rt.current.earlier = false;
+    if (!topicId || !isCatalogReady(config)) { setSt({ ...EMPTY_CONV, scope: scopeKey }); return; }
+    rt.current.initDone = false; setSt({ ...EMPTY_CONV, scope: scopeKey, loading: true });
+    void sync("full").finally(() => { if (gen === rt.current.gen) { rt.current.initDone = true; setSt((p) => (p.scope === scopeKey ? { ...p, loading: false } : p)); } });
     return () => { if (rt.current.catchUp !== null) { window.clearTimeout(rt.current.catchUp); rt.current.catchUp = null; } if (rt.current.evTimer !== null) { window.clearTimeout(rt.current.evTimer); rt.current.evTimer = null; } };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topicId, sync]);
@@ -127,25 +149,62 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (e.type === "message.interacted" && sub.topic_id === topicId && sub.message_id) interacted.add(sub.message_id);
       if (sub.topic_id === topicId || e.type.startsWith("operation.")) relevant = true;
     }
-    if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)));
+    if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)), undefined, rt.current.gen);
     if (interacted.size && isCatalogReady(config) && topicId) {
       const gen = rt.current.gen;
-      void Promise.all([...interacted].map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => { if (gen === rt.current.gen) { const v = res.filter((x): x is conv.Message => Boolean(x)); if (v.length) setMsgs(mergeMsgs(rt.current.msgs, v)); } });
+      void Promise.all([...interacted].map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => { if (gen === rt.current.gen) { const v = res.filter((x): x is conv.Message => Boolean(x)); if (v.length) setMsgs(mergeMsgs(rt.current.msgs, v), undefined, gen); } });
     }
     if (relevant) { if (rt.current.evTimer !== null) window.clearTimeout(rt.current.evTimer); rt.current.evTimer = window.setTimeout(() => { rt.current.evTimer = null; void sync("delta"); }, 300); }
   }, [stream.events, stream.cursor, topicId, sync, setMsgs]);
 
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
+    const gen = rt.current.gen;
+    const targetScope = scopeKey;
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
-    setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) })); return msg;
-  }, [config.baseUrl, config.workspaceId, config.token, topicId]);
-  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(rt.current.msgs.filter((x) => x.id !== id)); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => { if (!isCatalogReady(config) || !topicId) return null; const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload); setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message])); void rt.current.sync?.("delta"); return r; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
+    if (gen === rt.current.gen && rt.current.scope === targetScope) {
+      setSt((p) => (p.scope === targetScope ? { ...p, messages: mergeMsgs(p.messages, [msg]) } : p));
+    }
+    return msg;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, scopeKey]);
+
+  const withdraw = useCallback(async (id: string) => {
+    if (!isCatalogReady(config) || !topicId) return null;
+    const gen = rt.current.gen;
+    const targetScope = scopeKey;
+    const w = await conv.withdrawMessage(config, topicId, id);
+    if (gen === rt.current.gen && rt.current.scope === targetScope) {
+      setMsgs(rt.current.msgs.filter((x) => x.id !== id), undefined, gen);
+      void rt.current.sync?.("delta");
+    }
+    return w;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs]);
+
+  const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
+    if (!isCatalogReady(config) || !topicId) return null;
+    const gen = rt.current.gen;
+    const targetScope = scopeKey;
+    const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
+    if (gen === rt.current.gen && rt.current.scope === targetScope) {
+      setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]), undefined, gen);
+      void rt.current.sync?.("delta");
+    }
+    return r;
+  }, [config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs]);
+
+  const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => {
+    if (!isCatalogReady(config)) return null;
+    const gen = rt.current.gen;
+    const targetScope = scopeKey;
+    const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note);
+    if (gen === rt.current.gen && rt.current.scope === targetScope) {
+      setSt((p) => (p.scope === targetScope ? { ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) } : p));
+    }
+    return u;
+  }, [config.baseUrl, config.workspaceId, config.token, scopeKey]);
 
   useEffect(() => { if (!topicId) return; const onVis = () => { if (document.visibilityState !== "hidden") void refreshOperations(); }; window.addEventListener("focus", onVis); document.addEventListener("visibilitychange", onVis); return () => { window.removeEventListener("focus", onVis); document.removeEventListener("visibilitychange", onVis); }; }, [topicId, refreshOperations]);
 
-  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, st.runs), st.operations, topicId), [stream.events, topicId, st.runs, st.operations]);
-  return { ...st, presence, loading: useMinimumVisible(st.loading), loadingEarlier: useMinimumVisible(st.loadingEarlier), actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence } };
+  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, activeSt.runs), activeSt.operations, topicId), [stream.events, topicId, activeSt.runs, activeSt.operations]);
+  return { ...activeSt, presence, loading: useMinimumVisible(activeSt.loading), loadingEarlier: useMinimumVisible(activeSt.loadingEarlier), actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadUntilSequence } };
 }
