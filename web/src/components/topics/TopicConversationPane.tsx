@@ -12,7 +12,7 @@ import { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { cn } from "@/lib/cn";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftSnippet, scopedDraftKey } from "@/lib/composerDraft";
 import type { Message, Operation, Run, TopicStatus, TopicVisibility } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
@@ -62,9 +62,14 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
 
   const { t } = useI18n();
   const { toast } = useToast();
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+  const draftKey = topicId ? scopedDraftKey(topicId, draftScope) : "__none__";
   const conversation = useConversation(config, topicId, stream);
   const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
-  const attachmentDraft = useAttachmentDraft(config);
+  const attachmentDraft = useAttachmentDraft(config, draftKey);
   const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
@@ -132,7 +137,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const actions = useTopicPaneActions({
-    config, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
+    config, draftKey, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
     attachmentDraft, topicDecisions, onTopicMutated,
   });
 
@@ -167,11 +172,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
       );
     },
     [stage.takeoverById, currentUserId, canManage, takeovers],
-  );
-
-  const draftScope = useMemo(
-    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
-    [currentUserId, config.workspaceId],
   );
 
   const quoteToDraft = useCallback(

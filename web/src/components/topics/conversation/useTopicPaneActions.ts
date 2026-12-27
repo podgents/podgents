@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
@@ -25,6 +25,7 @@ import { createClientMessageId, localizeTopicFailure } from "../topicMutations";
 
 export interface UseTopicPaneActionsParams {
   config: ClientConfig;
+  draftKey: string;
   topic: Topic | null;
   activeRuns: Run[];
   workStates: WorkProgress[];
@@ -37,6 +38,7 @@ export interface UseTopicPaneActionsParams {
 /** Manages conversation mutations, run controls, inline rename, and approvals for TopicConversationPane. */
 export function useTopicPaneActions({
   config,
+  draftKey,
   topic,
   activeRuns,
   workStates,
@@ -48,10 +50,12 @@ export function useTopicPaneActions({
   const { t } = useI18n();
   const { toast } = useToast();
 
+  const activeDraftKeyRef = useRef(draftKey);
+  activeDraftKeyRef.current = draftKey;
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendErrorState, setSendErrorState] = useState<{ draftKey: string; message: string } | null>(null);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [restoreDraftState, setRestoreDraftState] = useState<{ text: string; seq: number; draftKey: string } | null>(null);
   const [cancellingAll, setCancellingAll] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -64,24 +68,37 @@ export function useTopicPaneActions({
   const [titleDraft, setTitleDraft] = useState("");
   const titleCancelled = useRef(false);
 
+  useEffect(() => {
+    setSendErrorState(null);
+    setRestoreDraftState(null);
+  }, [draftKey]);
+
+  const sendError = sendErrorState?.draftKey === draftKey ? sendErrorState.message : null;
+  const restoreDraftRequest = restoreDraftState?.draftKey === draftKey ? restoreDraftState : null;
+
   const send = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+      const targetKey = activeDraftKeyRef.current;
       setSending(true);
-      setSendError(null);
+      setSendErrorState(null);
       try {
         await conversation.actions.send(text, {
           mentions,
           clientMessageId: createClientMessageId(),
           deliveryMode,
         });
-        attachmentDraft.reset();
-        if (deliveryMode === "interrupt") {
+        if (activeDraftKeyRef.current === targetKey) {
+          attachmentDraft.reset();
+        }
+        if (deliveryMode === "interrupt" && activeDraftKeyRef.current === targetKey) {
           void conversation.actions.sync("delta");
         }
         onTopicMutated?.();
         return true;
       } catch (error) {
-        setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
+        if (activeDraftKeyRef.current === targetKey) {
+          setSendErrorState({ draftKey: targetKey, message: localizeTopicFailure(error, t, "chat.sendFailed") });
+        }
         return false;
       } finally {
         setSending(false);
@@ -93,19 +110,30 @@ export function useTopicPaneActions({
   const withdrawUserMessage = useCallback(
     async (message: Message) => {
       if (withdrawingMessageId) return;
+      const targetKey = activeDraftKeyRef.current;
       setWithdrawingMessageId(message.id);
       try {
         await conversation.actions.withdraw(message.id);
+        if (activeDraftKeyRef.current !== targetKey) {
+          onTopicMutated?.();
+          return;
+        }
         topicDecisions.reload();
         if (message.body?.trim()) {
-          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+          setRestoreDraftState((prev) => ({
+            text: message.body ?? "",
+            seq: (prev?.seq ?? 0) + 1,
+            draftKey: targetKey,
+          }));
         }
         onTopicMutated?.();
       } catch (error) {
         toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
-        void conversation.actions.sync("delta");
+        if (activeDraftKeyRef.current === targetKey) {
+          void conversation.actions.sync("delta");
+        }
       } finally {
-        setWithdrawingMessageId(null);
+        setWithdrawingMessageId((cur) => (cur === message.id ? null : cur));
       }
     },
     [withdrawingMessageId, conversation.actions, topicDecisions.reload, onTopicMutated, toast, t],

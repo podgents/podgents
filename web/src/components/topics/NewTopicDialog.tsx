@@ -99,9 +99,9 @@ export function NewTopicDialog({
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const attachmentDraft = useAttachmentDraft(config, open ? draftKey : "__closed__");
   const [syncedDraft, setSyncedDraft] = useState({ open, key: draftKey });
   const [first, setFirst] = useState(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""));
   const editorRef = useRef<ComposerEditorHandle | null>(null);

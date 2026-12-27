@@ -41,21 +41,21 @@ function maskNonMentionRegions(text: string): string {
 }
 
 function maskInlineRegions(line: string): string {
-  const chars = Array.from(line);
-  const len = chars.length;
+  const len = line.length;
+  let out = "";
 
-  // Mask inline code spans (`...`, ``...``).
+  // Mask inline code spans (`...`, ``...``) in UTF-16 code units so offsets stay aligned across emoji/surrogate pairs.
   let i = 0;
   while (i < len) {
-    if (chars[i] === "`") {
+    if (line[i] === "`") {
       let tickCount = 0;
-      while (i + tickCount < len && chars[i + tickCount] === "`") tickCount += 1;
+      while (i + tickCount < len && line[i + tickCount] === "`") tickCount += 1;
       let j = i + tickCount;
       let closed = -1;
       while (j < len) {
-        if (chars[j] === "`") {
+        if (line[j] === "`") {
           let run = 0;
-          while (j + run < len && chars[j + run] === "`") run += 1;
+          while (j + run < len && line[j + run] === "`") run += 1;
           if (run === tickCount) {
             closed = j + run;
             break;
@@ -66,21 +66,28 @@ function maskInlineRegions(line: string): string {
         }
       }
       if (closed !== -1) {
-        for (let k = i; k < closed; k += 1) chars[k] = " ";
+        out += " ".repeat(closed - i);
         i = closed;
         continue;
       }
+      out += line.slice(i, i + tickCount);
       i += tickCount;
       continue;
     }
+    out += line[i];
     i += 1;
   }
 
-  let out = chars.join("");
-  // Mask Markdown link targets `](...)` and bare http(s) URLs.
+  // Mask Markdown link targets `](...)` and bare http(s) URLs while preserving UTF-16 length.
   out = out.replace(/\]\(([^()\n]+)\)/g, (_full, inner: string) => `](${" ".repeat(inner.length)})`);
   out = out.replace(/https?:\/\/[^\s<>()]+/gi, (full) => " ".repeat(full.length));
   return out;
+}
+
+function nextCodePointChar(text: string, index: number): string | undefined {
+  if (index < 0 || index >= text.length) return undefined;
+  const cp = text.codePointAt(index);
+  return cp === undefined ? undefined : String.fromCodePoint(cp);
 }
 
 function hasValidTrailingBoundary(name: string, nextChar: string | undefined): boolean {
@@ -90,17 +97,64 @@ function hasValidTrailingBoundary(name: string, nextChar: string | undefined): b
 }
 
 export interface BoundMention {
-  /** Character offset of `@` in the composer Markdown body. */
+  /** UTF-16 code unit offset of `@` in the composer Markdown body. */
   start: number;
-  /** Length of `@name` (excluding trailing space). */
+  /** UTF-16 length of `@name` (excluding trailing space). */
   length: number;
   id: string;
   name: string;
 }
 
+export interface TextChangeRange {
+  fromA: number;
+  toA: number;
+  fromB: number;
+  toB: number;
+}
+
 /**
- * Updates position-bound mention spans after a text change, shifting spans after the edit
- * and dropping any binding whose `@name` text was modified.
+ * Maps position-bound mention spans across exact CodeMirror change ranges,
+ * preserving unaffected mentions (even with duplicate names) and dropping edited ones.
+ */
+export function mapBoundMentions(
+  bound: readonly BoundMention[],
+  changes: readonly TextChangeRange[],
+  next: string,
+): BoundMention[] {
+  if (bound.length === 0) return [];
+  if (changes.length === 0) return [...bound];
+
+  const out: BoundMention[] = [];
+  for (const item of bound) {
+    const itemStart = item.start;
+    const itemEnd = item.start + item.length;
+    let delta = 0;
+    let touched = false;
+
+    for (const change of changes) {
+      if (change.toA <= itemStart) {
+        delta += (change.toB - change.fromB) - (change.toA - change.fromA);
+      } else if (change.fromA >= itemEnd) {
+        break;
+      } else {
+        touched = true;
+        break;
+      }
+    }
+
+    if (touched) continue;
+    const nextStart = itemStart + delta;
+    if (nextStart < 0 || nextStart + item.length > next.length) continue;
+    if (nextStart > 0 && ASCII_WORD_CHAR.test(next[nextStart - 1]!)) continue;
+    if (next.slice(nextStart, nextStart + item.length) !== `@${item.name}`) continue;
+    if (!hasValidTrailingBoundary(item.name, nextCodePointChar(next, nextStart + item.length))) continue;
+    out.push({ ...item, start: nextStart });
+  }
+  return out;
+}
+
+/**
+ * Fallback offset shifter when exact editor change ranges are unavailable.
  */
 export function shiftBoundMentions(
   bound: readonly BoundMention[],
@@ -122,27 +176,11 @@ export function shiftBoundMentions(
     suffix += 1;
   }
 
-  const oldEnd = prev.length - suffix;
-  const newEnd = next.length - suffix;
-  const delta = newEnd - oldEnd;
-
-  const out: BoundMention[] = [];
-  for (const item of bound) {
-    const itemEnd = item.start + item.length;
-    let nextStart: number;
-    if (oldEnd <= item.start) {
-      nextStart = item.start + delta;
-    } else if (prefix >= itemEnd) {
-      nextStart = item.start;
-    } else {
-      // Edit touched inside the bound `@name` token; drop explicit binding.
-      continue;
-    }
-    if (nextStart >= 0 && next.slice(nextStart, nextStart + item.length) === `@${item.name}`) {
-      out.push({ ...item, start: nextStart });
-    }
-  }
-  return out;
+  return mapBoundMentions(
+    bound,
+    [{ fromA: prefix, toA: prev.length - suffix, fromB: prefix, toB: next.length - suffix }],
+    next,
+  );
 }
 
 /**
@@ -197,7 +235,7 @@ export function extractComposerMentions(
     const rest = masked.slice(i + 1);
     for (const candidate of candidates) {
       if (!rest.startsWith(candidate.name)) continue;
-      if (!hasValidTrailingBoundary(candidate.name, rest[candidate.name.length])) continue;
+      if (!hasValidTrailingBoundary(candidate.name, nextCodePointChar(rest, candidate.name.length))) continue;
       if (!seen.has(candidate.id)) {
         seen.add(candidate.id);
         out.push(candidate.id);

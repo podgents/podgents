@@ -39,9 +39,11 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
 import { FailedAttachmentStrip } from "./FailedAttachmentStrip"
+import type { MarkdownTextChange } from "@/components/ui/markdown-editor"
 import {
   extractComposerMentions,
   hasComposerMention,
+  mapBoundMentions,
   shiftBoundMentions,
   type BoundMention,
 } from "./mentionParser"
@@ -89,7 +91,7 @@ export interface ComposerProps {
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
   canInterrupt?: (mentions: string[]) => boolean
   /** Restores withdrawn text into the composer when it is currently empty. */
-  restoreDraftRequest?: { text: string; seq: number } | null
+  restoreDraftRequest?: { text: string; seq: number; draftKey?: string } | null
   onOpenSubtopic: () => void
   /** Compact mode for tiled topic cards: tighter shell padding and smaller minimum editor height. */
   compact?: boolean
@@ -217,14 +219,24 @@ export function Composer({
     [activeValue, baseAttachments],
   )
 
-  // Save as you type: keep explicit mention offsets synchronized with text edits.
+  // Map explicit mention bindings against exact CodeMirror change ranges before React state updates.
+  const handleDocChange = useCallback((next: string, changes: readonly MarkdownTextChange[]) => {
+    const prev = valueRef.current
+    if (prev === next) return
+    const mapped = mapBoundMentions(boundMentionsRef.current, changes, next)
+    boundMentionsRef.current = mapped
+    setBoundMentions(mapped)
+    valueRef.current = next
+  }, [])
+
+  // Save as you type: fall back to text diff only for programmatic changes outside CodeMirror edits.
   const change = useCallback(
     (next: string) => {
       const prev = valueRef.current
       if (prev !== next) {
-        const shifted = shiftBoundMentions(boundMentionsRef.current, prev, next)
-        boundMentionsRef.current = shifted
-        setBoundMentions(shifted)
+        const mapped = shiftBoundMentions(boundMentionsRef.current, prev, next)
+        boundMentionsRef.current = mapped
+        setBoundMentions(mapped)
         valueRef.current = next
       }
       setValue(next)
@@ -289,16 +301,19 @@ export function Composer({
     editorRef.current?.focus()
   }, [mentionRequest, change])
 
-  const lastRestoreSeqRef = useRef<number>(0)
+  const lastRestoreTokenRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!restoreDraftRequest || restoreDraftRequest.seq === lastRestoreSeqRef.current) return
-    lastRestoreSeqRef.current = restoreDraftRequest.seq
+    if (!restoreDraftRequest) return
+    if (restoreDraftRequest.draftKey && restoreDraftRequest.draftKey !== draftKey) return
+    const token = `${restoreDraftRequest.draftKey ?? draftKey}:${restoreDraftRequest.seq}`
+    if (token === lastRestoreTokenRef.current) return
+    lastRestoreTokenRef.current = token
     const current = (editorRef.current?.getMarkdown() ?? "").trim()
     if (current.length > 0 || !restoreDraftRequest.text.trim()) return
     editorRef.current?.setMarkdown(restoreDraftRequest.text, restoreDraftRequest.text.length)
     change(restoreDraftRequest.text)
     editorRef.current?.focus()
-  }, [restoreDraftRequest, change])
+  }, [restoreDraftRequest, draftKey, change])
 
   const candidates = useMemo(() => {
     const query = mentionQuery.trim().toLowerCase()
@@ -407,10 +422,13 @@ export function Composer({
     const full = editor?.getMarkdown() ?? valueRef.current
     const tail = full.slice(beforeCaret.length)
     const token = `@${entry.name}`
-    const nextText = `${before}${token} ${tail}`
+    const inserted = `${token} `
+    const nextText = `${before}${inserted}${tail}`
     const start = before.length
-    const shifted = shiftBoundMentions(boundMentionsRef.current, full, nextText).filter(
-      (item) => item.start + item.length <= start || item.start >= start + token.length,
+    const shifted = mapBoundMentions(
+      boundMentionsRef.current,
+      [{ fromA: start, toA: beforeCaret.length, fromB: start, toB: start + inserted.length }],
+      nextText,
     )
     const nextBound = [...shifted, { start, length: token.length, id: entry.id, name: entry.name }]
     boundMentionsRef.current = nextBound
@@ -418,7 +436,7 @@ export function Composer({
     valueRef.current = nextText
     setMentionOpen(false)
     setMentionQuery("")
-    editor?.setMarkdown(nextText, start + token.length + 1)
+    editor?.setMarkdown(nextText, start + inserted.length)
     editor?.focus()
   }
 
@@ -551,6 +569,7 @@ export function Composer({
               defaultValue={activeValue}
               autoFocus={autoFocus}
               onChange={change}
+              onDocChange={handleDocChange}
               onMention={(query) => {
                 if (query !== null) clearBlurTimer()
                 setMentionQuery(query ?? "")

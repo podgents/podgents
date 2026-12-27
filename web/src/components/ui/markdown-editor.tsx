@@ -9,12 +9,18 @@ import { clipboardFiles } from "@/lib/clipboard"
 import { markdownLivePreview } from "@/lib/markdownLivePreview"
 import { extractSlashQuery } from "@/lib/slashMenu"
 
+export interface MarkdownTextChange {
+  fromA: number
+  toA: number
+  fromB: number
+  toB: number
+}
 export interface MarkdownEditorHandle {
   focus: () => void; view: () => EditorView | null; getMarkdown: () => string; setMarkdown: (next: string, caret?: number) => void
   insertText: (text: string) => void; clear: () => void; selection: () => { start: number; end: number }; textBeforeCaret: () => string
 }
 export interface MarkdownEditorProps {
-  value: string; onChange: (next: string) => void; ariaLabel?: string; placeholder?: string; autoFocus?: boolean
+  value: string; onChange: (next: string) => void; onDocChange?: (next: string, changes: readonly MarkdownTextChange[]) => void; ariaLabel?: string; placeholder?: string; autoFocus?: boolean
   disabled?: boolean; onSubmit?: () => void; onMention?: (query: string | null) => void; onSlash?: (query: string | null) => void
   onPasteFiles?: (files: File[]) => void; onBlur?: () => void; extensions?: Extension; style?: CSSProperties
   className?: string; spellCheck?: boolean; id?: string; maxLength?: number
@@ -35,11 +41,11 @@ const lengthLimit = (max: number): Extension => EditorState.transactionFilter.of
 })
 
 export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(props, ref) {
-  const { value, onChange, ariaLabel, placeholder, autoFocus = false, disabled = false, onSubmit, onMention, onSlash, onPasteFiles, onBlur, extensions, style, className, spellCheck = true, id, maxLength } = props
+  const { value, onChange, onDocChange, ariaLabel, placeholder, autoFocus = false, disabled = false, onSubmit, onMention, onSlash, onPasteFiles, onBlur, extensions, style, className, spellCheck = true, id, maxLength } = props
   const hostRef = useRef<HTMLDivElement | null>(null); const viewRef = useRef<EditorView | null>(null)
   const editableRef = useRef(new Compartment()); const extrasRef = useRef(new Compartment())
-  const latest = useRef({ value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit })
-  latest.current = { value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit }
+  const latest = useRef({ value, onChange, onDocChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit })
+  latest.current = { value, onChange, onDocChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit }
 
   useEffect(() => {
     const host = hostRef.current; if (!host) return
@@ -54,7 +60,17 @@ export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, Mar
           EditorView.contentAttributes.of({ "aria-label": ariaLabel ?? "", "aria-multiline": "true", spellcheck: String(spellCheck), ...(id ? { id } : {}) }),
           EditorView.updateListener.of((u) => {
             const cb = latest.current
-            if (u.docChanged) cb.onChange(u.state.doc.toString())
+            if (u.docChanged) {
+              const docText = u.state.doc.toString()
+              if (cb.onDocChange) {
+                const ranges: MarkdownTextChange[] = []
+                u.changes.iterChanges((fromA, toA, fromB, toB) => {
+                  ranges.push({ fromA, toA, fromB, toB })
+                })
+                cb.onDocChange(docText, ranges)
+              }
+              cb.onChange(docText)
+            }
             if ((!cb.onMention && !cb.onSlash) || (!u.docChanged && !u.selectionSet)) return
             const before = u.state.doc.sliceString(0, u.state.selection.main.head)
             const m = cb.onMention ? MENTION_TAIL.exec(before) : null

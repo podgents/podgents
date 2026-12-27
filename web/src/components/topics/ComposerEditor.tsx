@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, 
 
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
 import { cn } from "@/lib/cn";
-import { MarkdownEditor, type MarkdownEditorHandle } from "@/components/ui/markdown-editor";
+import { MarkdownEditor, type MarkdownEditorHandle, type MarkdownTextChange } from "@/components/ui/markdown-editor";
 import { attachmentChips, attachmentRef, attachmentRefs } from "./composerAttachments";
 
 export interface ComposerEditorHandle {
@@ -23,6 +23,8 @@ export interface ComposerEditorHandle {
 export interface ComposerEditorProps {
   /** Document content changed, as Markdown. */
   onChange: (markdown: string) => void;
+  /** Optional change notification with exact CodeMirror change ranges (runs before `onChange`). */
+  onDocChange?: (markdown: string, changes: readonly MarkdownTextChange[]) => void;
   /** Query while typing `@`; null means no longer in a mention input. */
   onMention: (query: string | null) => void;
   /** Query while typing `/`; null means no longer in a slash command input. */
@@ -64,6 +66,7 @@ function identity(item: DraftAttachment): string {
 export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(function ComposerEditor(
   {
     onChange,
+    onDocChange,
     onMention,
     onSlash,
     onSubmit,
@@ -151,7 +154,10 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         setValue(markdown);
         editorRef.current?.setMarkdown(markdown, caret);
       },
-      clear: () => editorRef.current?.clear(),
+      clear: () => {
+        setValue("");
+        editorRef.current?.clear();
+      },
       textBeforeCaret: () => editorRef.current?.textBeforeCaret() ?? "",
       selection: () => {
         const range = editorRef.current?.selection();
@@ -172,6 +178,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         ref={editorRef}
         value={value}
         onChange={change}
+        onDocChange={onDocChange}
         onMention={onMention}
         onSlash={onSlash}
         onSubmit={onSubmit}

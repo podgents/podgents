@@ -11,6 +11,7 @@ import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { TopicCardComposer } from "@/components/topics/card/TopicCardComposer";
 import { TopicCardHeader } from "@/components/topics/card/TopicCardHeader";
 import { TopicConversationHeader } from "@/components/topics/conversation/TopicConversationHeader";
+import { useTopicPaneActions } from "@/components/topics/conversation/useTopicPaneActions";
 import { buildDirectory } from "@/components/topics/directory";
 import { extractComposerMentions, hasComposerMention, shiftBoundMentions } from "@/components/topics/mentionParser";
 import { CodeBlockCopyButton } from "@/components/ui/code-block";
@@ -31,6 +32,7 @@ import {
   clearAllDrafts,
   draftAttachmentsOf,
   readDraft,
+  scopedDraftKey,
   writeDraft,
 } from "@/lib/composerDraft";
 import { ApiFailure } from "@/lib/errors";
@@ -376,6 +378,136 @@ describe("Draft isolation and local attachment recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "重选" }));
     expect(onRemove).toHaveBeenCalledWith("draft-old");
   });
+
+  it("isolates parent attachment draft and withdrawn restore request across topic loading unmount/remount and late async callbacks", async () => {
+    let resolveLateUpload: ((v: { id: string; name: string; content_type: string; size_bytes: number }) => void) | null = null;
+    let resolveLateWithdraw: (() => void) | null = null;
+    const withdrawSpy = vi.fn<() => Promise<unknown>>();
+    const topicA = makeTopic({ id: "topic-a", title: "A", participants: [] });
+    const topicB = makeTopic({ id: "topic-b", title: "B", participants: [] });
+    const dirA = buildDirectory(topicA, [], []);
+    const dirB = buildDirectory(topicB, [], []);
+
+    function SplitPaneHarness({ topicId, loading }: { topicId: string; loading: boolean }) {
+      const topic = loading ? null : (topicId === "topic-a" ? topicA : topicB);
+      const draftScope = { userId: "u1", workspaceId: TEST_CONFIG.workspaceId };
+      const draftKey = scopedDraftKey(topicId, draftScope);
+      const attachmentDraft = useAttachmentDraft(TEST_CONFIG, draftKey);
+      const conversationStub = {
+        topic,
+        messages: [],
+        workItems: [],
+        runs: [],
+        operations: [],
+        loading,
+        failure: null,
+        hasEarlier: false,
+        loadingEarlier: false,
+        presence: new Map(),
+        actions: {
+          send: vi.fn().mockResolvedValue(makeMessage({ id: "m-sent" })),
+          withdraw: withdrawSpy,
+          submitInteraction: vi.fn(),
+          decide: vi.fn(),
+          sync: vi.fn(),
+          refreshOperations: vi.fn(),
+          loadEarlier: vi.fn(),
+          loadUntilSequence: vi.fn(),
+        },
+      } as unknown as Parameters<typeof useTopicPaneActions>[0]["conversation"];
+      const decisionsStub = { reload: vi.fn() } as unknown as Parameters<typeof useTopicPaneActions>[0]["topicDecisions"];
+      const actions = useTopicPaneActions({
+        config: TEST_CONFIG,
+        draftKey,
+        topic,
+        activeRuns: [],
+        workStates: [],
+        conversation: conversationStub,
+        attachmentDraft,
+        topicDecisions: decisionsStub,
+      });
+
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => void actions.withdrawUserMessage(makeMessage({ id: "m-a", topic_id: topicId, body: "A 的撤回正文" }))}
+          >
+            撤回测试
+          </button>
+          {topic ? (
+            <Composer
+              directory={topic.id === "topic-a" ? dirA : dirB}
+              presence={new Map()}
+              sending={actions.sending}
+              failure={actions.sendError}
+              attachments={attachmentDraft.items}
+              onUpload={attachmentDraft.upload}
+              onRetryAttachment={attachmentDraft.retry}
+              onRemoveAttachment={attachmentDraft.remove}
+              onRestoreAttachments={attachmentDraft.restore}
+              onSend={actions.send}
+              onOpenSubtopic={noop}
+              draftId={topic.id}
+              draftScope={draftScope}
+              restoreDraftRequest={actions.restoreDraftRequest}
+            />
+          ) : (
+            <div data-testid="loading-pane">loading</div>
+          )}
+        </div>
+      );
+    }
+
+    // 1. In topic A: upload an unsent attachment AND withdraw a message.
+    apiMocks.uploadFile.mockResolvedValueOnce({ id: "file-from-a", name: "from-a.txt", content_type: "text/plain", size_bytes: 1 });
+    withdrawSpy.mockResolvedValueOnce(null);
+    const view = renderZh(<SplitPaneHarness topicId="topic-a" loading={false} />);
+    const fileA = new File(["a"], "from-a.txt", { type: "text/plain" });
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [fileA] } });
+    await waitFor(() => expect(screen.getByText("from-a.txt")).toBeInTheDocument());
+
+    // Clear editor text so withdraw restores into empty composer, then withdraw in topic A.
+    const editorA = screen.getByRole("textbox");
+    act(() => {
+      editorOf(editorA).dispatch({ changes: { from: 0, to: editorOf(editorA).state.doc.length, insert: "" } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "撤回测试" }));
+    await waitFor(() => expect(editorText(editorA)).toBe("A 的撤回正文"));
+
+    // 2. Switch to empty topic B through a loading state (Composer unmounts during loading, then mounts fresh).
+    view.rerender(<SplitPaneHarness topicId="topic-b" loading={true} />);
+    expect(screen.getByTestId("loading-pane")).toBeInTheDocument();
+    view.rerender(<SplitPaneHarness topicId="topic-b" loading={false} />);
+    const editorB = screen.getByRole("textbox");
+    expect(editorText(editorB)).toBe("");
+    expect(screen.queryByText("from-a.txt")).not.toBeInTheDocument();
+    expect(readDraft("topic-b", { userId: "u1", workspaceId: TEST_CONFIG.workspaceId })).toBe("");
+
+    // 3. Switch back to A, start an in-flight upload and in-flight withdraw, then switch to B before either finishes.
+    view.rerender(<SplitPaneHarness topicId="topic-a" loading={false} />);
+    apiMocks.uploadFile.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveLateUpload = resolve; }),
+    );
+    withdrawSpy.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveLateWithdraw = () => resolve(null); }),
+    );
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["late"], "late-a.txt", { type: "text/plain" })] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "撤回测试" }));
+
+    view.rerender(<SplitPaneHarness topicId="topic-b" loading={true} />);
+    view.rerender(<SplitPaneHarness topicId="topic-b" loading={false} />);
+    await act(async () => {
+      resolveLateUpload?.({ id: "file-late-a", name: "late-a.txt", content_type: "text/plain", size_bytes: 4 });
+      resolveLateWithdraw?.();
+      await Promise.resolve();
+    });
+    expect(editorText(screen.getByRole("textbox"))).toBe("");
+    expect(screen.queryByText("late-a.txt")).not.toBeInTheDocument();
+    expect(readDraft("topic-b", { userId: "u1", workspaceId: TEST_CONFIG.workspaceId })).toBe("");
+  });
 });
 
 describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeunload", () => {
@@ -425,6 +557,13 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
         { start: 6, length: 5, id: "a-alex", name: "Alex" },
       ]),
     ).toEqual(["u-alex", "a-alex"]);
+    // Inline code containing emoji (surrogate pair) must preserve UTF-16 offsets for subsequent bound mentions.
+    const emojiPrefix = "`😀` ";
+    expect(
+      extractComposerMentions(`${emojiPrefix}@Alex 请看`, participants, [
+        { start: emojiPrefix.length, length: 5, id: "a-alex", name: "Alex" },
+      ]),
+    ).toEqual(["a-alex"]);
     expect(
       shiftBoundMentions([{ start: 0, length: 7, id: "a-short", name: "Gemini" }], "@Gemini ", "前缀 @Gemini "),
     ).toEqual([{ start: 3, length: 7, id: "a-short", name: "Gemini" }]);
@@ -472,7 +611,7 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
     typeInto(editor, "Neon 请看");
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Gemini Neon 请看", ["a-short"]));
-    await waitFor(() => expect(editorText(editor)).toBe(""));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeDisabled());
 
     // 2. Pick both duplicate-name participants `Alex` (user + agent) -> must send both IDs.
     onSend.mockClear();
@@ -482,6 +621,29 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
     fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
     fireEvent.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Alex @Alex ", ["u-alex", "a-alex"]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeDisabled());
+
+    // 3. Pick user `Alex` then agent `Alex`, delete the FIRST `@Alex ` via CodeMirror change -> must send ONLY agent ID.
+    onSend.mockClear();
+    typeInto(editor, "@");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[0]!);
+    typeInto(editor, "@");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
+    expect(editorText(editor)).toBe("@Alex @Alex ");
+    act(() => {
+      editorOf(editor).dispatch({ changes: { from: 0, to: 6, insert: "" } });
+    });
+    expect(editorText(editor)).toBe("@Alex ");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("@Alex ", ["a-alex"]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeDisabled());
+
+    // 4. Inline code with emoji before picking the second duplicate-name participant -> UTF-16 offset must stay aligned.
+    onSend.mockClear();
+    typeInto(editor, "`😀` @");
+    fireEvent.mouseDown(within(screen.getByRole("listbox")).getAllByRole("option")[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("`😀` @Alex ", ["a-alex"]));
   });
 
   it("ignores Enter while IME is composing (isComposing and Safari keyCode 229) across inputs", () => {

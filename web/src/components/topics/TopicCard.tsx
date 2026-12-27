@@ -9,6 +9,7 @@ import {
 import { Upload } from "lucide-react";
 
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { scopedDraftKey } from "@/lib/composerDraft";
 import { useSpotlight } from "@/hooks/useMotion";
 import { cn } from "@/lib/cn";
 import type { Message, Operation, Run, TopicStatus } from "@/lib/conversation";
@@ -48,7 +49,8 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const { t } = useI18n();
   const { spotlightStyle, onMouseMove, onMouseLeave } = useSpotlight();
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
+  const draftScope = { userId: currentUserId, workspaceId: config.workspaceId };
+  const attachmentDraft = useAttachmentDraft(config, scopedDraftKey(listTopic.id, draftScope));
 
   const vm = useTopicCardViewModel({
     listTopic,
@@ -66,7 +68,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
     slotRef,
   });
 
-  const draftScope = { userId: currentUserId, workspaceId: config.workspaceId };
   const sendingRef = useRef(false);
   const composerState = useTopicCardComposerState({
     topicId: vm.topic.id,

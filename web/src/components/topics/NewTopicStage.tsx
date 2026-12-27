@@ -83,9 +83,9 @@ export function NewTopicStage({
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
   const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
   const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const attachmentDraft = useAttachmentDraft(config, draftKey);
   const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey);
   const [first, setFirst] = useState(() => readDraft(NEW_TOPIC_DRAFT, draftScope));
   const editorRef = useRef<ComposerEditorHandle | null>(null);

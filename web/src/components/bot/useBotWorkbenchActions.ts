@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/toast";
 import { catalogKey } from "@/hooks/useCatalog";
@@ -46,6 +46,7 @@ export interface BotWorkbenchConversationActions {
 
 export interface UseBotWorkbenchActionsOptions {
   config: ClientConfig;
+  draftKey: string;
   workspaceId: string;
   agentId: string;
   isDrawer: boolean;
@@ -70,6 +71,7 @@ export interface UseBotWorkbenchActionsOptions {
 /** Provides stable callbacks and busy/error state for Bot lifecycle and home-conversation actions. */
 export function useBotWorkbenchActions({
   config,
+  draftKey,
   workspaceId,
   agentId,
   isDrawer,
@@ -96,14 +98,24 @@ export function useBotWorkbenchActions({
   const [enabling, setEnabling] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [waking, setWaking] = useState(false);
+  const activeDraftKeyRef = useRef(draftKey);
+  activeDraftKeyRef.current = draftKey;
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendErrorState, setSendErrorState] = useState<{ draftKey: string; message: string } | null>(null);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
+  const [restoreDraftState, setRestoreDraftState] = useState<{ text: string; seq: number; draftKey: string } | null>(null);
+
+  useEffect(() => {
+    setSendErrorState(null);
+    setRestoreDraftState(null);
+  }, [draftKey]);
+
+  const sendError = sendErrorState?.draftKey === draftKey ? sendErrorState.message : null;
+  const restoreDraftRequest = restoreDraftState?.draftKey === draftKey ? restoreDraftState : null;
 
   const localizeFailure = useCallback(
     (error: unknown, fallbackKey = "error.internal_error") => {
@@ -237,23 +249,28 @@ export function useBotWorkbenchActions({
 
   const send = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+      const targetKey = activeDraftKeyRef.current;
       setSending(true);
-      setSendError(null);
+      setSendErrorState(null);
       try {
         await conversationActions.send(text, {
           mentions,
           clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
           deliveryMode,
         });
-        resetAttachments();
-        if (deliveryMode === "interrupt") {
-          void conversationActions.sync("delta");
+        if (activeDraftKeyRef.current === targetKey) {
+          resetAttachments();
+          if (deliveryMode === "interrupt") {
+            void conversationActions.sync("delta");
+          }
         }
         reloadBot();
         invalidateAgentCaches();
         return true;
       } catch (error) {
-        setSendError(localizeFailure(error, "chat.sendFailed"));
+        if (activeDraftKeyRef.current === targetKey) {
+          setSendErrorState({ draftKey: targetKey, message: localizeFailure(error, "chat.sendFailed") });
+        }
         return false;
       } finally {
         setSending(false);
@@ -265,18 +282,25 @@ export function useBotWorkbenchActions({
   const withdrawUserMessage = useCallback(
     async (message: Message) => {
       if (withdrawingMessageId) return;
+      const targetKey = activeDraftKeyRef.current;
       setWithdrawingMessageId(message.id);
       try {
         await conversationActions.withdraw(message.id);
-        if (message.body?.trim()) {
-          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+        if (activeDraftKeyRef.current === targetKey && message.body?.trim()) {
+          setRestoreDraftState((prev) => ({
+            text: message.body ?? "",
+            seq: (prev?.seq ?? 0) + 1,
+            draftKey: targetKey,
+          }));
         }
         reloadBot();
       } catch (error) {
         toast({ message: localizeFailure(error, "chat.delivery.withdrawFailed") });
-        void conversationActions.sync("delta");
+        if (activeDraftKeyRef.current === targetKey) {
+          void conversationActions.sync("delta");
+        }
       } finally {
-        setWithdrawingMessageId(null);
+        setWithdrawingMessageId((cur) => (cur === message.id ? null : cur));
       }
     },
     [conversationActions, localizeFailure, reloadBot, toast, withdrawingMessageId],
@@ -359,7 +383,7 @@ export function useBotWorkbenchActions({
   );
 
   const resetActionErrors = useCallback(() => {
-    setSendError(null);
+    setSendErrorState(null);
     setDecideError(null);
   }, []);
 

@@ -28,7 +28,7 @@ export interface TopicCardComposerProps {
   sendError: string | null;
   activeRunCount: number;
   attachments: DraftAttachment[];
-  restoreDraftRequest: { text: string; seq: number } | null;
+  restoreDraftRequest: { text: string; seq: number; draftKey?: string } | null;
   quickReplyAriaLabel?: string;
   sendAriaLabel?: string;
   onQuickDraftChange: (value: string) => void;
