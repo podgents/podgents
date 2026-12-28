@@ -361,6 +361,8 @@ describe("ConversationPage cards, drawer, split header, archive, return, and new
       { afterSequence: 14, toSequence: 39, limit: 25 },
     ]);
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
     expect(screen.getByText("1/2")).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Enter" });
     await screen.findByText("2/2");

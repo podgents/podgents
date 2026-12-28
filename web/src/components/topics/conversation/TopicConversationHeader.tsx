@@ -18,6 +18,7 @@ import type { Run, Topic, TopicStatus } from "@/lib/conversation";
 type TopicParticipant = Topic["participants"][number];
 import { entityHref } from "@/lib/entityRoutes";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import type { PresenceEntry, PresenceState } from "@/lib/presence";
 import type { SearchNavigation } from "@/hooks/useTopicMessageSearch";
 import { TopicSearchBar } from "./TopicSearchBar";
@@ -205,6 +206,7 @@ export const TopicConversationHeader = memo(function TopicConversationHeader({
             aria-label={t("topic.rename")}
             onChange={(event) => onTitleDraftChange(event.target.value)}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 onCommitTitle();

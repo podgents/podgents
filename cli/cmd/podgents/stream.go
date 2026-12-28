@@ -18,7 +18,25 @@ import (
 
 // Streaming and log-reading command handlers (event watch/list, app/pod/build/run logs).
 
-var errStreamClosed = errors.New("event stream closed")
+const (
+	eventWatchInitialBackoff = time.Second
+	eventWatchMaxBackoff     = 30 * time.Second
+)
+
+var (
+	errStreamClosed = errors.New("event stream closed")
+	streamSleep     = time.Sleep
+)
+
+func nextEventWatchBackoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return eventWatchInitialBackoff
+	}
+	if current >= eventWatchMaxBackoff/2 {
+		return eventWatchMaxBackoff
+	}
+	return current * 2
+}
 
 func runEventList(inv *invocation) int {
 	ws, err := inv.ws()
@@ -80,13 +98,17 @@ func runEventWatch(inv *invocation) int {
 	if inv.flags.Changed("timeout") {
 		idle = inv.timeout()
 	}
-	backoff, attempts, emitted := time.Second, 0, 0
+	backoff, attempts, emitted := eventWatchInitialBackoff, 0, 0
 	for {
-		next, frames, err := inv.watchOnce(ws, after, idle)
+		next, frames, connected, err := inv.watchOnce(ws, after, idle)
 		emitted += frames
 		after = max(after, next)
+		if connected {
+			backoff = eventWatchInitialBackoff
+		}
 		if err == nil {
 			attempts = 0
+			backoff = eventWatchInitialBackoff
 			continue
 		}
 		if errors.Is(err, errStreamClosed) {
@@ -106,8 +128,8 @@ func runEventWatch(inv *invocation) int {
 		}
 		attempts++
 		fmt.Fprintf(inv.stderr, "podgents: 事件流中断（%v），%s 后第 %d 次重连\n", err, backoff, attempts)
-		time.Sleep(backoff)
-		backoff *= 2
+		streamSleep(backoff)
+		backoff = nextEventWatchBackoff(backoff)
 	}
 }
 
@@ -159,7 +181,7 @@ func readSSE(body io.Reader, idle time.Duration, cancel context.CancelFunc, hand
 	}
 }
 
-func (inv *invocation) watchOnce(ws string, after int64, idle time.Duration) (int64, int, error) {
+func (inv *invocation) watchOnce(ws string, after int64, idle time.Duration) (int64, int, bool, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	req := cli.Request{Method: http.MethodGet, Path: "/api/v1/workspaces/" + url.PathEscape(ws) + "/events/stream", Accept: "text/event-stream"}
@@ -168,7 +190,7 @@ func (inv *invocation) watchOnce(ws string, after int64, idle time.Duration) (in
 	}
 	resp, err := inv.client().WithNoTimeout().DoStream(ctx, req)
 	if err != nil {
-		return after, 0, err
+		return after, 0, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	last, frames := after, 0
@@ -200,9 +222,9 @@ func (inv *invocation) watchOnce(ws string, after int64, idle time.Duration) (in
 		return false, nil
 	})
 	if err != nil && errors.Is(ctx.Err(), context.Canceled) {
-		return last, frames, fmt.Errorf("idle timeout after %s", idle)
+		return last, frames, true, fmt.Errorf("idle timeout after %s", idle)
 	}
-	return last, frames, err
+	return last, frames, true, err
 }
 
 func (inv *invocation) emitStream(payload map[string]any) {

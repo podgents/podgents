@@ -21,36 +21,12 @@ import {
   type BotWebhookWithSecret,
 } from "@/lib/bot";
 import type { Agent } from "@/lib/catalog";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 
 const DEFAULT_SLOT = "__default__";
-
-export async function copyToClipboard(text: string): Promise<boolean> {
-  if (!text) return false;
-  try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* Fall through to textarea copy fallback. */
-  }
-  if (typeof document === "undefined") return false;
-  const node = document.createElement("textarea");
-  node.value = text;
-  node.setAttribute("readonly", "");
-  node.style.position = "fixed";
-  node.style.opacity = "0";
-  document.body.appendChild(node);
-  node.select();
-  try {
-    return document.execCommand("copy");
-  } finally {
-    document.body.removeChild(node);
-  }
-}
 
 export function resolveWebhookUrl(config: ClientConfig, webhook: Pick<BotWebhook, "webhook_url" | "ingest_path">): string {
   const raw = webhook.webhook_url || webhook.ingest_path || "";
@@ -139,8 +115,11 @@ export function BotWebhookDialog({
   }, [open, editing, revealed]);
 
   const handleCopy = async (kind: "url" | "secret", value: string) => {
-    const ok = await copyToClipboard(value);
-    if (!ok) return;
+    const ok = await copyTextToClipboard(value);
+    if (!ok) {
+      toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
+    }
     setCopiedField(kind);
     toast({ message: t("bot.webhooks.copied") });
     window.setTimeout(() => {

@@ -10,6 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { useMonitoringLabels } from "@/hooks/useMonitoringPanelQuery";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import type { MessageKey } from "@/lib/messages";
 import type { MetricLabelFacet } from "@/lib/monitoring";
 import {
@@ -131,7 +132,7 @@ function LabelFilterBody({ facets, labels, onChange }: { facets: MetricLabelFace
   return (
     <div className="flex flex-col gap-2 p-2">
       <div className="flex items-center gap-1.5">
-        <Input value={expr} onChange={(e) => setExpr(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(); } }} placeholder={t("monitoring.filter.labelPlaceholder")} className="h-7 flex-1 font-mono text-tiny" />
+        <Input value={expr} onChange={(e) => setExpr(e.target.value)} onKeyDown={(e) => { if (isImeComposing(e)) return; if (e.key === "Enter") { e.preventDefault(); commit(); } }} placeholder={t("monitoring.filter.labelPlaceholder")} className="h-7 flex-1 font-mono text-tiny" />
         <Button type="button" size="icon-xs" variant="outline" disabled={!expr.trim()} aria-label={t("monitoring.filter.addLabel")} onClick={commit}><Plus className="h-3 w-3" aria-hidden="true" /></Button>
       </div>
       {allKeys.length > 0 ? <>

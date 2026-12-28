@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { CloseBehaviorController, type ClosableMainWindow } from "../src/close-behavior";
@@ -85,5 +87,34 @@ describe("CloseBehaviorController", () => {
     expect(fake.hide).not.toHaveBeenCalled();
     expect(controller.shouldQuitOnMainWindowClosed()).toBe(true);
     expect(controller.shouldQuitOnAllWindowsClosed()).toBe(true);
+  });
+
+  it("falls back to closing and quitting for the current session when tray startup fails without overwriting saved state", () => {
+    const onPersist = vi.fn();
+    const controller = new CloseBehaviorController({
+      platform: "linux",
+      initialCloseToBackground: true,
+      onPersist,
+    });
+
+    controller.setTrayAvailable(false);
+    expect(onPersist).not.toHaveBeenCalled();
+    expect(controller.isCloseToBackground()).toBe(true);
+
+    const event = { preventDefault: vi.fn() };
+    const fake = createFakeWindow();
+    expect(controller.handleMainWindowClose(event, fake.window)).toBe("close");
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(fake.hide).not.toHaveBeenCalled();
+    expect(controller.shouldQuitOnMainWindowClosed()).toBe(true);
+    expect(controller.shouldQuitOnAllWindowsClosed()).toBe(true);
+  });
+
+  it("keeps a single native before-quit-for-update listener in main.ts without duplicating it in updater.ts", () => {
+    const mainSource = fs.readFileSync(path.resolve(__dirname, "../src/main.ts"), "utf8");
+    const updaterSource = fs.readFileSync(path.resolve(__dirname, "../src/updater.ts"), "utf8");
+
+    expect(mainSource.match(/electronAutoUpdater\.on\("before-quit-for-update"/g)).toHaveLength(1);
+    expect(updaterSource).not.toContain("before-quit-for-update");
   });
 });

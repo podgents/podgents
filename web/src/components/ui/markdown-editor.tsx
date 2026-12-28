@@ -9,12 +9,18 @@ import { clipboardFiles } from "@/lib/clipboard"
 import { markdownLivePreview } from "@/lib/markdownLivePreview"
 import { extractSlashQuery } from "@/lib/slashMenu"
 
+export interface MarkdownTextChange {
+  fromA: number
+  toA: number
+  fromB: number
+  toB: number
+}
 export interface MarkdownEditorHandle {
   focus: () => void; view: () => EditorView | null; getMarkdown: () => string; setMarkdown: (next: string, caret?: number) => void
   insertText: (text: string) => void; clear: () => void; selection: () => { start: number; end: number }; textBeforeCaret: () => string
 }
 export interface MarkdownEditorProps {
-  value: string; onChange: (next: string) => void; ariaLabel?: string; placeholder?: string; autoFocus?: boolean
+  value: string; onChange: (next: string) => void; onDocChange?: (next: string, changes: readonly MarkdownTextChange[]) => void; ariaLabel?: string; placeholder?: string; autoFocus?: boolean
   disabled?: boolean; onSubmit?: () => void; onMention?: (query: string | null) => void; onSlash?: (query: string | null) => void
   onPasteFiles?: (files: File[]) => void; onBlur?: () => void; extensions?: Extension; style?: CSSProperties
   className?: string; spellCheck?: boolean; id?: string; maxLength?: number
@@ -25,7 +31,7 @@ const THEME = EditorView.theme({
   ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflowY: "auto", maxHeight: "var(--md-max-h, 46dvh)" },
   ".cm-content": { padding: "0", caretColor: "var(--ink)", fontFamily: "inherit" }, ".cm-line": { padding: "0" },
 })
-const MENTION_TAIL = /@([\p{L}\p{N}_.-]*)$/u
+const MENTION_TAIL = /(?:^|[^A-Za-z0-9_])@([\p{L}\p{N}_.-]*)$/u
 const lengthLimit = (max: number): Extension => EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || tr.newDoc.length <= max) return tr
   let count = 0; let only = { from: 0, to: 0, insert: "" }
@@ -35,11 +41,11 @@ const lengthLimit = (max: number): Extension => EditorState.transactionFilter.of
 })
 
 export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(function MarkdownEditor(props, ref) {
-  const { value, onChange, ariaLabel, placeholder, autoFocus = false, disabled = false, onSubmit, onMention, onSlash, onPasteFiles, onBlur, extensions, style, className, spellCheck = true, id, maxLength } = props
+  const { value, onChange, onDocChange, ariaLabel, placeholder, autoFocus = false, disabled = false, onSubmit, onMention, onSlash, onPasteFiles, onBlur, extensions, style, className, spellCheck = true, id, maxLength } = props
   const hostRef = useRef<HTMLDivElement | null>(null); const viewRef = useRef<EditorView | null>(null)
   const editableRef = useRef(new Compartment()); const extrasRef = useRef(new Compartment())
-  const latest = useRef({ value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit })
-  latest.current = { value, onChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit }
+  const latest = useRef({ value, onChange, onDocChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit })
+  latest.current = { value, onChange, onDocChange, onMention, onSlash, onPasteFiles, onBlur, onSubmit }
 
   useEffect(() => {
     const host = hostRef.current; if (!host) return
@@ -54,7 +60,17 @@ export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, Mar
           EditorView.contentAttributes.of({ "aria-label": ariaLabel ?? "", "aria-multiline": "true", spellcheck: String(spellCheck), ...(id ? { id } : {}) }),
           EditorView.updateListener.of((u) => {
             const cb = latest.current
-            if (u.docChanged) cb.onChange(u.state.doc.toString())
+            if (u.docChanged) {
+              const docText = u.state.doc.toString()
+              if (cb.onDocChange) {
+                const ranges: MarkdownTextChange[] = []
+                u.changes.iterChanges((fromA, toA, fromB, toB) => {
+                  ranges.push({ fromA, toA, fromB, toB })
+                })
+                cb.onDocChange(docText, ranges)
+              }
+              cb.onChange(docText)
+            }
             if ((!cb.onMention && !cb.onSlash) || (!u.docChanged && !u.selectionSet)) return
             const before = u.state.doc.sliceString(0, u.state.selection.main.head)
             const m = cb.onMention ? MENTION_TAIL.exec(before) : null
@@ -84,7 +100,18 @@ export const MarkdownEditor = /*#__PURE__*/ forwardRef<MarkdownEditorHandle, Mar
 
   useImperativeHandle(ref, () => ({
     focus: () => viewRef.current?.focus(), view: () => viewRef.current, getMarkdown: () => viewRef.current?.state.doc.toString() ?? latest.current.value,
-    setMarkdown: (next, caret) => { const v = viewRef.current; if (v) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: next }, selection: { anchor: caret ?? Math.min(next.length, v.state.selection.main.head) } }) },
+    setMarkdown: (next, caret) => {
+      const v = viewRef.current; if (!v) return
+      const cur = v.state.doc.toString()
+      const anchor = caret ?? Math.min(next.length, v.state.selection.main.head)
+      if (cur === next) {
+        if (v.state.selection.main.head !== anchor || v.state.selection.main.anchor !== anchor) v.dispatch({ selection: { anchor } })
+        return
+      }
+      let pre = 0; while (pre < cur.length && pre < next.length && cur[pre] === next[pre]) pre += 1
+      let suf = 0; while (suf < cur.length - pre && suf < next.length - pre && cur[cur.length - 1 - suf] === next[next.length - 1 - suf]) suf += 1
+      v.dispatch({ changes: { from: pre, to: cur.length - suf, insert: next.slice(pre, next.length - suf) }, selection: { anchor } })
+    },
     insertText: (text) => { const v = viewRef.current; if (v) { v.dispatch(v.state.replaceSelection(text)); v.focus() } },
     clear: () => { const v = viewRef.current; if (v?.state.doc.length) v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: "" } }) },
     selection: () => { const r = viewRef.current?.state.selection.main; return { start: r?.from ?? 0, end: r?.to ?? 0 } },

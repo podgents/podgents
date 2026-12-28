@@ -22,7 +22,8 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { triggerLabel } from "@/components/automations/TriggerPopover";
 import { BotRoutineDialog } from "@/components/bot/BotRoutineDialog";
 import { BotWatcherDialog } from "@/components/bot/BotWatcherDialog";
-import { BotWebhookDialog, copyToClipboard, resolveWebhookUrl } from "@/components/bot/BotWebhookDialog";
+import { BotWebhookDialog, resolveWebhookUrl } from "@/components/bot/BotWebhookDialog";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { ConfirmDialog } from "@/components/settings/shared";
 import { Button } from "@/components/ui/button";
 import {
@@ -303,8 +304,11 @@ export function BotRoutinesTab({
   const copyWebhookUrl = async (webhook: BotWebhook) => {
     const fullUrl = resolveWebhookUrl(config, webhook);
     if (!fullUrl) return;
-    const ok = await copyToClipboard(fullUrl);
-    if (!ok) return;
+    const ok = await copyTextToClipboard(fullUrl);
+    if (!ok) {
+      toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
+    }
     setCopiedWebhookId(webhook.id);
     toast({ message: t("bot.webhooks.copied") });
     window.setTimeout(() => {

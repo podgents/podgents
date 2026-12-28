@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createWorkspace as createWsReq, getSession, login as loginReq, logout as logoutReq, updateMe as updateMeReq, type ClientConfig, type LoginProvider } from "@/lib/api";
 import { ApiFailure, parseApiFailure } from "@/lib/errors";
+import { clearAllDrafts } from "@/lib/composerDraft";
 import { clearFileCache } from "@/lib/fileCache";
 import { resetSharedReads } from "@/lib/resourceCache";
 import type { ProfilePatch, Session, User, UserRole, WorkspaceSummary } from "@/lib/identity";
@@ -51,6 +52,7 @@ export function SessionProvider({ children, baseUrl = "" }: SessionProviderProps
   const signOut = useCallback(async () => {
     const token = state.token;
     writeStorage(TOKEN_KEY, null);
+    clearAllDrafts();
     setState((cur) => ({ ...cur, status: "anonymous", user: null, workspaces: [], workspace: null, token: null }));
     await clearFileCache(); resetSharedReads();
     if (token) await logoutReq({ baseUrl, token }).catch(() => undefined);

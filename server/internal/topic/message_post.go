@@ -2,7 +2,6 @@ package topic
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -164,7 +163,7 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 		if err := s.ensureMessageUnreadTx(ctx, tx, workspaceID, topicID, msg); err != nil {
 			return txOut{}, err
 		}
-		now := s.now().UTC()
+		now := s.now().UTC().Truncate(time.Microsecond)
 		batch := &pgx.Batch{}
 		batch.Queue(`
 			UPDATE topic_work_items SET state = 'cancelled', completed_at = $3
@@ -204,22 +203,18 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 }
 
 func (s *Service) loadMessageForWithdrawTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID, messageID, actorUserID string) (Message, bool, error) {
-	var (
-		withdrawnAt *time.Time
-		withdrawnBy string
-		msg         Message
-		rawMentions []string
-		rawMeta     []byte
-		rawBlocks   []byte
-	)
+	// Return only receipt metadata, including on repeated withdrawals by the author.
+	msg := Message{Mentions: []string{}, Attachments: []Attachment{}}
+	var dedupeKey string
 	err := tx.QueryRow(ctx, `
-		SELECT `+messageColumns+`, m.withdrawn_at, coalesce(m.withdrawn_by::text, '')
-		FROM topic_messages m
-		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = $3
+		SELECT id::text, topic_id::text, coalesce(round_id::text, ''), sequence,
+		       author_kind, author_id, coalesce(caused_by::text, ''), body_format, state,
+		       created_at, withdrawn_at, coalesce(withdrawn_by::text, ''), coalesce(dedupe_key, '')
+		FROM topic_messages
+		WHERE workspace_id = $1 AND topic_id = $2 AND id = $3
 		FOR UPDATE`, workspaceID, topicID, messageID).Scan(
 		&msg.ID, &msg.TopicID, &msg.RoundID, &msg.Sequence, &msg.AuthorKind,
-		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.Body, &rawMentions, &msg.State,
-		&rawMeta, &rawBlocks, &msg.CreatedAt, &withdrawnAt, &withdrawnBy,
+		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.State, &msg.CreatedAt, &msg.WithdrawnAt, &msg.WithdrawnBy, &dedupeKey,
 	)
 	if sqlkit.IsNotFound(err) {
 		return Message{}, false, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -227,29 +222,18 @@ func (s *Service) loadMessageForWithdrawTx(ctx context.Context, tx pgx.Tx, works
 	if err != nil {
 		return Message{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	msg.CreatedAt = msg.CreatedAt.UTC()
-	msg.Mentions = rawMentions
-	if msg.Mentions == nil {
-		msg.Mentions = []string{}
-	}
-	msg.Meta = sqlkit.UnmarshalJSONOr[map[string]any](rawMeta, nil)
-	if len(rawBlocks) > 0 {
-		var blocks []MessageBlock
-		if json.Unmarshal(rawBlocks, &blocks) == nil && len(blocks) > 0 {
-			msg.Blocks = blocks
-		}
-	}
-	msg.Attachments = []Attachment{}
 	if msg.AuthorKind != "user" || msg.AuthorID != actorUserID {
 		return Message{}, false, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_message_author"})
 	}
-	if withdrawnAt != nil {
-		utc := withdrawnAt.UTC()
-		msg.WithdrawnAt = &utc
-		msg.WithdrawnBy = withdrawnBy
-		return msg, true, nil
+	if id, ok := strings.CutPrefix(dedupeKey, clientMessageKeyPrefix(msg.AuthorKind, actorUserID)); ok {
+		msg.ClientMessageID = id
 	}
-	return msg, false, nil
+	msg.CreatedAt = msg.CreatedAt.UTC()
+	if msg.WithdrawnAt != nil {
+		utc := msg.WithdrawnAt.UTC()
+		msg.WithdrawnAt = &utc
+	}
+	return msg, msg.WithdrawnAt != nil, nil
 }
 
 func (s *Service) ensureMessageUnreadTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID string, msg Message) error {

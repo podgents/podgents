@@ -169,6 +169,9 @@ type Message struct {
 	WithdrawnAt  *time.Time           `json:"withdrawn_at,omitempty"`
 	WithdrawnBy  string               `json:"withdrawn_by,omitempty"`
 	CreatedAt    time.Time            `json:"created_at"`
+
+	// ClientMessageID identifies the original send on the author's withdrawal receipt.
+	ClientMessageID string `json:"client_message_id,omitempty"`
 }
 
 // Round is a discussion round with derived silence status.

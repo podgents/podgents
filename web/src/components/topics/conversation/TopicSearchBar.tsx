@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { ChevronDown, ChevronUp, CornerUpLeft, RotateCw, Search, X } from "lucide-react";
 import type { SearchNavigation } from "@/hooks/useTopicMessageSearch";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 
 interface Props {
   query: string;
@@ -24,7 +25,7 @@ export function TopicSearchBar({ query, navigation, onChange, onClose }: Props) 
         value={query}
         onChange={(event) => onChange(Array.from(event.target.value).slice(0, 200).join(""))}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeComposing(event)) return;
           if (event.key === "Escape" || event.key === "Enter") {
             event.preventDefault();
             event.stopPropagation();

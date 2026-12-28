@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, MessageSquare, QrCode, RefreshCw, Send, Unlink } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { ProviderMark } from "@/components/integrations/ProviderMark";
 import { QrCodeSvg } from "@/components/integrations/QrCodeSvg";
@@ -460,9 +461,13 @@ export function FeishuIntegrationModal({
   };
 
   const callbackDisplay = editing?.callback_url || (editing?.callback_path ? `${window.location.origin}${editing.callback_path}` : "");
-  const copyCallback = () => {
+  const copyCallback = async () => {
     if (!callbackDisplay) return;
-    void navigator.clipboard?.writeText(callbackDisplay);
+    const ok = await copyTextToClipboard(callbackDisplay);
+    if (!ok) {
+      toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
+    }
     setCopiedUrl(true);
     toast({ message: t("integrations.action.copied") });
     window.setTimeout(() => setCopiedUrl(false), 1800);

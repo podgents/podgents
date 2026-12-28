@@ -44,6 +44,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return <ToastContext.Provider value={value}>{children}<Toaster /></ToastContext.Provider>
 }
 
+export function useOptionalToast() {
+  return useContext(ToastContext)
+}
+
 export function useToast() {
   const value = useContext(ToastContext)
   if (!value) throw new Error("useToast must be used inside <ToastProvider>")

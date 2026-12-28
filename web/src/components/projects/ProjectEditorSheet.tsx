@@ -22,6 +22,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { useToast } from "@/components/ui/toast";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
+import { useBeforeUnloadGuard } from "@/hooks/useBeforeUnloadGuard";
 import { useApps } from "@/hooks/useDelivery";
 import { useWorkspaceLinks } from "@/hooks/useCatalog";
 import {
@@ -106,6 +107,7 @@ export function ProjectEditorSheet({
     avatar !== (project?.avatar ?? "") ||
     linksDirty ||
     appsDirty;
+  useBeforeUnloadGuard(open && dirty);
 
   // Drop URLs already used in this form so the same link is not added twice.
   const usedLinks = new Set(links.filter(Boolean));

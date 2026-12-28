@@ -4,6 +4,7 @@ import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
 import { cn } from "@/lib/cn";
 import { isImageAttachment } from "@/lib/attachmentRef";
+import { isLocalDraftAttachmentId } from "@/lib/composerDraft";
 
 /**
  * Attachment references inside the composer body.
@@ -76,7 +77,7 @@ class AttachmentWidget extends WidgetType {
 
   toDOM(view: EditorView): HTMLElement {
     const { item } = this;
-    const image = isImageAttachment(item);
+    const hasThumb = isImageAttachment(item) && Boolean(item.previewUrl);
     const chip = document.createElement("span");
     chip.contentEditable = "false";
     chip.dataset.draftId = item.id;
@@ -86,11 +87,11 @@ class AttachmentWidget extends WidgetType {
     chip.className = cn(
       "mx-0.5 inline-flex max-w-[240px] select-none items-center gap-1.5 rounded-md border px-1.5 py-0.5 align-middle text-tiny",
       item.status === "failed" ? "border-err-line bg-err-bg text-err" : "border-line bg-surface-2 text-ink-2",
-      image && "relative p-0.5",
+      hasThumb && "relative p-0.5",
     );
     if (item.status === "uploading") chip.setAttribute("aria-busy", "true");
 
-    if (image && item.previewUrl) {
+    if (hasThumb && item.previewUrl) {
       const preview = document.createElement("img");
       preview.src = item.previewUrl;
       preview.alt = item.name;
@@ -117,7 +118,7 @@ class AttachmentWidget extends WidgetType {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.dataset.remove = item.id;
-    remove.className = image
+    remove.className = hasThumb
       ? "absolute -end-1 -top-1 flex size-4 items-center justify-center rounded-full bg-[rgba(10,20,17,0.72)] text-white hover:bg-err"
       : "flex size-4 flex-none items-center justify-center rounded text-ink-4 hover:bg-surface-3 hover:text-ink";
     remove.innerHTML = CHIP_CLOSE;
@@ -151,12 +152,14 @@ export function attachmentChips(items: readonly DraftAttachment[], handlers: Att
 
   const build = (text: string): DecorationSet => {
     const ranges = attachmentRefs(text).map((ref) => {
+      const localDraft = isLocalDraftAttachmentId(ref.id);
       const item =
         byId.get(ref.id) ??
         ({
           id: ref.id,
           name: ref.name,
-          status: "ready",
+          status: localDraft ? "failed" : "ready",
+          ...(localDraft ? { reselectRequired: true } : {}),
           contentType: ref.image ? "image/*" : undefined,
         } as DraftAttachment);
       return Decoration.replace({ widget: new AttachmentWidget(item, ref.from, ref.to, handlers) }).range(
@@ -191,6 +194,7 @@ export function attachmentChips(items: readonly DraftAttachment[], handlers: Att
       : refs.find((ref) => ref.from === range.head || (ref.from < range.head && range.head < ref.to));
     if (!target) return false;
     view.dispatch({ changes: { from: target.from, to: target.to, insert: "" } });
+    handlers.remove(target.id);
     return true;
   };
 

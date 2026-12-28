@@ -32,6 +32,12 @@ export function useCardDeckSubtopics({
 
   const unfoldTimerRef = useRef<number | null>(null);
   const subtopicStreamCursorRef = useRef(0);
+  const streamConnKey = `${config.baseUrl}|${config.workspaceId}|${config.token}`;
+  const streamConnRef = useRef(streamConnKey);
+  if (streamConnRef.current !== streamConnKey) {
+    streamConnRef.current = streamConnKey;
+    subtopicStreamCursorRef.current = 0;
+  }
   const loadingParentsRef = useRef(new Set<string>());
 
   useEffect(() => {
@@ -95,7 +101,7 @@ export function useCardDeckSubtopics({
       }
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [stream.events, stream.cursor, activeSubtopicParentIds, subtopicsByParent, fetchSubtopicsForParent]);
+  }, [streamConnKey, stream.events, stream.cursor, activeSubtopicParentIds, subtopicsByParent, fetchSubtopicsForParent]);
 
   // Build ordered visible deck: root topics interleaved with expanded (or independently pinned) subtopics.
   const visibleDeck = useMemo(() => {

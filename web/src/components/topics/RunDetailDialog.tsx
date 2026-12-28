@@ -13,6 +13,7 @@ import { ApiFailure } from "@/lib/errors"
 import { errorReasonKey } from "@/lib/messages"
 import { useI18n } from "@/lib/i18n"
 import { latestAttemptOf, readReviewCheckpoint, reviewCheckpointScope } from "@/lib/reviewDelta"
+import { useOptionalSession } from "@/lib/session"
 import { RunDetail, type RunDetailTab } from "./RunDetail"
 
 const TOPIC_RUNS_PAGE_SIZE = 30
@@ -30,6 +31,8 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
 }) {
   const { t } = useI18n()
   const { toast } = useToast()
+  const session = useOptionalSession()
+  const draftScope = { userId: session?.user?.id, workspaceId: config.workspaceId ?? session?.workspace?.id }
   const view = useTopicRun(config, topicId, runId)
   const [stopPending, setStopPending] = useState(false)
   const [topicRuns, setTopicRuns] = useState<Run[]>([])
@@ -96,13 +99,13 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
   const quoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }) => {
       closingForQuote.current = true
-      enqueueDraftSnippet(topicId, snippet)
+      enqueueDraftSnippet(topicId, snippet, draftScope)
       toast({ message: t("run.changes.quotedToast") })
       onClose()
       // Re-focus the composer after dialog teardown completes if Radix unmounts before onCloseAutoFocus fires.
-      window.setTimeout(() => focusDraftComposer(topicId), 0)
+      window.setTimeout(() => focusDraftComposer(topicId, draftScope), 0)
     },
-    [topicId, toast, t, onClose],
+    [topicId, draftScope.userId, draftScope.workspaceId, toast, t, onClose],
   )
 
   const handleReviewed = useCallback(() => {
@@ -133,7 +136,7 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
           event.preventDefault()
           if (closingForQuote.current) {
             closingForQuote.current = false
-            focusDraftComposer(topicId)
+            focusDraftComposer(topicId, draftScope)
             return
           }
           returnFocus.current?.focus()

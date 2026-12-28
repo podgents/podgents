@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TerminalSheet } from "@/components/terminal/TerminalSheet";
 import { Button } from "@/components/ui/button";
@@ -269,8 +270,10 @@ export function DeploymentModule({
               className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-line bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink hover:border-line-2"
               onClick={() => {
                 const port = configState.data?.service_port ?? app.service_port;
-                void navigator.clipboard?.writeText(`${app.service_name}:${port}`);
-                toast({ message: `${app.service_name}:${port}` });
+                const address = `${app.service_name}:${port}`;
+                void copyTextToClipboard(address).then((ok) => {
+                  toast(ok ? { message: address } : { message: t("common.copyFailed"), tone: "error" });
+                });
               }}
             >
               <span className="truncate">{`${app.service_name}:${configState.data?.service_port ?? app.service_port}`}</span>
