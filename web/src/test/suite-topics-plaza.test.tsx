@@ -56,7 +56,7 @@ import { makeAgent, makeAttachment, makeEnvelope, makeMember, makeMessage, makeT
 import { installFetchMock, jsonResponse, mockObjectUrl, renderApp } from "./harness";
 
 const apiMocks = vi.hoisted(() => ({
-  listTopics: vi.fn(), getTopic: vi.fn(), listMessages: vi.fn(), listTopicWorkItems: vi.fn(),
+  listTopics: vi.fn(), getTopic: vi.fn(), listMessages: vi.fn(), listMessageLocations: vi.fn(), listTopicWorkItems: vi.fn(),
   listTopicRuns: vi.fn(), listTopicResources: vi.fn(), listOperations: vi.fn(), updateTopic: vi.fn(),
   postMessage: vi.fn(), createTopic: vi.fn(), startSubtopic: vi.fn(), fetchFileBlob: vi.fn(),
   createTopicDecision: vi.fn(), updateTopicDecision: vi.fn(), deleteTopicDecision: vi.fn(),
@@ -67,6 +67,7 @@ const streamState = vi.hoisted(() => ({ events: [] as EventEnvelope[], cursor: 0
 vi.mock("@/lib/conversation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/conversation")>()),
   listTopics: (...a: unknown[]) => apiMocks.listTopics(...a), getTopic: (...a: unknown[]) => apiMocks.getTopic(...a),
+  listMessageLocations: (...a: unknown[]) => apiMocks.listMessageLocations(...a),
   listMessages: (...a: unknown[]) => apiMocks.listMessages(...a), listTopicWorkItems: (...a: unknown[]) => apiMocks.listTopicWorkItems(...a),
   listTopicRuns: (...a: unknown[]) => apiMocks.listTopicRuns(...a), listTopicResources: (...a: unknown[]) => apiMocks.listTopicResources(...a),
   listOperations: (...a: unknown[]) => apiMocks.listOperations(...a), updateTopic: (...a: unknown[]) => apiMocks.updateTopic(...a),
@@ -282,6 +283,120 @@ describe("ConversationPage cards, drawer, split header, archive, return, and new
     expect(readTopicLayout("w1:u1")).toBe("cards");
   });
 
+  it.each(["submit", "event"])("locks a historical form after an interaction via %s", async (source) => {
+    writeTopicLayout("w1:u1", "split");
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const recent = makeMessage({ id: "recent", sequence: 900, body: "最新消息" });
+    const neighbor = makeMessage({ id: "neighbor", sequence: 28, body: "带上演示机" });
+    const old = makeMessage({ id: "old", sequence: 27, body: "彩排时间", blocks: [{
+      id: "signup", type: "form", title: "出席情况", submit_label: "提交报名",
+      fields: [{ name: "name", type: "text", label: "姓名", default: "沈言" }],
+    }] });
+    const interaction = {
+      id: "i", message_id: old.id, block_id: "signup", kind: "form" as const, actor_id: "u1",
+      created_at: old.created_at, updated_at: old.created_at, payload: { values: { name: "沈言" } },
+    };
+    const submitted = { ...old, interactions: [interaction] };
+    const reply = makeMessage({ id: "reply", sequence: 901, body: "已报名" });
+    installFetchMock([
+      ["/messages/old/interactions/signup/submit", { message: submitted, interaction, reply_message: reply }],
+      ["/messages/old", submitted],
+    ]);
+    apiMocks.getTopic.mockResolvedValue(makeTopic({ workspace_id: "w1", watermark: 900 }));
+    apiMocks.listMessageLocations.mockResolvedValue({ items: [old], has_more: false });
+    apiMocks.listMessages.mockImplementation(async (_config, _id, options) => ({
+      items: options.toSequence ? [old, neighbor] : [recent], has_more: false,
+    }));
+    const page = renderConv();
+    fireEvent.click(await screen.findByRole("button", { name: "话题内搜索" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "话题内搜索" }), { target: { value: "彩排" } });
+    const submit = await screen.findByRole("button", { name: "提交报名" });
+    if (source === "submit") {
+      fireEvent.click(submit);
+    } else {
+      streamState.events = [makeEnvelope({ type: "message.interacted", sequence: 1, workspaceId: "w1", subject: { message_id: old.id } })];
+      streamState.cursor = 1;
+      page.rerender(<ConvHarness />);
+    }
+    await waitFor(() => expect(document.querySelector('[data-rich-block="form"]')).toHaveAttribute("data-state", "submitted"));
+    expect(screen.queryByRole("button", { name: "提交报名" })).toBeNull();
+    expect(screen.getByText("带上演示机")).toBeInTheDocument();
+    expect(screen.queryByText("最新消息")).toBeNull();
+    expect(screen.queryByText("已报名")).toBeNull();
+    expect(apiMocks.listMessages.mock.calls.filter((call) => call[2].toSequence)).toHaveLength(1);
+  });
+
+  it("keeps search windows separate from live catch-up, reading progress and the original scroll position", async () => {
+    writeTopicLayout("w1:u1", "split");
+    vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+    const topic = makeTopic({ workspace_id: "w1", watermark: 900 });
+    const recent = makeMessage({ id: "recent", sequence: 900, body: "原阅读位置" });
+    const old = makeMessage({ id: "old", sequence: 27, body: "彩排时间" });
+    const next = makeMessage({ id: "next", sequence: 700, body: "更新彩排时间" });
+    const incoming = makeMessage({ id: "incoming", sequence: 901, body: "实时增量" });
+    const context = makeMessage({ id: "context", sequence: 28, body: "带上演示机" });
+    apiMocks.getTopic.mockImplementation(async () => ({ ...topic }));
+    apiMocks.listMessageLocations.mockResolvedValue({ items: [old, next], has_more: false });
+    apiMocks.listMessages.mockImplementation(async (_config, _id, options) => {
+      if (options.toSequence) return { items: options.toSequence < 700 ? [old, context] : [next], has_more: false };
+      return { items: options.afterSequence === 900 ? [incoming] : [recent], has_more: false };
+    });
+    const page = renderConv();
+    await screen.findByText("原阅读位置");
+    const viewport = document.querySelector<HTMLElement>(".chat-stream")!;
+    Object.defineProperties(viewport, { scrollHeight: { value: 1200 }, clientHeight: { value: 500 } });
+    viewport.scrollTo = vi.fn();
+    viewport.scrollTop = 380;
+    const rectOf = (top: number, height: number, width = 600): DOMRect =>
+      ({ top, bottom: top + height, left: 0, right: width, width, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === viewport) return rectOf(0, 500);
+      if (this.dataset.messageId === "recent") return rectOf(380 - viewport.scrollTop, 120);
+      if (this.dataset.messageId === "incoming") return rectOf(1000 - viewport.scrollTop, 120);
+      return rectOf(0, 0, 0);
+    });
+    try {
+      const read = () => JSON.parse(localStorage.getItem("podgents.topicRead.w1|u1")!).seen.t1;
+      expect(read()).toBe(900);
+      fireEvent.click(screen.getByRole("button", { name: "话题内搜索" }));
+      const input = screen.getByRole("textbox", { name: "话题内搜索" });
+      fireEvent.change(input, { target: { value: "彩排时间" } });
+      await screen.findByText("1/2");
+      expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("彩排时间");
+      expect(screen.getByText("带上演示机")).toBeInTheDocument();
+      expect(apiMocks.listMessageLocations).toHaveBeenCalledWith(CFG, "t1", "彩排时间", 0, expect.any(AbortSignal));
+      expect(apiMocks.listMessages.mock.calls.map((call) => call[2])).toEqual([
+        { afterSequence: 800, limit: 100 },
+        { afterSequence: 14, toSequence: 39, limit: 25 },
+      ]);
+      fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: "Enter" });
+      await screen.findByText("2/2");
+      expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("更新彩排时间");
+      fireEvent.click(screen.getByRole("button", { name: "上一个匹配项" }));
+      await screen.findByText("1/2");
+
+      topic.watermark = 901;
+      streamState.events = [makeEnvelope({ type: "message.created", sequence: 1, workspaceId: "w1" })];
+      streamState.cursor = 1;
+      page.rerender(<ConvHarness />);
+      await waitFor(() => expect(apiMocks.listMessages.mock.calls.at(-1)?.[2]).toEqual({ afterSequence: 900, limit: 100 }));
+      expect(read()).toBe(900);
+      expect(screen.queryByText("实时增量")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "返回原阅读位置" }));
+      expect(screen.getByText("实时增量")).toBeInTheDocument();
+      expect(viewport.scrollTop).toBe(380);
+      expect(read()).toBe(900);
+      fireEvent.scroll(viewport, { target: { scrollTop: 700 } });
+      await waitFor(() => expect(read()).toBe(901));
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
   it("supports split header layering, detail toggle, archive, return memory, failure state, and new-topic stage", async () => {
     writeTopicLayout("w1:u1", "split");
     const view = renderConv();
@@ -349,7 +464,7 @@ describe("ConversationPage cards, drawer, split header, archive, return, and new
         directory={buildDirectory(topic, [], agents)} presence={presence} latestRunByAgent={new Map()}
         runs={[{ id: "r1", topic_id: "t-pres", agent_id: "ag-1", state: "running" } as Run]} cancellingAll={false}
         hasStageAgents={false} stageButtonPressed={false} stageHasLiveDot={false} stageHasPendingTakeover={false}
-        decisionsOpen={false} activeDecisionCount={0} searching={false} query="" filteredCount={0} totalMessageCount={0}
+        decisionsOpen={false} activeDecisionCount={0} searching={false} query="" navigation={{ position: 0, count: 0, loading: false, failed: false, move: noop, retry: noop }}
         detailActive={false} waitingDetail={() => undefined} onSelectTopic={noop} onChangeStatus={noop} onTitleDraftChange={noop}
         onCommitTitle={noop} onCancelRename={noop} onStartRename={noop} onOpenRun={noop} onCancelAll={noop} onToggleStage={noop}
         onOpenDecisions={noop} onToggleSearch={noop} onQueryChange={noop} onCloseSearch={noop} onToggleDetail={noop}

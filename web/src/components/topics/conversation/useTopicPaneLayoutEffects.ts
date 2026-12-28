@@ -107,6 +107,7 @@ export function useTopicPaneLayoutEffects({
       clearedTopicRef.current = null;
       return;
     }
+    if (openTopicId !== topicId || topic?.workspace_id !== workspaceId) return;
     const clearIfVisible = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       if (clearedTopicRef.current === openTopicId) return;
@@ -116,7 +117,7 @@ export function useTopicPaneLayoutEffects({
     clearIfVisible();
     document.addEventListener("visibilitychange", clearIfVisible);
     return () => document.removeEventListener("visibilitychange", clearIfVisible);
-  }, [openTopicId, markNotificationsForTopic]);
+  }, [openTopicId, topicId, topic?.workspace_id, workspaceId, markNotificationsForTopic]);
 
   useEffect(() => {
     if (!topic || topic.id !== topicId || topic.workspace_id !== workspaceId) return;

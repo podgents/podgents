@@ -1061,8 +1061,7 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
         activeDecisionCount={0}
         searching={false}
         query=""
-        filteredCount={0}
-        totalMessageCount={0}
+        navigation={{ position: 0, count: 0, loading: false, failed: false, move: noop, retry: noop }}
         detailActive={false}
         waitingDetail={() => undefined}
         onSelectTopic={noop}

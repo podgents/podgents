@@ -12,6 +12,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import type { SearchView } from "@/hooks/useTopicMessageSearch"
 import type { ClientConfig } from "@/lib/api"
 import { cn } from "@/lib/cn"
 import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation"
@@ -43,6 +44,7 @@ import {
   filterPendingOperations,
   matchTopicForeground,
 } from "./stream/messageStreamData"
+import { SearchPosition } from "./stream/SearchPosition"
 import { SystemNote } from "./stream/SystemNote"
 
 const EMPTY_RUNS: Run[] = []
@@ -73,8 +75,7 @@ export interface MessageStreamProps {
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void
   /** Execution entries follow the run log to show what is happening now. */
   config?: ClientConfig
-  /** Whether filtering by keyword; an empty result must say so clearly instead of "no messages yet". */
-  searching?: boolean
+  search?: SearchView
   /** Whether earlier messages exist before this window; only the latest window is loaded, never silently truncated. */
   hasEarlier: boolean
   loadingEarlier: boolean
@@ -107,7 +108,6 @@ export interface MessageStreamProps {
   /** Compact mode for tiled topic cards: tighter spacing, scoped viewport id, and no side history rail. */
   compact?: boolean
   viewportId?: string
-  /** Optional custom empty state rendered when no messages exist and no search query is active. */
   emptyContent?: ReactNode
   /** Optional custom renderer for specialized system notes (e.g. Bot human-takeover cards). Return null/undefined for default rendering. */
   renderSystemNote?: (message: Message) => ReactNode
@@ -160,7 +160,7 @@ export const MessageStream = memo(function MessageStream({
   onDownload,
   onPreviewAttachment,
   config,
-  searching = false,
+  search,
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
@@ -198,6 +198,7 @@ export const MessageStream = memo(function MessageStream({
   onQuoteToDraft,
 }: MessageStreamProps) {
   const { t } = useI18n()
+  const searching = Boolean(search)
 
   // Free mode reads as a conversation: progress and outcomes live in header avatars.
   const conversationOnly = topic.mode === "free"
@@ -249,9 +250,9 @@ export const MessageStream = memo(function MessageStream({
   }, [startedAt, searching, messages])
 
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+    <MessageScrollerProvider autoScroll={!searching} defaultScrollPosition="end">
       <MessageScroller className="flex-1" aria-label={streamLabel}>
-        <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
+        {!searching && <FollowOwnMessage messages={messages} currentUserId={currentUserId} />}
         <JumpToMessage target={jumpTarget} viewport={viewport} />
         <ScrollToUnread
           request={unreadScrollRequest}
@@ -284,9 +285,7 @@ export const MessageStream = memo(function MessageStream({
           >
             {messages.length === 0 ? (
               <MessageScrollerItem messageId="empty">
-                {searching ? (
-                  <EmptyHint title={t("chat.searchEmpty")} />
-                ) : emptyContent ? (
+                {emptyContent ? (
                   emptyContent
                 ) : compact ? (
                   <EmptyHint title={t("chat.empty.title")} className="py-6" />
@@ -297,7 +296,7 @@ export const MessageStream = memo(function MessageStream({
             ) : null}
 
             <MessageScrollerItem messageId="earlier">
-              <AutoLoadMore hasMore={hasEarlier} loading={loadingEarlier} onLoadMore={onLoadEarlier} className="mx-6 mt-2" />
+              <AutoLoadMore hasMore={!searching && hasEarlier} loading={loadingEarlier} onLoadMore={onLoadEarlier} className="mx-6 mt-2" />
             </MessageScrollerItem>
 
             {pendingBefore.map((entry) => (
@@ -330,6 +329,7 @@ export const MessageStream = memo(function MessageStream({
                     ) : null}
                     <MessageScrollerItem
                       messageId={message.id}
+                      data-search-hit={search?.ids.has(message.id) ? (search.currentId === message.id ? "current" : "match") : undefined}
                       className={!searching && index === messages.length - 1 ? "animate-rise" : undefined}
                     >
                       {message.author_kind === "system" ? (
@@ -448,8 +448,7 @@ export const MessageStream = memo(function MessageStream({
                 </div>
               </MessageScrollerItem>
             ) : null}
-
-            {hasLater && onLoadLater ? (
+            {!searching && hasLater && onLoadLater ? (
               <MessageScrollerItem messageId="later">
                 <AutoLoadMore hasMore={hasLater} loading={loadingLater} onLoadMore={onLoadLater} root={viewport} className="mx-6 mb-2" />
               </MessageScrollerItem>
@@ -457,16 +456,19 @@ export const MessageStream = memo(function MessageStream({
 
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        {compact ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
-        <StreamNavigationControls
-          compact={compact}
-          hasLater={hasLater}
-          unreadPillPlacement={unreadPillPlacement}
-          unreadTargetIsLatest={unreadTargetIsLatest}
-          jumpingToUnread={jumpingToUnread}
-          onJumpToUnread={onJumpToUnread}
-          onJumpToLatest={onJumpToLatest}
-        />
+        <SearchPosition search={search} viewport={viewport} messages={messages} />
+        {compact || searching ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
+        {!searching ? (
+          <StreamNavigationControls
+            compact={compact}
+            hasLater={hasLater}
+            unreadPillPlacement={unreadPillPlacement}
+            unreadTargetIsLatest={unreadTargetIsLatest}
+            jumpingToUnread={jumpingToUnread}
+            onJumpToUnread={onJumpToUnread}
+            onJumpToLatest={onJumpToLatest}
+          />
+        ) : null}
       </MessageScroller>
     </MessageScrollerProvider>
   )
