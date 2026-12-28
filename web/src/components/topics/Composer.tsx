@@ -12,19 +12,24 @@ import { useTouchSafeMenuPress } from "@/lib/touchMenuPress"
 
 import type { ClientConfig } from "@/lib/api"
 import type { Agent } from "@/lib/catalog"
-import type { MessageAttachment, MessageDeliveryMode, TopicResource } from "@/lib/conversation"
+import { getMessage, type MessageAttachment, type MessageDeliveryMode, type TopicResource } from "@/lib/conversation"
+import { ApiFailure } from "@/lib/errors"
 import {
   draftAttachmentsOf,
   hasLocalDraftAttachment,
   mergeDraftSnippet,
   readDraft,
+  readDraftQuote,
   reconcileComposerAttachments,
   resolveUploadedAttachmentRefs,
   scopedDraftKey,
   stripAttachmentRef,
   subscribeDraftFocus,
+  subscribeDraftQuote,
   subscribeDraftSnippet,
   writeDraft,
+  writeDraftQuote,
+  type DraftQuote,
   type DraftScope,
 } from "@/lib/composerDraft"
 import { isImeComposing } from "@/lib/ime"
@@ -38,6 +43,7 @@ import { AgentAvatar } from "@/components/gent/AgentPresence"
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner"
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor"
 import { ComposerToolbar } from "./ComposerToolbar"
+import { ComposerQuotePreview, draftQuoteFromMessage } from "./MessageQuoteBar"
 import { FailedAttachmentStrip } from "./FailedAttachmentStrip"
 import type { MarkdownTextChange } from "@/components/ui/markdown-editor"
 import {
@@ -87,7 +93,7 @@ export interface ComposerProps {
   /** Preloaded topic resources; when provided, the slash menu reuses them without refetching. */
   topicResources?: readonly TopicResource[]
   /** Returns true when sent; false leaves the body and attachments in place. */
-  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => void | Promise<boolean>
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => void | Promise<boolean>
   /** Reports whether sending with the given mentions targets an active non-appendable run that can be interrupted. */
   canInterrupt?: (mentions: string[]) => boolean
   /** Restores withdrawn text into the composer when it is currently empty. */
@@ -173,6 +179,9 @@ export function Composer({
   const [syncedDraftKey, setSyncedDraftKey] = useState(draftKey)
   const [value, setValue] = useState(() => (draftId ? readDraft(draftId, effectiveDraftScope) : ""))
   const valueRef = useRef(value)
+  const [quote, setQuote] = useState<DraftQuote | null>(() => (draftId ? readDraftQuote(draftId, effectiveDraftScope) : null))
+  const [quoteVerifyState, setQuoteVerifyState] = useState<"idle" | "verifying" | "error">("idle")
+  const [quoteRetrySeq, setQuoteRetrySeq] = useState(0)
   const [tall, setTall] = useState(false)
   const [mentionOpen, setMentionOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState("")
@@ -187,6 +196,18 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement | null>(null)
   const blurTimerRef = useRef<number | null>(null)
   const popoverInteractingRef = useRef(false)
+  const quoteRef = useRef<DraftQuote | null>(quote)
+  quoteRef.current = quote
+  const quoteVersionRef = useRef(0)
+  const directoryRef = useRef(directory)
+  directoryRef.current = directory
+
+  const applyQuote = useCallback((next: DraftQuote | null, bumpVersion = true) => {
+    if (bumpVersion) quoteVersionRef.current += 1
+    quoteRef.current = next
+    setQuote(next)
+    if (!next || next.verified) setQuoteVerifyState("idle")
+  }, [])
 
   const clearBlurTimer = useCallback(() => {
     if (blurTimerRef.current !== null) {
@@ -214,12 +235,18 @@ export function Composer({
 
   const switchingDraft = draftKey !== syncedDraftKey
   const activeValue = switchingDraft ? (draftId ? readDraft(draftId, effectiveDraftScope) : "") : value
+  const activeQuote = switchingDraft ? (draftId ? readDraftQuote(draftId, effectiveDraftScope) : null) : quote
   const activeBoundMentions = switchingDraft ? [] : boundMentions
   const baseAttachments = switchingDraft ? draftAttachmentsOf(activeValue) : attachments
   const effectiveAttachments = useMemo(
     () => reconcileComposerAttachments(activeValue, baseAttachments),
     [activeValue, baseAttachments],
   )
+
+  const clearQuote = useCallback(() => {
+    applyQuote(null)
+    if (draftId) writeDraftQuote(draftId, null, effectiveDraftScope)
+  }, [applyQuote, draftId, effectiveDraftScope])
 
   // Map explicit mention bindings against exact CodeMirror change ranges before React state updates.
   const handleDocChange = useCallback((next: string, changes: readonly MarkdownTextChange[]) => {
@@ -247,19 +274,63 @@ export function Composer({
     [draftId, effectiveDraftScope],
   )
 
-  // Restore the local body and attachments when switching to this draft key or account/workspace scope.
+  // Restore the local body, attachments, and pending quote locator when switching to this draft key or scope.
   useEffect(() => {
     setSyncedDraftKey(draftKey)
-    if (!draftId) return
+    if (!draftId) {
+      applyQuote(null)
+      return
+    }
     const body = readDraft(draftId, effectiveDraftScope)
     valueRef.current = body
     boundMentionsRef.current = []
     setValue(body)
     setBoundMentions([])
+    applyQuote(readDraftQuote(draftId, effectiveDraftScope))
     onRestoreAttachments?.(draftAttachmentsOf(body))
-  }, [draftKey])
+  }, [draftKey, applyQuote])
 
-  // Receive source-attributed review citations pushed from run details, topic changes, or diff blocks.
+  // Revalidate persisted quote locators against the server before showing any preview text or allowing send.
+  const quoteIdToVerify = activeQuote && !activeQuote.verified ? activeQuote.messageId : null
+  useEffect(() => {
+    if (!draftId || !quoteIdToVerify) {
+      setQuoteVerifyState("idle")
+      return
+    }
+    if (!topicId || !config?.token || !config?.workspaceId) {
+      setQuoteVerifyState("error")
+      return
+    }
+    const targetDraftKey = draftKey
+    const controller = new AbortController()
+    setQuoteVerifyState("verifying")
+    void getMessage(config, topicId, quoteIdToVerify, controller.signal)
+      .then((msg) => {
+        if (controller.signal.aborted || draftKeyRef.current !== targetDraftKey || quoteRef.current?.messageId !== quoteIdToVerify) return
+        if (msg.withdrawn_at) {
+          clearQuote()
+          return
+        }
+        const authorName = directoryRef.current.get(msg.author_kind, msg.author_id).name
+        const hydrated = draftQuoteFromMessage(msg, authorName)
+        writeDraftQuote(draftId, hydrated, effectiveDraftScope)
+        applyQuote(hydrated, false)
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || draftKeyRef.current !== targetDraftKey || quoteRef.current?.messageId !== quoteIdToVerify) return
+        if (
+          error instanceof ApiFailure &&
+          (error.code === "not_found" || error.code === "forbidden" || error.code === "workspace_scope_mismatch")
+        ) {
+          clearQuote()
+          return
+        }
+        setQuoteVerifyState("error")
+      })
+    return () => controller.abort()
+  }, [draftKey, draftId, effectiveDraftScope, quoteIdToVerify, quoteRetrySeq, topicId, config?.baseUrl, config?.workspaceId, config?.token, applyQuote, clearQuote])
+
+  // Receive source-attributed review citations and structured message quotes without overwriting input.
   useEffect(() => {
     if (!draftId) return
     const unsubSnippet = subscribeDraftSnippet(draftId, (snippet) => {
@@ -285,14 +356,19 @@ export function Composer({
       change(next)
       editorRef.current?.focus()
     }, effectiveDraftScope)
+    const unsubQuote = subscribeDraftQuote(draftId, (nextQuote) => {
+      applyQuote(nextQuote)
+      if (nextQuote) editorRef.current?.focus()
+    }, effectiveDraftScope)
     const unsubFocus = subscribeDraftFocus(draftId, () => {
       editorRef.current?.focus()
     }, effectiveDraftScope)
     return () => {
       unsubSnippet()
+      unsubQuote()
       unsubFocus()
     }
-  }, [draftId, effectiveDraftScope, change])
+  }, [draftId, effectiveDraftScope, change, applyQuote])
 
   const autoMentionAppliedRef = useRef(false)
   useEffect(() => {
@@ -379,10 +455,17 @@ export function Composer({
   )
 
   // Attachments without text are allowed: the references in the body are content.
-  // Block submission while any tracked or body-embedded attachment is uploading, failed, or expired.
+  // Block submission while any tracked or body-embedded attachment is uploading, failed, or expired,
+  // or while a restored quote locator is still verifying or failed verification.
   const uploading = effectiveAttachments.some((item) => item.status === "uploading")
   const hasFailedAttachments = effectiveAttachments.some((item) => item.status === "failed")
-  const canSend = (activeValue.trim().length > 0 || effectiveAttachments.length > 0) && !uploading && !hasFailedAttachments && !sending
+  const quoteBlockingSend = Boolean(activeQuote && !activeQuote.verified)
+  const canSend =
+    (activeValue.trim().length > 0 || effectiveAttachments.length > 0) &&
+    !uploading &&
+    !hasFailedAttachments &&
+    !sending &&
+    !quoteBlockingSend
   const showInterrupt = canSend && Boolean(canInterrupt?.(mentionsInText))
 
   const handleRemoveAttachment = useCallback(
@@ -406,13 +489,25 @@ export function Composer({
     const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments)
     if (hasLocalDraftAttachment(body)) return
     const mentions = extractComposerMentions(body, directory.participants, boundMentionsRef.current)
-    const result = deliveryMode ? onSend(body, mentions, deliveryMode) : onSend(body, mentions)
+    const replyToId = quoteRef.current?.verified ? quoteRef.current.messageId : undefined
+    const sentQuoteVersion = quoteVersionRef.current
+    const result = replyToId
+      ? onSend(body, mentions, deliveryMode, replyToId)
+      : deliveryMode
+        ? onSend(body, mentions, deliveryMode)
+        : onSend(body, mentions)
     // Keep everything on a failed send so a retry uses the same content.
     if (result && (await result) === false) return
     if (draftKeyRef.current !== targetDraftKey) return
     // Text typed while awaiting the receipt must not be cleared with it.
     const currentBody = editorRef.current?.getMarkdown() ?? ""
-    if (currentBody !== rawBody && currentBody !== body) return
+    const textUnchanged = currentBody === rawBody || currentBody === body
+    const quoteUnchanged =
+      Boolean(replyToId) &&
+      quoteRef.current?.messageId === replyToId &&
+      quoteVersionRef.current === sentQuoteVersion
+    if (quoteUnchanged && textUnchanged) clearQuote()
+    if (!textUnchanged) return
     editorRef.current?.clear()
     valueRef.current = ""
     boundMentionsRef.current = []
@@ -581,6 +676,17 @@ export function Composer({
                 )}
               </button>
             )}
+
+            {activeQuote ? (
+              <ComposerQuotePreview
+                quote={activeQuote}
+                onClear={clearQuote}
+                compact={compact}
+                verifying={quoteVerifyState === "verifying"}
+                verifyFailed={quoteVerifyState === "error"}
+                onRetryVerify={() => setQuoteRetrySeq((n) => n + 1)}
+              />
+            ) : null}
 
             <ComposerEditor
               key={draftKey}

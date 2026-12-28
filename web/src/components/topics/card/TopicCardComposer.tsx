@@ -6,7 +6,7 @@ import { Composer } from "@/components/topics/Composer";
 import type { Directory } from "@/components/topics/directory";
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
 import type { ClientConfig } from "@/lib/api";
-import { readDraft, type DraftScope } from "@/lib/composerDraft";
+import { readDraft, readDraftQuote, type DraftScope } from "@/lib/composerDraft";
 import type { MessageAttachment, MessageDeliveryMode, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/ime";
@@ -40,7 +40,7 @@ export interface TopicCardComposerProps {
   onRestoreAttachments: (items: DraftAttachment[]) => void;
   onAttachExisting: (item: DraftAttachment) => void;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
-  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => Promise<boolean>;
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => Promise<boolean>;
   onSubmitQuickReply: () => Promise<void>;
   onStopActiveRuns: () => void;
   canInterrupt: (mentions: string[]) => boolean;
@@ -94,7 +94,7 @@ export const TopicCardComposer = memo(function TopicCardComposer({
       onKeyDown={(event) => {
         if (isImeComposing(event)) return;
         if (!composerActive || event.key !== "Escape" || event.defaultPrevented || sending) return;
-        if (readDraft(topic.id, draftScope).trim().length > 0 || attachments.length > 0) return;
+        if (readDraft(topic.id, draftScope).trim().length > 0 || readDraftQuote(topic.id, draftScope) || attachments.length > 0) return;
         onCollapseComposer();
       }}
     >

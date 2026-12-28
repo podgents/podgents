@@ -38,7 +38,7 @@ func (s *Server) replayTopicReceipt(w http.ResponseWriter, r *http.Request, stat
 			s.fail(w, r, codeForbidden, map[string]any{"reason": "not_message_author"})
 			return true
 		}
-		item.Body, item.Blocks, item.Meta, item.Interactions = "", nil, nil, nil
+		item.Body, item.Blocks, item.Meta, item.Quote, item.Interactions = "", nil, nil, nil, nil
 		item.Mentions, item.Attachments = []string{}, []topic.Attachment{}
 		s.respondJSON(w, r, status, item)
 	case strings.HasSuffix(pattern, "/topics/{topic_id}/messages"):

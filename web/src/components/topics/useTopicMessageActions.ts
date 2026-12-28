@@ -5,6 +5,7 @@ import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
 import { referencedAttachmentIds } from "@/lib/attachmentRef";
+import { enqueueDraftQuote, readDraft, readDraftQuote, type DraftScope } from "@/lib/composerDraft";
 import { postMessage, type Message, type MessageDeliveryMode, type Topic } from "@/lib/conversation";
 import { ApiFailure, isNetworkFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -13,6 +14,7 @@ import { createClientMessageId, localizeTopicFailure } from "./topicMutations";
 interface Params {
   config: ClientConfig;
   draftKey?: string;
+  draftScope?: DraftScope;
   topic: Topic | null;
   conversation: ReturnType<typeof useConversation>;
   attachmentDraft: ReturnType<typeof useAttachmentDraft>;
@@ -33,7 +35,7 @@ function uncertain(error: unknown) {
 }
 
 export function useTopicMessageActions({
-  config, draftKey, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw,
+  config, draftKey, draftScope, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw,
   acknowledge, quickDraft, setQuickDraft, hydrated = true,
 }: Params) {
   const { t } = useI18n();
@@ -62,13 +64,13 @@ export function useTopicMessageActions({
     session.attachments = attachmentDraft.items;
   }, [session, quickDraft, attachmentDraft.items]);
 
-  const submit = useCallback(async (source: "composer" | "quick" | Message, text: string, mentions?: string[], deliveryMode?: MessageDeliveryMode) => {
+  const submit = useCallback(async (source: "composer" | "quick" | Message, text: string, mentions?: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
     if (!topic || !session.active || session.busy) return false;
     const refs = new Set(referencedAttachmentIds(text));
     const submitted = source === "composer" ? attachmentDraft.items.filter((item) => item.status === "ready" && refs.has(item.id.toLowerCase())) : [];
     const attachmentIds = submitted.map((item) => item.id);
     const key = typeof source === "string" ? source : `reply:${source.id}`;
-    const payload = JSON.stringify([text, mentions, attachmentIds, deliveryMode]);
+    const payload = JSON.stringify([text, mentions, attachmentIds, deliveryMode, replyToMessageId]);
     const retry = session.retries.get(key);
     const resuming = retry?.payload === payload;
     const clientMessageId = resuming ? retry.id : createClientMessageId();
@@ -82,7 +84,7 @@ export function useTopicMessageActions({
     try {
       const result = source === "quick" && (!hydrated || !conversation.topic)
         ? await postMessage(config, topic.id, { body_format: "markdown", body: text, client_message_id: clientMessageId })
-        : await conversation.actions.send(text, { mentions, clientMessageId, deliveryMode, attachmentIds: attachmentIds.length ? attachmentIds : undefined });
+        : await conversation.actions.send(text, { mentions, clientMessageId, replyToMessageId, deliveryMode, attachmentIds: attachmentIds.length ? attachmentIds : undefined });
       if (!current() || result.topic_id !== topic.id) return false;
       session.retries.delete(key);
     } catch (error) {
@@ -107,8 +109,8 @@ export function useTopicMessageActions({
     return !reselected;
   }, [session, effectiveKey, topic, attachmentDraft, acknowledge, hydrated, conversation, config, quickDraft, setQuickDraft, onTopicMutated, t]);
 
-  const send = useCallback((text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) =>
-    submit("composer", text, mentions, deliveryMode), [submit]);
+  const send = useCallback((text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) =>
+    submit("composer", text, mentions, deliveryMode, replyToMessageId), [submit]);
   const submitQuickReply = useCallback(async () => {
     if (quickDraft?.trim()) await submit("quick", quickDraft.trim());
   }, [quickDraft, submit]);
@@ -133,6 +135,13 @@ export function useTopicMessageActions({
         if (attempt.id === receipt.client_message_id) session.retries.delete(key);
       }
       onWithdraw?.();
+      if (topic && !readDraft(topic.id, draftScope).trim() && !readDraftQuote(topic.id, draftScope) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
+        enqueueDraftQuote(topic.id, {
+          messageId: message.quote.message_id,
+          sequence: message.quote.sequence,
+          verified: false,
+        }, draftScope);
+      }
       if (message.body?.trim()) {
         setRestoreDraftState((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1, draftKey: effectiveKey }));
       }
@@ -144,7 +153,7 @@ export function useTopicMessageActions({
     } finally {
       if (session.active) setWithdrawingMessageId(null);
     }
-  }, [session, effectiveKey, topic?.id, withdrawingMessageId, conversation.actions, onWithdraw, onTopicMutated, toast, t]);
+  }, [session, effectiveKey, draftScope?.userId, draftScope?.workspaceId, topic?.id, withdrawingMessageId, conversation.actions, onWithdraw, onTopicMutated, toast, t]);
 
   return { sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest, handleSubmitInteraction, handleQuickReply, submitQuickReply };
 }

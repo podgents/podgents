@@ -4,13 +4,15 @@ import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import { enqueueDraftSnippet, scopedDraftKey, type DraftScope } from "@/lib/composerDraft";
+import { enqueueDraftQuote, enqueueDraftSnippet, readDraft, scopedDraftKey, writeDraft, type DraftScope } from "@/lib/composerDraft";
+import { draftQuoteFromMessage } from "../MessageQuoteBar";
 import {
   cancelRun,
   cancelTopicResponses,
   retryRun,
   startSubtopic,
   updateTopic,
+  type Message,
   type Run,
   type Topic,
   type TopicStatus,
@@ -131,7 +133,7 @@ export function useTopicCardActions({
     sending, sendError, send: sendMessage, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
     handleSubmitInteraction, handleQuickReply, submitQuickReply,
   } = useTopicMessageActions({
-    config, draftKey, topic, conversation, attachmentDraft, hydrated, quickDraft, setQuickDraft,
+    config, draftKey, draftScope, topic, conversation, attachmentDraft, hydrated, quickDraft, setQuickDraft,
     onTopicMutated: onTopicUpdated, onWithdraw: () => setComposerActive(true),
   });
 
@@ -250,6 +252,17 @@ export function useTopicCardActions({
     [topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive, toast, t],
   );
 
+  const handleQuoteReply = useCallback(
+    (message: Message, authorName: string) => {
+      if (quickDraft.trim() && !readDraft(topic.id, draftScope).trim()) {
+        writeDraft(topic.id, quickDraft, draftScope);
+      }
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
+      setComposerActive(true);
+    },
+    [quickDraft, topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive],
+  );
+
   return {
     sending,
     sendError,
@@ -282,5 +295,6 @@ export function useTopicCardActions({
     handleSubmitInteraction,
     handleQuickReply,
     handleQuoteToDraft,
+    handleQuoteReply,
   };
 }

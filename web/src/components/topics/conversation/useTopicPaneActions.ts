@@ -5,6 +5,7 @@ import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import type { ClientConfig } from "@/lib/api";
+import type { DraftScope } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
@@ -25,6 +26,7 @@ import { useTopicMessageActions } from "../useTopicMessageActions";
 export interface UseTopicPaneActionsParams {
   config: ClientConfig;
   draftKey: string;
+  draftScope?: DraftScope;
   topic: Topic | null;
   activeRuns: Run[];
   workStates: WorkProgress[];
@@ -38,6 +40,7 @@ export interface UseTopicPaneActionsParams {
 export function useTopicPaneActions({
   config,
   draftKey,
+  draftScope,
   topic,
   activeRuns,
   workStates,
@@ -65,7 +68,7 @@ export function useTopicPaneActions({
     sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
     handleSubmitInteraction, handleQuickReply,
   } = useTopicMessageActions({
-    config, draftKey, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw: topicDecisions.reload,
+    config, draftKey, draftScope, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw: topicDecisions.reload,
   });
 
   const cancelAll = useCallback(async () => {

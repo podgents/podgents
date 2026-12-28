@@ -140,17 +140,25 @@ func remoteRepositoryURL(value string) bool {
 	return true
 }
 
+const quotedIDExpr = `CASE WHEN m.meta->>'reply_to_message_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (m.meta->>'reply_to_message_id')::uuid END`
+
 func (s *Service) loadPromptMessages(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string, maxSequence int64) ([]promptSource, error) {
 	out, err := sqlkit.QueryAllCap(ctx, q, 64, `
-		SELECT id, sequence, author_kind, author_id, body, blocks, created_at
-		FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND sequence <= $3 AND withdrawn_at IS NULL
-		ORDER BY sequence DESC
+		SELECT m.id, m.sequence, m.author_kind, m.author_id, m.body, m.blocks, m.created_at,
+		       coalesce(qm.sequence, 0)
+		FROM topic_messages m
+		LEFT JOIN topic_messages qm
+		  ON qm.workspace_id = m.workspace_id
+		 AND qm.topic_id = m.topic_id
+		 AND qm.id = `+quotedIDExpr+`
+		 AND qm.withdrawn_at IS NULL
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.sequence <= $3 AND m.withdrawn_at IS NULL
+		ORDER BY m.sequence DESC
 		LIMIT 500`,
 		func(sc sqlkit.Scanner) (promptSource, error) {
 			var item promptSource
 			if err := sc.Scan(&item.MessageID, &item.Sequence, &item.AuthorKind, &item.AuthorID,
-				&item.Body, &item.BlocksRaw, &item.CreatedAt); err != nil {
+				&item.Body, &item.BlocksRaw, &item.CreatedAt, &item.ReplyToSequence); err != nil {
 				return promptSource{}, err
 			}
 			item.CreatedAt = item.CreatedAt.UTC()
@@ -167,17 +175,24 @@ func (s *Service) loadPendingInputMessages(ctx context.Context, q sqlkit.Querier
 		return nil, nil, nil
 	}
 	type inputRow struct {
-		ID        string
-		Format    string
-		Body      string
-		BlocksRaw []byte
+		ID              string
+		Format          string
+		Body            string
+		BlocksRaw       []byte
+		ReplyToSequence int64
 	}
 	rows, err := sqlkit.QueryAllCap(ctx, q, len(messageIDs), `
-		SELECT id, body_format, body, blocks FROM topic_messages
-		WHERE workspace_id = $1 AND topic_id = $2 AND id = ANY($3::uuid[]) AND withdrawn_at IS NULL`,
+		SELECT m.id, m.body_format, m.body, m.blocks, coalesce(qm.sequence, 0)
+		FROM topic_messages m
+		LEFT JOIN topic_messages qm
+		  ON qm.workspace_id = m.workspace_id
+		 AND qm.topic_id = m.topic_id
+		 AND qm.id = `+quotedIDExpr+`
+		 AND qm.withdrawn_at IS NULL
+		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = ANY($3::uuid[]) AND m.withdrawn_at IS NULL`,
 		func(sc sqlkit.Scanner) (inputRow, error) {
 			var r inputRow
-			err := sc.Scan(&r.ID, &r.Format, &r.Body, &r.BlocksRaw)
+			err := sc.Scan(&r.ID, &r.Format, &r.Body, &r.BlocksRaw, &r.ReplyToSequence)
 			return r, err
 		}, workspaceID, topicID, messageIDs)
 	if err != nil {
@@ -186,7 +201,7 @@ func (s *Service) loadPendingInputMessages(ctx context.Context, q sqlkit.Querier
 	bodies := make([]string, 0, len(rows))
 	rawTexts := make([]string, 0, len(rows))
 	for _, r := range rows {
-		bodies = append(bodies, formatPendingInput(r.ID, r.Format, r.Body, r.BlocksRaw))
+		bodies = append(bodies, formatPendingInputWithReply(r.ID, r.Format, r.Body, r.BlocksRaw, r.ReplyToSequence))
 		if raw := strings.TrimSpace(pendingInputContent(r.Body, r.BlocksRaw)); raw != "" {
 			rawTexts = append(rawTexts, raw)
 		}

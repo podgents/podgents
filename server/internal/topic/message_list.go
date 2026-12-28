@@ -35,7 +35,7 @@ func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID
 	if err != nil {
 		return MessageList{}, err
 	}
-	if err := s.hydrateMessages(ctx, s.pool, workspaceID, page.Items); err != nil {
+	if err := s.hydrateMessages(ctx, s.pool, workspaceID, viewerID, page.Items); err != nil {
 		return MessageList{}, err
 	}
 	return page, nil

@@ -21,14 +21,15 @@ import (
 // tool rules) and a Dynamic turn context (topic background, ordered messages, attachments, pending
 // inputs, and trigger source). Budget trimming applies only to dynamic messages.
 type promptSource struct {
-	MessageID  string
-	Sequence   int64
-	AuthorKind string
-	AuthorID   string
-	Body       string
-	BlocksRaw  []byte
-	CreatedAt  time.Time
-	Truncated  bool
+	MessageID       string
+	Sequence        int64
+	AuthorKind      string
+	AuthorID        string
+	Body            string
+	BlocksRaw       []byte
+	ReplyToSequence int64
+	CreatedAt       time.Time
+	Truncated       bool
 }
 
 type attachmentRef struct {

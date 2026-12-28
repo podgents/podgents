@@ -8,8 +8,10 @@ import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import type { BotWorkbenchConversationActions, useBotWorkbenchActions } from "@/components/bot/useBotWorkbenchActions";
 import { GentFigure } from "@/components/gent/GentFigure";
 import { Composer } from "@/components/topics/Composer";
+import { draftQuoteFromMessage } from "@/components/topics/MessageQuoteBar";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
+import { useMessageJump } from "@/components/topics/useMessageJump";
 import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
@@ -21,6 +23,7 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { BotTakeover, BotView } from "@/lib/bot";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { enqueueDraftQuote } from "@/lib/composerDraft";
 import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation";
 import type { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -118,6 +121,10 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
   const { t } = useI18n();
   const composerRef = useRef<HTMLDivElement | null>(null);
   const composerHeight = useFloatingComposerHeight(composerRef, topic?.id);
+  const messageJump = useMessageJump({
+    messages,
+    loadUntilSequence: conversationActions.loadUntilSequence,
+  });
 
   const anchoredTakeoverIds = useMemo(() => {
     const ids = new Set<string>();
@@ -217,6 +224,18 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
       await conversationActions.send(text, { mentions });
     },
     [conversationActions, topic],
+  );
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      if (!topic) return;
+      const authorName = directory.get(message.author_kind, message.author_id).name;
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
+    },
+    [topic, directory, draftScope],
   );
 
   const emptyStarter = useMemo(
@@ -364,6 +383,10 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
             interruptingRuns={actions.stopPending}
             onSubmitInteraction={handleSubmitInteraction}
             onQuickReply={handleQuickReply}
+            onQuoteReply={handleQuoteReply}
+            onJumpToQuote={messageJump.jumpToQuote}
+            jumpTarget={messageJump.jumpTarget}
+            highlightedMessageId={messageJump.highlightedMessageId}
             emptyContent={emptyStarter}
             renderSystemNote={renderTakeoverSystemNote}
             afterMessages={afterMessages}
@@ -382,7 +405,7 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
               onRemoveAttachment={attachmentDraft.remove}
               onPreviewAttachment={onPreviewAttachment}
               draftId={topic.id}
-              draftScope={{ userId: currentUserId, workspaceId: config.workspaceId }}
+              draftScope={draftScope}
               onRestoreAttachments={attachmentDraft.restore}
               onAttachExisting={attachmentDraft.attach}
               config={config}

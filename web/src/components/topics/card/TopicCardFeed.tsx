@@ -9,7 +9,7 @@ import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import type { LoadUnreadRangeResult } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation";
+import type { Message, MessageAttachment, MessageQuote, Operation, Run, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { WorkProgress } from "@/lib/workQueue";
 
@@ -56,6 +56,10 @@ export interface TopicCardFeedProps {
   onSubmitInteraction: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
   onQuickReply: (text: string, replyTo: Message) => Promise<void>;
   onQuoteToDraft: (snippet: { text: string; mentionName?: string }) => void;
+  onQuoteReply?: (message: Message) => void;
+  onJumpToQuote?: (quote: MessageQuote) => void;
+  jumpTarget?: { messageId: string; nonce: number } | null;
+  highlightedMessageId?: string | null;
 }
 
 /** Dormant subtopic banner, scrollable MessageStream, and free-mode plan dock inside a TopicCard. */
@@ -102,6 +106,10 @@ export const TopicCardFeed = memo(function TopicCardFeed({
   onSubmitInteraction,
   onQuickReply,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
+  jumpTarget,
+  highlightedMessageId,
 }: TopicCardFeedProps) {
   const { t } = useI18n();
   const reading = useTopicReadingProgress({
@@ -194,6 +202,10 @@ export const TopicCardFeed = memo(function TopicCardFeed({
             onSubmitInteraction={onSubmitInteraction}
             onQuickReply={onQuickReply}
             onQuoteToDraft={onQuoteToDraft}
+            onQuoteReply={onQuoteReply}
+            onJumpToQuote={onJumpToQuote}
+            jumpTarget={jumpTarget}
+            highlightedMessageId={highlightedMessageId}
           />
         )}
       </div>

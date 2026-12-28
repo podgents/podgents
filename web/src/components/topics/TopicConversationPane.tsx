@@ -13,8 +13,9 @@ import { useTopicMessageSearch } from "@/hooks/useTopicMessageSearch";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { cn } from "@/lib/cn";
-import { enqueueDraftSnippet, scopedDraftKey } from "@/lib/composerDraft";
+import { enqueueDraftQuote, enqueueDraftSnippet, scopedDraftKey } from "@/lib/composerDraft";
 import type { Message, Operation, Run, TopicStatus, TopicVisibility } from "@/lib/conversation";
+import { draftQuoteFromMessage } from "./MessageQuoteBar";
 import { useI18n } from "@/lib/i18n";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import { TopicConversationBody } from "./conversation/TopicConversationBody";
@@ -138,7 +139,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const actions = useTopicPaneActions({
-    config, draftKey, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
+    config, draftKey, draftScope, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
     attachmentDraft, topicDecisions, onTopicMutated,
   });
 
@@ -185,6 +186,14 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     [topic, draftScope, toast, t],
   );
   const handleQuoteInline = useCallback((s: { text: string; mentionName?: string }) => quoteToDraft(s), [quoteToDraft]);
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      if (!topic) return;
+      const authorName = vm.directory.get(message.author_kind, message.author_id).name;
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
+    },
+    [topic, vm.directory, draftScope],
+  );
   const handleReviewed = useCallback(() => toast({ message: t("run.changes.reviewedToast") }), [toast, t]);
   const handleDecide = useCallback((op: Operation, d: "approved" | "rejected") => void actions.decide(op.id, d), [actions.decide]);
   const handleStopRun = useCallback((run: Run) => void actions.stopRuns([run.id]), [actions.stopRuns]);
@@ -339,7 +348,8 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onWithdrawMessage={handleWithdraw} onInterruptForMessage={handleInterrupt}
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}
-            onQuoteToDraft={handleQuoteInline} onUpload={attachmentDraft.upload}
+            onQuoteToDraft={handleQuoteInline} onQuoteReply={handleQuoteReply}
+            onJumpToQuote={decisions.handleJumpToQuote} onUpload={attachmentDraft.upload}
             onRetryAttachment={attachmentDraft.retry}
             onRemoveAttachment={attachmentDraft.remove} onRestoreAttachments={attachmentDraft.restore}
             onAttachExisting={attachmentDraft.attach} onSend={actions.send}

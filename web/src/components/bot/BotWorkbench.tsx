@@ -116,7 +116,8 @@ export function BotWorkbench({
   usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
   const currentUserId = session.user?.id ?? null;
-  const draftKey = homeTopicId ? scopedDraftKey(homeTopicId, { userId: currentUserId, workspaceId }) : "__none__";
+  const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId }), [currentUserId, workspaceId]);
+  const draftKey = homeTopicId ? scopedDraftKey(homeTopicId, draftScope) : "__none__";
   const layout = useBotWorkbenchLayout({ agentId, isDrawer, inspectorRequest, onInspectorChange });
   const takeoversState = useBotTakeovers(session.config, agentId, { enabled: botEnabled, stream });
   const conversation = useConversation(session.config, homeTopicId, stream);
@@ -159,6 +160,7 @@ export function BotWorkbench({
   const actions = useBotWorkbenchActions({
     config: session.config,
     draftKey,
+    draftScope,
     workspaceId,
     agentId,
     isDrawer,

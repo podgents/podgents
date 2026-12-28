@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { EventEnvelope } from "@contracts/event-envelope";
 import type { MessageInteraction } from "@/lib/richBlocks";
 import type { ClientConfig } from "@/lib/api";
+import { clearDraftQuoteIfMatch } from "@/lib/composerDraft";
 import * as conv from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { derivePresence, type PresenceEntry } from "@/lib/presence";
@@ -87,10 +88,16 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     const hidden = (i: MessageInteraction) => i.reply_message_id && rt.withdrawn.has(i.reply_message_id);
     for (const m of next) {
       if (m.topic_id !== topicId || m.withdrawn_at || rt.withdrawn.has(m.id)) continue;
+      let item = m;
       // The source form also contains a copy of its reply payload.
-      if (m.interactions?.some(hidden)) {
-        messages.push({ ...m, interactions: m.interactions.map((i) => hidden(i) ? { ...i, payload: {} } : i) });
-      } else messages.push(m);
+      if (item.interactions?.some(hidden)) {
+        item = { ...item, interactions: item.interactions.map((i) => (hidden(i) ? { ...i, payload: {} } : i)) };
+      }
+      // Redact quote previews whose target message has already been withdrawn.
+      if (item.quote?.message_id && rt.withdrawn.has(item.quote.message_id)) {
+        item = { ...item, quote: { withdrawn: true } };
+      }
+      messages.push(item);
     }
     rt.msgs = messages;
     setSt((p) => (p.scope === scopeKey
@@ -371,6 +378,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
       if (sub.run_id && e.type.startsWith("operation.")) rt.opRuns.add(sub.run_id);
       if (e.type === "message.withdrawn" && sub.topic_id === topicId && sub.message_id) {
         rt.withdrawn.add(sub.message_id);
+        clearDraftQuoteIfMatch(topicId, sub.message_id, { workspaceId: config.workspaceId });
         withdrawn = true;
       }
       if (e.type === "message.interacted" && sub.topic_id === topicId && sub.message_id) interacted.add(sub.message_id);
@@ -402,10 +410,10 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     }
   }, [stream, rt, config.baseUrl, config.workspaceId, config.token, topicId, sync, setMsgs]);
 
-  const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
+  const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
     if (!rt.active || !isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
     const gen = rt.gen, epoch = rt.readEpoch;
-    const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
+    const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, reply_to_message_id: o?.replyToMessageId, delivery_mode: o?.deliveryMode });
     if (gen === rt.gen && msg.topic_id === topicId) {
       if (rt.detached) void sync("full");
       else if (epoch === rt.readEpoch) setMsgs(mergeMsgs(rt.msgs, [msg]));
@@ -418,6 +426,7 @@ export function useConversation(config: ClientConfig, topicId: string | null, st
     if (!rt.active || !isCatalogReady(config) || !topicId) return null;
     const gen = rt.gen;
     const w = await conv.withdrawMessage(config, topicId, id);
+    clearDraftQuoteIfMatch(topicId, id, { workspaceId: config.workspaceId });
     if (gen !== rt.gen || w.topic_id !== topicId || w.id !== id) return null;
     rt.withdrawn.add(id);
     setMsgs(rt.msgs);

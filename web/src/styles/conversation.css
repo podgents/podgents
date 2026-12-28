@@ -490,6 +490,14 @@ a.ppl-chip:focus-visible { outline: none; border-color: var(--brand-400); box-sh
   .detail-chip .chev { opacity: 0.72; }
 }
 
+.msg-actions-inline { display: inline-flex; align-items: center; gap: 2px; }
+.msg-actions-menu { display: none; align-items: center; }
+
+@media (hover: none), (max-width: 760px) {
+  .msg-actions-inline { display: none; }
+  .msg-actions-menu { display: inline-flex; }
+}
+
 /* ============ Shared base primitives & helpers ============ */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
 
@@ -552,6 +560,12 @@ a.ppl-chip:focus-visible { outline: none; border-color: var(--brand-400); box-sh
 [data-theme="dark"] [data-slot="message-card"][data-variant="mine"] {
   background: color-mix(in srgb, var(--brand-500) 26%, var(--surface-3));
   border-color: color-mix(in srgb, var(--brand-400) 30%, var(--line));
+}
+[data-theme="dark"] [data-slot="message-card"][data-variant="mine"] .msg-quote-card {
+  background: color-mix(in srgb, var(--surface) 42%, transparent);
+}
+[data-theme="dark"] [data-slot="message-card"][data-variant="mine"] .msg-quote-card:hover {
+  background: color-mix(in srgb, var(--surface) 64%, transparent);
 }
 [data-theme="dark"] [data-slot="message-card"][data-variant="user"] { background: var(--surface-3); border-color: var(--line); }
 

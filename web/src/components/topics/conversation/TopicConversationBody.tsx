@@ -25,6 +25,7 @@ import type {
   Message,
   MessageAttachment,
   MessageDeliveryMode,
+  MessageQuote,
   Operation,
   Run,
   Topic,
@@ -124,12 +125,14 @@ export interface TopicConversationBodyProps {
   onRecordDecision: (message: Message) => void;
   onOpenDecisions: () => void;
   onQuoteToDraft: (snippet: { text: string; mentionName?: string }) => void;
+  onQuoteReply: (message: Message) => void;
+  onJumpToQuote: (quote: MessageQuote) => void;
   onUpload: (files: FileList | File[]) => Promise<void>;
   onRetryAttachment?: (id: string) => void | Promise<void>;
   onRemoveAttachment: (id: string) => void;
   onRestoreAttachments: (items: DraftAttachment[]) => void;
   onAttachExisting: (item: DraftAttachment) => void;
-  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => Promise<boolean>;
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => Promise<boolean>;
   canInterruptComposer: (mentions: string[]) => boolean;
   onOpenSubtopic: () => void;
 }
@@ -222,6 +225,8 @@ export function TopicConversationBody({
   onRecordDecision,
   onOpenDecisions,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
   onUpload,
   onRetryAttachment,
   onRemoveAttachment,
@@ -334,6 +339,8 @@ export function TopicConversationBody({
             jumpTarget={jumpTarget}
             highlightedMessageId={highlightedMessageId}
             onQuoteToDraft={onQuoteToDraft}
+            onQuoteReply={onQuoteReply}
+            onJumpToQuote={onJumpToQuote}
           />
           <div className="chat-composer" ref={composerRef}>
             {topic.mode === "free" ? (

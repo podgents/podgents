@@ -30,15 +30,17 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { invalidateShared } from "@/lib/resourceCache";
 import { navigate } from "@/lib/router";
+import { enqueueDraftQuote, readDraft, readDraftQuote, type DraftScope } from "@/lib/composerDraft";
 import { interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 
 export interface BotWorkbenchConversationActions {
   send: (
     text: string,
-    opts?: { mentions?: string[]; clientMessageId?: string; deliveryMode?: MessageDeliveryMode },
+    opts?: { mentions?: string[]; clientMessageId?: string; replyToMessageId?: string; deliveryMode?: MessageDeliveryMode },
   ) => Promise<unknown>;
   sync: (mode: "full" | "delta") => Promise<unknown>;
   loadEarlier: () => Promise<unknown> | void;
+  loadUntilSequence?: (target: number) => Promise<boolean>;
   loadLater?: () => Promise<unknown> | void;
   loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
   jumpToLatest?: (signal?: AbortSignal) => Promise<boolean | void>;
@@ -51,6 +53,7 @@ export interface BotWorkbenchConversationActions {
 export interface UseBotWorkbenchActionsOptions {
   config: ClientConfig;
   draftKey: string;
+  draftScope?: DraftScope;
   workspaceId: string;
   agentId: string;
   isDrawer: boolean;
@@ -76,6 +79,7 @@ export interface UseBotWorkbenchActionsOptions {
 export function useBotWorkbenchActions({
   config,
   draftKey,
+  draftScope,
   workspaceId,
   agentId,
   isDrawer,
@@ -114,7 +118,9 @@ export function useBotWorkbenchActions({
   const [restoreDraftState, setRestoreDraftState] = useState<{ text: string; seq: number; draftKey: string } | null>(null);
 
   useEffect(() => {
+    setSending(false);
     setSendErrorState(null);
+    setWithdrawingMessageId(null);
     setRestoreDraftState(null);
   }, [draftKey]);
 
@@ -252,7 +258,7 @@ export function useBotWorkbenchActions({
   ]);
 
   const send = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
+    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
       const targetKey = activeDraftKeyRef.current;
       setSending(true);
       setSendErrorState(null);
@@ -260,16 +266,18 @@ export function useBotWorkbenchActions({
         await conversationActions.send(text, {
           mentions,
           clientMessageId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+          replyToMessageId,
           deliveryMode,
         });
-        if (activeDraftKeyRef.current === targetKey) {
-          resetAttachments();
-          if (deliveryMode === "interrupt") {
-            void conversationActions.sync("delta");
-          }
-        }
         reloadBot();
         invalidateAgentCaches();
+        if (activeDraftKeyRef.current !== targetKey) {
+          return false;
+        }
+        resetAttachments();
+        if (deliveryMode === "interrupt") {
+          void conversationActions.sync("delta");
+        }
         return true;
       } catch (error) {
         if (activeDraftKeyRef.current === targetKey) {
@@ -277,7 +285,9 @@ export function useBotWorkbenchActions({
         }
         return false;
       } finally {
-        setSending(false);
+        if (activeDraftKeyRef.current === targetKey) {
+          setSending(false);
+        }
       }
     },
     [conversationActions, invalidateAgentCaches, localizeFailure, reloadBot, resetAttachments],
@@ -287,27 +297,51 @@ export function useBotWorkbenchActions({
     async (message: Message) => {
       if (withdrawingMessageId) return;
       const targetKey = activeDraftKeyRef.current;
+      const originTopicId = topic?.id ?? null;
       setWithdrawingMessageId(message.id);
       try {
         await conversationActions.withdraw(message.id);
-        if (activeDraftKeyRef.current === targetKey && message.body?.trim()) {
+        reloadBot();
+        if (activeDraftKeyRef.current !== targetKey) {
+          return;
+        }
+        if (
+          originTopicId &&
+          !readDraft(originTopicId, draftScope).trim() &&
+          !readDraftQuote(originTopicId, draftScope) &&
+          message.quote &&
+          !message.quote.withdrawn &&
+          !message.quote.restricted &&
+          message.quote.message_id &&
+          message.quote.sequence
+        ) {
+          enqueueDraftQuote(
+            originTopicId,
+            {
+              messageId: message.quote.message_id,
+              sequence: message.quote.sequence,
+              verified: false,
+            },
+            draftScope,
+          );
+        }
+        if (message.body?.trim()) {
           setRestoreDraftState((prev) => ({
             text: message.body ?? "",
             seq: (prev?.seq ?? 0) + 1,
             draftKey: targetKey,
           }));
         }
-        reloadBot();
       } catch (error) {
-        toast({ message: localizeFailure(error, "chat.delivery.withdrawFailed") });
         if (activeDraftKeyRef.current === targetKey) {
+          toast({ message: localizeFailure(error, "chat.delivery.withdrawFailed") });
           void conversationActions.sync("delta");
         }
       } finally {
         setWithdrawingMessageId((cur) => (cur === message.id ? null : cur));
       }
     },
-    [conversationActions, localizeFailure, reloadBot, toast, withdrawingMessageId],
+    [conversationActions, draftScope?.userId, draftScope?.workspaceId, localizeFailure, reloadBot, toast, topic?.id, withdrawingMessageId],
   );
 
   const canInterruptComposer = useCallback(

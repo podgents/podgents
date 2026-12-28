@@ -5,11 +5,25 @@ import { ATTACHMENT_SCHEME } from "./attachmentRef";
 import { readStorage, removeStorage, writeStorage } from "./storage";
 
 const PREFIX = "podgents.draft.";
+const QUOTE_PREFIX = "podgents.draftQuote.";
 export const NEW_TOPIC_DRAFT = "new-topic";
 export interface DraftSnippetRequest { text: string; mentionName?: string }
+export interface StoredDraftQuote {
+  messageId: string;
+  sequence: number;
+}
+export interface DraftQuote extends StoredDraftQuote {
+  authorKind?: "user" | "agent" | "system";
+  authorId?: string;
+  authorName?: string;
+  excerpt?: string;
+  attachmentCount?: number;
+  verified?: boolean;
+}
 export interface DraftScope { userId?: string | null; workspaceId?: string | null }
 
 const snippetListeners = new Map<string, Set<(s: DraftSnippetRequest) => void>>();
+const quoteListeners = new Map<string, Set<(q: DraftQuote | null) => void>>();
 const focusListeners = new Map<string, Set<() => void>>();
 const sub = <T,>(map: Map<string, Set<T>>, k: string, fn: T) => {
   (map.get(k) ?? map.set(k, new Set()).get(k)!).add(fn);
@@ -34,18 +48,109 @@ export const writeDraft = (draft: string, body: string, scope?: DraftScope) => {
   else removeStorage(key);
 };
 
-/** Removes all persisted composer drafts from local storage (used on sign-out). */
+/** Removes all persisted composer drafts and quote locators from local storage (used on sign-out). */
 export function clearAllDrafts(): void {
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
     const keys: string[] = [];
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i);
-      if (k && k.startsWith(PREFIX)) keys.push(k);
+      if (k && (k.startsWith(PREFIX) || k.startsWith(QUOTE_PREFIX))) keys.push(k);
     }
     for (const k of keys) window.localStorage.removeItem(k);
   } catch { /* ignore */ }
 }
+
+/**
+ * Reads the persisted quote locator (id + sequence only). Any legacy cached preview fields
+ * in localStorage are stripped immediately so withdrawn content cannot resurface offline.
+ */
+export function readDraftQuote(draft: string, scope?: DraftScope): DraftQuote | null {
+  const storageKey = QUOTE_PREFIX + scopedDraftKey(draft, scope);
+  const raw = readStorage(storageKey);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const messageId = typeof parsed.messageId === "string" ? parsed.messageId.trim() : "";
+    const sequence = typeof parsed.sequence === "number" && Number.isFinite(parsed.sequence) && parsed.sequence > 0 ? parsed.sequence : 0;
+    if (!messageId || !sequence) {
+      removeStorage(storageKey);
+      return null;
+    }
+    const keys = Object.keys(parsed);
+    if (keys.some((k) => k !== "messageId" && k !== "sequence")) {
+      writeStorage(storageKey, JSON.stringify({ messageId, sequence }));
+    }
+    return { messageId, sequence, verified: false };
+  } catch {
+    removeStorage(storageKey);
+    return null;
+  }
+}
+
+/** Persists only the quote locator (messageId + sequence) to localStorage; never stores author or excerpt. */
+export function writeDraftQuote(draft: string, quote: DraftQuote | null, scope?: DraftScope): void {
+  const storageKey = QUOTE_PREFIX + scopedDraftKey(draft, scope);
+  if (!quote) {
+    removeStorage(storageKey);
+    return;
+  }
+  const locator: StoredDraftQuote = { messageId: quote.messageId, sequence: quote.sequence };
+  writeStorage(storageKey, JSON.stringify(locator));
+}
+
+export function enqueueDraftQuote(draft: string, quote: DraftQuote | null, scope?: DraftScope): void {
+  const key = scopedDraftKey(draft, scope);
+  writeDraftQuote(draft, quote, scope);
+  const set = quoteListeners.get(key);
+  if (set?.size) {
+    for (const fn of set) fn(quote);
+  }
+}
+
+function draftQuoteKeyMatches(key: string, draft: string, scope?: DraftScope): boolean {
+  const ws = scope?.workspaceId?.trim();
+  const user = scope?.userId?.trim();
+  if (user && ws) return key === scopedDraftKey(draft, scope);
+  if (key === draft) return true;
+  if (!key.endsWith(`:${draft}`)) return false;
+  if (!ws) return true;
+  const parts = key.slice(0, -(draft.length + 1)).split(":");
+  return parts.length === 2 && parts[1] === encodeURIComponent(ws);
+}
+
+export function clearDraftQuoteIfMatch(draft: string, messageId: string, scope?: DraftScope): void {
+  const matchedKeys = new Set<string>();
+  const directKey = scopedDraftKey(draft, scope);
+  const direct = readDraftQuote(draft, scope);
+  if (direct?.messageId === messageId) matchedKeys.add(directKey);
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const storageKey = window.localStorage.key(i);
+        if (!storageKey || !storageKey.startsWith(QUOTE_PREFIX)) continue;
+        const key = storageKey.slice(QUOTE_PREFIX.length);
+        if (!draftQuoteKeyMatches(key, draft, scope)) continue;
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (parsed.messageId === messageId) matchedKeys.add(key);
+        } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+  for (const key of matchedKeys) {
+    removeStorage(QUOTE_PREFIX + key);
+    const set = quoteListeners.get(key);
+    if (set?.size) {
+      for (const fn of set) fn(null);
+    }
+  }
+}
+
+export const subscribeDraftQuote = (draft: string, fn: (q: DraftQuote | null) => void, scope?: DraftScope) =>
+  sub(quoteListeners, scopedDraftKey(draft, scope), fn);
 
 export function mergeDraftSnippet(current: string, snippet: DraftSnippetRequest): string {
   const text = snippet.text.trimEnd();
