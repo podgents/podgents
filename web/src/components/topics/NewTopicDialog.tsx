@@ -17,7 +17,17 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
 import { agentUsable, type Agent, type Project, type WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { NEW_TOPIC_DRAFT, draftAttachmentsOf, readDraft, writeDraft } from "@/lib/composerDraft";
+import {
+  NEW_TOPIC_DRAFT,
+  draftAttachmentsOf,
+  hasLocalDraftAttachment,
+  readDraft,
+  reconcileComposerAttachments,
+  resolveUploadedAttachmentRefs,
+  scopedDraftKey,
+  stripAttachmentRef,
+  writeDraft,
+} from "@/lib/composerDraft";
 import { createTopic, type Topic } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -25,6 +35,7 @@ import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
 import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { FailedAttachmentStrip } from "./FailedAttachmentStrip";
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
 export interface NewTopicDialogProps {
@@ -88,8 +99,15 @@ export function NewTopicDialog({
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
-  const [first, setFirst] = useState("");
+  const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId: config.workspaceId }), [currentUserId, config.workspaceId]);
+  const draftKey = scopedDraftKey(NEW_TOPIC_DRAFT, draftScope);
+  const activeScopeRef = useRef({ open, key: draftKey });
+  activeScopeRef.current = { open, key: draftKey };
+  const mountedRef = useRef(true);
+  const submitGenRef = useRef(0);
+  const attachmentDraft = useAttachmentDraft(config, open ? draftKey : "__closed__");
+  const [syncedDraft, setSyncedDraft] = useState({ open, key: draftKey });
+  const [first, setFirst] = useState(() => (open ? readDraft(NEW_TOPIC_DRAFT, draftScope) : ""));
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -116,22 +134,52 @@ export function NewTopicDialog({
     if (!slashOpen) popoverInteractingRef.current = false;
   }, [slashOpen]);
 
-  useEffect(() => clearBlurTimer, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitGenRef.current += 1;
+      clearBlurTimer();
+    };
+  }, []);
 
   // Persist the first message as it is typed so closing the dialog or reloading resumes it.
   const change = (next: string) => {
     setFirst(next);
-    writeDraft(NEW_TOPIC_DRAFT, next);
+    writeDraft(NEW_TOPIC_DRAFT, next, draftScope);
   };
 
-  // Restore the local draft when the dialog opens; the editor mounts one commit later and loads the body itself.
-  const restored = useMemo(() => (open ? readDraft(NEW_TOPIC_DRAFT) : ""), [open]);
-
+  // Restore the scoped local draft whenever the dialog opens or the active user/workspace changes.
   useEffect(() => {
-    if (!open) return;
-    setFirst(restored);
-    attachmentDraft.restore(draftAttachmentsOf(restored));
-  }, [open, restored]);
+    submitGenRef.current += 1;
+    setSubmitting(false);
+    setFailure(null);
+    if (!open) {
+      setSyncedDraft((cur) => (cur.open ? { open: false, key: draftKey } : cur));
+      return;
+    }
+    const savedBody = readDraft(NEW_TOPIC_DRAFT, draftScope);
+    setFirst(savedBody);
+    setSyncedDraft({ open: true, key: draftKey });
+    attachmentDraft.restore(draftAttachmentsOf(savedBody));
+  }, [open, draftKey]);
+
+  const switchingDraft = open && (!syncedDraft.open || syncedDraft.key !== draftKey);
+  const activeFirst = switchingDraft ? readDraft(NEW_TOPIC_DRAFT, draftScope) : first;
+  const effectiveAttachments = useMemo(
+    () => reconcileComposerAttachments(activeFirst, switchingDraft ? draftAttachmentsOf(activeFirst) : attachmentDraft.items),
+    [activeFirst, switchingDraft, attachmentDraft.items],
+  );
+
+  const handleRemoveAttachment = (id: string) => {
+    attachmentDraft.remove(id);
+    const current = editorRef.current?.getMarkdown() ?? activeFirst;
+    const cleaned = stripAttachmentRef(current, id);
+    if (cleaned !== current) {
+      editorRef.current?.setMarkdown(cleaned);
+      change(cleaned);
+    }
+  };
 
   const people = useMemo(() => {
     const list: Participant[] = agents
@@ -311,9 +359,10 @@ export function NewTopicDialog({
     setSubmitting(false);
   };
 
-  const readyAttachments = attachmentDraft.items.filter((item) => item.status === "ready");
-  const uploadingAttachment = attachmentDraft.items.some((item) => item.status === "uploading");
-  const canSubmit = (first.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !submitting;
+  const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");
+  const uploadingAttachment = effectiveAttachments.some((item) => item.status === "uploading");
+  const hasFailedAttachment = effectiveAttachments.some((item) => item.status === "failed");
+  const canSubmit = (activeFirst.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -323,6 +372,13 @@ export function NewTopicDialog({
 
   const submit = async () => {
     if (!canSubmit) return;
+    const rawBody = editorRef.current?.getMarkdown() ?? activeFirst;
+    const body = resolveUploadedAttachmentRefs(rawBody, effectiveAttachments);
+    if (hasLocalDraftAttachment(body)) return;
+    const targetKey = draftKey;
+    const targetScope = draftScope;
+    const targetWorkspaceId = config.workspaceId;
+    const gen = ++submitGenRef.current;
     setSubmitting(true);
     setFailure(null);
     try {
@@ -340,19 +396,49 @@ export function NewTopicDialog({
         group_id: group?.id || undefined,
         first_message: {
           body_format: "markdown",
-          body: editorRef.current?.getMarkdown() ?? first,
+          body,
         },
       });
-      attachmentDraft.reset();
-      writeNewTopicDefaults(config.workspaceId, { visibility, mode, participants });
-      reset();
-      editorRef.current?.clear();
-      setFirst("");
+      writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
+      // Clear persisted draft only when it still matches the submitted snapshot so newer drafts survive late responses.
+      const savedDraft = readDraft(NEW_TOPIC_DRAFT, targetScope);
+      if (savedDraft === rawBody || savedDraft === body) {
+        writeDraft(NEW_TOPIC_DRAFT, "", targetScope);
+      }
+      if (
+        !mountedRef.current ||
+        !activeScopeRef.current.open ||
+        activeScopeRef.current.key !== targetKey ||
+        submitGenRef.current !== gen
+      ) {
+        return;
+      }
+      const currentBody = editorRef.current?.getMarkdown() ?? "";
+      if (currentBody === rawBody || currentBody === body) {
+        attachmentDraft.reset();
+        reset();
+        editorRef.current?.clear();
+        setFirst("");
+      }
       onCreated(topic);
     } catch (error) {
-      setFailure(error instanceof ApiFailure ? error : null);
+      if (
+        mountedRef.current &&
+        activeScopeRef.current.open &&
+        activeScopeRef.current.key === targetKey &&
+        submitGenRef.current === gen
+      ) {
+        setFailure(error instanceof ApiFailure ? error : null);
+      }
     } finally {
-      setSubmitting(false);
+      if (
+        mountedRef.current &&
+        activeScopeRef.current.open &&
+        activeScopeRef.current.key === targetKey &&
+        submitGenRef.current === gen
+      ) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -460,6 +546,7 @@ export function NewTopicDialog({
                   error={failure ? t(failure.messageKey) : undefined}
                 >
                   <ComposerEditor
+                    key={draftKey}
                     ref={editorRef}
                     onChange={change}
                     onMention={() => undefined}
@@ -470,12 +557,12 @@ export function NewTopicDialog({
                     }}
                     onSubmit={() => void submit()}
                     onPasteFiles={(files) => void attachmentDraft.upload(files)}
-                    attachments={attachmentDraft.items}
-                    onRemoveAttachment={attachmentDraft.remove}
+                    attachments={effectiveAttachments}
+                    onRemoveAttachment={handleRemoveAttachment}
                     onOpenAttachment={() => undefined}
                     ariaLabel={t("topic.new.field.first")}
                     placeholder={t("topic.new.placeholder.first")}
-                    defaultValue={restored}
+                    defaultValue={activeFirst}
                     autoFocus
                     maxHeight="40dvh"
                     className="min-h-[126px] px-0.5 pt-1 text-[16px] leading-relaxed desk:text-[15px]"
@@ -519,6 +606,17 @@ export function NewTopicDialog({
               />
             ) : null}
           </Popover>
+
+          <FailedAttachmentStrip
+            attachments={effectiveAttachments}
+            onRetry={attachmentDraft.retry}
+            onReselect={(id) => {
+              handleRemoveAttachment(id);
+              fileRef.current?.click();
+            }}
+            onRemove={handleRemoveAttachment}
+            className="px-0 pt-2"
+          />
 
           <div className="mt-2 flex items-center gap-1 pt-1">
             <div className="strip-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">

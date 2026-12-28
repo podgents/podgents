@@ -205,13 +205,17 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
     },
     [conversationActions, topic],
   );
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
   const handleQuoteReply = useCallback(
     (message: Message) => {
       if (!topic) return;
       const authorName = directory.get(message.author_kind, message.author_id).name;
-      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName));
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
     },
-    [topic, directory],
+    [topic, directory, draftScope],
   );
 
   const emptyStarter = useMemo(
@@ -363,9 +367,11 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
               onStop={handleStopActiveRuns}
               attachments={attachmentDraft.items}
               onUpload={attachmentDraft.upload}
+              onRetryAttachment={attachmentDraft.retry}
               onRemoveAttachment={attachmentDraft.remove}
               onPreviewAttachment={onPreviewAttachment}
               draftId={topic.id}
+              draftScope={draftScope}
               onRestoreAttachments={attachmentDraft.restore}
               onAttachExisting={attachmentDraft.attach}
               config={config}

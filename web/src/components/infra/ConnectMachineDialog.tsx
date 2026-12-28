@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { StatusDot, Tag } from "@/components/ui/pill";
 import { useToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { createConnectToken, getInstallSession, type ConnectToken, type InstallSession } from "@/lib/infra";
 import { ApiFailure } from "@/lib/errors";
 import { MIN_LOADING_MS } from "@/hooks/useMinimumVisible";
@@ -135,7 +136,7 @@ export function ConnectMachineDialog({ open, onClose, onConnected }: { open: boo
             <div className="flex items-start gap-2.5">
               <span className="flex-none select-none pt-px text-[#F09A7B]" aria-hidden="true">$</span>
               <code className="min-w-0 flex-1 select-all whitespace-pre-wrap break-words leading-relaxed">{token.install_command}</code>
-              <Button size="icon" variant="ghost" className="flex-none text-[#9FD9C3] hover:bg-[#18302A] hover:text-[#CFE3D9]" aria-label={t("infra.connect.copy")} title={t("infra.connect.copy")} onClick={() => void navigator.clipboard.writeText(token.install_command).then(() => toast({ message: t("infra.connect.copied") }), () => toast({ message: t("infra.connect.copyFailed"), tone: "error" }))}>
+              <Button size="icon" variant="ghost" className="flex-none text-[#9FD9C3] hover:bg-[#18302A] hover:text-[#CFE3D9]" aria-label={t("infra.connect.copy")} title={t("infra.connect.copy")} onClick={() => void copyTextToClipboard(token.install_command).then((ok) => toast(ok ? { message: t("infra.connect.copied") } : { message: t("infra.connect.copyFailed"), tone: "error" }))}>
                 <Copy className="ic" aria-hidden="true" />
               </Button>
             </div>

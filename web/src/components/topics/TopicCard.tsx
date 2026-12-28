@@ -9,6 +9,7 @@ import {
 import { Upload } from "lucide-react";
 
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { scopedDraftKey } from "@/lib/composerDraft";
 import { useSpotlight } from "@/hooks/useMotion";
 import { cn } from "@/lib/cn";
 import type { Message, Operation, Run, TopicStatus } from "@/lib/conversation";
@@ -49,7 +50,8 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const { t } = useI18n();
   const { spotlightStyle, onMouseMove, onMouseLeave } = useSpotlight();
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
+  const draftScope = { userId: currentUserId, workspaceId: config.workspaceId };
+  const attachmentDraft = useAttachmentDraft(config, scopedDraftKey(listTopic.id, draftScope));
 
   const vm = useTopicCardViewModel({
     listTopic,
@@ -71,6 +73,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const composerState = useTopicCardComposerState({
     topicId: vm.topic.id,
     listTopicId: listTopic.id,
+    draftScope,
     sendingRef,
     attachmentCount: attachmentDraft.items.length,
     onAcknowledge: vm.acknowledge,
@@ -79,6 +82,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
 
   const actions = useTopicCardActions({
     config,
+    draftScope,
     topic: vm.topic,
     hydrated: vm.hydrated,
     canManage,
@@ -280,7 +284,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
       />
 
       <TopicCardComposer
-        topic={vm.topic} config={config} directory={vm.directory} presence={vm.presence}
+        topic={vm.topic} config={config} draftScope={draftScope} directory={vm.directory} presence={vm.presence}
         composerWrapRef={composerState.composerWrapRef} quickFileRef={composerState.quickFileRef}
         composerActive={composerState.composerActive} autoMention={composerState.autoMention}
         mentionRequest={composerState.mentionRequest} quickDraft={composerState.quickDraft}
@@ -289,7 +293,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         quickReplyAriaLabel={quickReplyAriaLabel} sendAriaLabel={sendAriaLabel}
         onQuickDraftChange={composerState.setQuickDraft} onAcknowledge={vm.acknowledge}
         onExpandComposer={composerState.expandComposer} onCollapseComposer={composerState.collapseComposer}
-        onUpload={attachmentDraft.upload} onRemoveAttachment={attachmentDraft.remove}
+        onUpload={attachmentDraft.upload} onRetryAttachment={attachmentDraft.retry} onRemoveAttachment={attachmentDraft.remove}
         onRestoreAttachments={attachmentDraft.restore} onAttachExisting={attachmentDraft.attach}
         onPreviewAttachment={onPreviewAttachment} onSend={actions.sendMessage}
         onSubmitQuickReply={actions.submitQuickReply} onStopActiveRuns={handleStopActiveRuns}

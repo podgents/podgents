@@ -29,7 +29,7 @@ import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { invalidateShared } from "@/lib/resourceCache";
 import { navigate } from "@/lib/router";
-import { enqueueDraftQuote, readDraft, readDraftQuote } from "@/lib/composerDraft";
+import { enqueueDraftQuote, readDraft, readDraftQuote, type DraftScope } from "@/lib/composerDraft";
 import { interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 
 export interface BotWorkbenchConversationActions {
@@ -48,6 +48,8 @@ export interface BotWorkbenchConversationActions {
 
 export interface UseBotWorkbenchActionsOptions {
   config: ClientConfig;
+  draftKey: string;
+  draftScope?: DraftScope;
   workspaceId: string;
   agentId: string;
   isDrawer: boolean;
@@ -72,6 +74,8 @@ export interface UseBotWorkbenchActionsOptions {
 /** Provides stable callbacks and busy/error state for Bot lifecycle and home-conversation actions. */
 export function useBotWorkbenchActions({
   config,
+  draftKey,
+  draftScope,
   workspaceId,
   agentId,
   isDrawer,
@@ -98,23 +102,26 @@ export function useBotWorkbenchActions({
   const [enabling, setEnabling] = useState(false);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [waking, setWaking] = useState(false);
+  const activeDraftKeyRef = useRef(draftKey);
+  activeDraftKeyRef.current = draftKey;
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendErrorState, setSendErrorState] = useState<{ draftKey: string; message: string } | null>(null);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [decideError, setDecideError] = useState<string | null>(null);
   const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ topicId: string; text: string; seq: number } | null>(null);
-  const activeTopicIdRef = useRef<string | null>(topic?.id ?? null);
-  activeTopicIdRef.current = topic?.id ?? null;
+  const [restoreDraftState, setRestoreDraftState] = useState<{ text: string; seq: number; draftKey: string } | null>(null);
 
   useEffect(() => {
     setSending(false);
-    setSendError(null);
+    setSendErrorState(null);
     setWithdrawingMessageId(null);
-    setRestoreDraftRequest(null);
-  }, [topic?.id]);
+    setRestoreDraftState(null);
+  }, [draftKey]);
+
+  const sendError = sendErrorState?.draftKey === draftKey ? sendErrorState.message : null;
+  const restoreDraftRequest = restoreDraftState?.draftKey === draftKey ? restoreDraftState : null;
 
   const localizeFailure = useCallback(
     (error: unknown, fallbackKey = "error.internal_error") => {
@@ -248,9 +255,9 @@ export function useBotWorkbenchActions({
 
   const send = useCallback(
     async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
-      const originTopicId = topic?.id ?? null;
+      const targetKey = activeDraftKeyRef.current;
       setSending(true);
-      setSendError(null);
+      setSendErrorState(null);
       try {
         await conversationActions.send(text, {
           mentions,
@@ -260,7 +267,7 @@ export function useBotWorkbenchActions({
         });
         reloadBot();
         invalidateAgentCaches();
-        if (activeTopicIdRef.current !== originTopicId) {
+        if (activeDraftKeyRef.current !== targetKey) {
           return false;
         }
         resetAttachments();
@@ -269,52 +276,68 @@ export function useBotWorkbenchActions({
         }
         return true;
       } catch (error) {
-        if (activeTopicIdRef.current === originTopicId) {
-          setSendError(localizeFailure(error, "chat.sendFailed"));
+        if (activeDraftKeyRef.current === targetKey) {
+          setSendErrorState({ draftKey: targetKey, message: localizeFailure(error, "chat.sendFailed") });
         }
         return false;
       } finally {
-        if (activeTopicIdRef.current === originTopicId) {
+        if (activeDraftKeyRef.current === targetKey) {
           setSending(false);
         }
       }
     },
-    [topic?.id, conversationActions, invalidateAgentCaches, localizeFailure, reloadBot, resetAttachments],
+    [conversationActions, invalidateAgentCaches, localizeFailure, reloadBot, resetAttachments],
   );
 
   const withdrawUserMessage = useCallback(
     async (message: Message) => {
       if (withdrawingMessageId) return;
+      const targetKey = activeDraftKeyRef.current;
       const originTopicId = topic?.id ?? null;
       setWithdrawingMessageId(message.id);
       try {
         await conversationActions.withdraw(message.id);
         reloadBot();
-        if (!originTopicId || activeTopicIdRef.current !== originTopicId) {
+        if (activeDraftKeyRef.current !== targetKey) {
           return;
         }
-        if (!readDraft(originTopicId).trim() && !readDraftQuote(originTopicId) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
-          enqueueDraftQuote(originTopicId, {
-            messageId: message.quote.message_id,
-            sequence: message.quote.sequence,
-            verified: false,
-          });
+        if (
+          originTopicId &&
+          !readDraft(originTopicId, draftScope).trim() &&
+          !readDraftQuote(originTopicId, draftScope) &&
+          message.quote &&
+          !message.quote.withdrawn &&
+          !message.quote.restricted &&
+          message.quote.message_id &&
+          message.quote.sequence
+        ) {
+          enqueueDraftQuote(
+            originTopicId,
+            {
+              messageId: message.quote.message_id,
+              sequence: message.quote.sequence,
+              verified: false,
+            },
+            draftScope,
+          );
         }
         if (message.body?.trim()) {
-          setRestoreDraftRequest((prev) => ({ topicId: originTopicId, text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
+          setRestoreDraftState((prev) => ({
+            text: message.body ?? "",
+            seq: (prev?.seq ?? 0) + 1,
+            draftKey: targetKey,
+          }));
         }
       } catch (error) {
-        if (activeTopicIdRef.current === originTopicId) {
+        if (activeDraftKeyRef.current === targetKey) {
           toast({ message: localizeFailure(error, "chat.delivery.withdrawFailed") });
           void conversationActions.sync("delta");
         }
       } finally {
-        if (activeTopicIdRef.current === originTopicId) {
-          setWithdrawingMessageId(null);
-        }
+        setWithdrawingMessageId((cur) => (cur === message.id ? null : cur));
       }
     },
-    [conversationActions, localizeFailure, reloadBot, toast, topic?.id, withdrawingMessageId],
+    [conversationActions, draftScope?.userId, draftScope?.workspaceId, localizeFailure, reloadBot, toast, topic?.id, withdrawingMessageId],
   );
 
   const canInterruptComposer = useCallback(
@@ -394,7 +417,7 @@ export function useBotWorkbenchActions({
   );
 
   const resetActionErrors = useCallback(() => {
-    setSendError(null);
+    setSendErrorState(null);
     setDecideError(null);
   }, []);
 

@@ -99,6 +99,9 @@ func (s *Server) idempotent(scope string) func(http.Handler) http.Handler {
 					return
 				}
 				w.Header().Set("Idempotent-Replay", "true")
+				if s.replayTopicReceipt(w, r, stored.Status, stored.Body) {
+					return
+				}
 				if len(stored.Body) > 0 {
 					w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				}

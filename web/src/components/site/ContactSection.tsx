@@ -2,7 +2,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink, Mail, Send } from "lucide-react";
 
 import { GentFigure } from "@/components/gent/GentFigure";
-import { CopyEmailButton, copyTextToClipboard, GITHUB_REPO_URL, SITE_EMAIL } from "@/components/site/SiteChrome";
+import { CopyEmailButton, GITHUB_REPO_URL, SITE_EMAIL } from "@/components/site/SiteChrome";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";

@@ -162,15 +162,7 @@ func (s *Service) GetDecision(ctx context.Context, workspaceID, topicID, decisio
 	if err := s.authorizeActorVisible(ctx, s.pool, topic, actor, actorUserID); err != nil {
 		return Decision{}, err
 	}
-	item, err := s.loadDecision(ctx, s.pool, workspaceID, topicID, decisionID)
-	if err != nil {
-		return Decision{}, err
-	}
-	items := []Decision{item}
-	if err := s.redactRestrictedSources(ctx, s.pool, workspaceID, topicID, actor, actorUserID, items); err != nil {
-		return Decision{}, err
-	}
-	return items[0], nil
+	return s.visibleDecision(ctx, s.pool, workspaceID, topicID, decisionID, actor, actorUserID)
 }
 
 // CreateDecision records a new structured decision in a topic with optional message provenance and links.
@@ -281,7 +273,7 @@ func (s *Service) CreateDecision(ctx context.Context, workspaceID, topicID strin
 			details["source_message_id"] = *sourceMessageID
 		}
 		s.audit(ctx, tx, workspaceID, actor, "topic.decision.created", "topic_decision", decisionID, details, meta)
-		return s.loadDecision(ctx, tx, workspaceID, topicID, decisionID)
+		return s.visibleDecision(ctx, tx, workspaceID, topicID, decisionID, actor, actorUserID)
 	})
 }
 
@@ -338,15 +330,7 @@ func (s *Service) UpdateDecision(ctx context.Context, workspaceID, topicID, deci
 		}
 		s.audit(ctx, tx, workspaceID, actor, "topic.decision.updated", "topic_decision", decisionID,
 			map[string]any{"topic_id": topicID, "status": fields.status}, meta)
-		updated, err := s.loadDecision(ctx, tx, workspaceID, topicID, decisionID)
-		if err != nil {
-			return Decision{}, err
-		}
-		items := []Decision{updated}
-		if err := s.redactRestrictedSources(ctx, tx, workspaceID, topicID, actor, actorUserID, items); err != nil {
-			return Decision{}, err
-		}
-		return items[0], nil
+		return s.visibleDecision(ctx, tx, workspaceID, topicID, decisionID, actor, actorUserID)
 	})
 }
 

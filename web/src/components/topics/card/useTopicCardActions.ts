@@ -4,27 +4,27 @@ import { useToast } from "@/components/ui/toast";
 import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
-import { enqueueDraftQuote, enqueueDraftSnippet, readDraft, readDraftQuote, writeDraft } from "@/lib/composerDraft";
+import { enqueueDraftQuote, enqueueDraftSnippet, readDraft, scopedDraftKey, writeDraft, type DraftScope } from "@/lib/composerDraft";
 import { draftQuoteFromMessage } from "../MessageQuoteBar";
 import {
   cancelRun,
   cancelTopicResponses,
-  postMessage,
   retryRun,
   startSubtopic,
   updateTopic,
   type Message,
-  type MessageDeliveryMode,
   type Run,
   type Topic,
   type TopicStatus,
   type TopicUpdate,
 } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
-import { createClientMessageId, localizeTopicFailure } from "../topicMutations";
+import { localizeTopicFailure } from "../topicMutations";
+import { useTopicMessageActions } from "../useTopicMessageActions";
 
 export interface UseTopicCardActionsParams {
   config: ClientConfig;
+  draftScope?: DraftScope;
   topic: Topic;
   hydrated: boolean;
   canManage: boolean;
@@ -46,6 +46,7 @@ export interface UseTopicCardActionsParams {
 /** Manages API mutations and async action state for a TopicCard with stable callbacks. */
 export function useTopicCardActions({
   config,
+  draftScope,
   topic,
   hydrated,
   canManage,
@@ -66,8 +67,7 @@ export function useTopicCardActions({
   const { t } = useI18n();
   const { toast } = useToast();
 
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const draftKey = scopedDraftKey(topic.id, draftScope);
   const [cancellingAll, setCancellingAll] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -77,10 +77,6 @@ export function useTopicCardActions({
   const [titleDraft, setTitleDraft] = useState("");
   const [busyAction, setBusyAction] = useState(false);
   const [startingSubtopic, setStartingSubtopic] = useState(false);
-  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ topicId: string; text: string; seq: number } | null>(null);
-  const activeTopicIdRef = useRef(topic.id);
-  activeTopicIdRef.current = topic.id;
   const titleCancelled = useRef(false);
 
   const patchTopic = useCallback(
@@ -135,104 +131,13 @@ export function useTopicCardActions({
     }
   }, [titleDraft, topic.title, topic.id, topic.version, config, conversation.actions, onTopicUpdated, toast, t]);
 
-  const resetAttachmentDraft = attachmentDraft.reset;
-  const sendMessage = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => {
-      const originTopicId = topic.id;
-      acknowledge();
-      setSending(true);
-      setSendError(null);
-      try {
-        await conversation.actions.send(text, {
-          mentions,
-          clientMessageId: createClientMessageId(),
-          replyToMessageId,
-          deliveryMode,
-        });
-        onTopicUpdated();
-        if (activeTopicIdRef.current !== originTopicId) {
-          return false;
-        }
-        resetAttachmentDraft();
-        if (deliveryMode === "interrupt") {
-          void conversation.actions.sync("delta");
-        }
-        return true;
-      } catch (error) {
-        if (activeTopicIdRef.current === originTopicId) {
-          setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
-        }
-        return false;
-      } finally {
-        if (activeTopicIdRef.current === originTopicId) {
-          setSending(false);
-        }
-      }
-    },
-    [topic.id, acknowledge, conversation.actions, resetAttachmentDraft, onTopicUpdated, t],
-  );
-
-  const withdrawUserMessage = useCallback(
-    async (message: Message) => {
-      if (withdrawingMessageId) return;
-      const originTopicId = topic.id;
-      setWithdrawingMessageId(message.id);
-      try {
-        await conversation.actions.withdraw(message.id);
-        onTopicUpdated();
-        if (activeTopicIdRef.current !== originTopicId) {
-          return;
-        }
-        if (!readDraft(originTopicId).trim() && !readDraftQuote(originTopicId) && message.quote && !message.quote.withdrawn && !message.quote.restricted && message.quote.message_id && message.quote.sequence) {
-          setComposerActive(true);
-          enqueueDraftQuote(originTopicId, {
-            messageId: message.quote.message_id,
-            sequence: message.quote.sequence,
-            verified: false,
-          });
-        }
-        if (message.body?.trim()) {
-          setComposerActive(true);
-          setRestoreDraftRequest((prev) => ({ topicId: originTopicId, text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
-        }
-      } catch (error) {
-        if (activeTopicIdRef.current === originTopicId) {
-          toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
-          void conversation.actions.sync("delta");
-        }
-      } finally {
-        if (activeTopicIdRef.current === originTopicId) {
-          setWithdrawingMessageId(null);
-        }
-      }
-    },
-    [withdrawingMessageId, conversation.actions, topic.id, setComposerActive, onTopicUpdated, toast, t],
-  );
-
-  const submitQuickReply = useCallback(async () => {
-    const trimmed = quickDraft.trim();
-    if (!trimmed || sending) return;
-    acknowledge();
-    setSending(true);
-    setSendError(null);
-    try {
-      if (hydrated && conversation.topic) {
-        await conversation.actions.send(trimmed, { clientMessageId: createClientMessageId() });
-      } else {
-        await postMessage(config, topic.id, {
-          body_format: "markdown",
-          body: trimmed,
-          client_message_id: createClientMessageId(),
-        });
-      }
-      setQuickDraft("");
-      onTopicUpdated();
-    } catch (error) {
-      setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
-    } finally {
-      setSending(false);
-    }
-  }, [quickDraft, sending, acknowledge, hydrated, conversation.topic, conversation.actions, config, topic.id, setQuickDraft, onTopicUpdated, t]);
+  const {
+    sending, sendError, send: sendMessage, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
+    handleSubmitInteraction, handleQuickReply, submitQuickReply,
+  } = useTopicMessageActions({
+    config, draftKey, draftScope, topic, conversation, attachmentDraft, acknowledge, hydrated, quickDraft, setQuickDraft,
+    onTopicMutated: onTopicUpdated, onWithdraw: () => setComposerActive(true),
+  });
 
   const stopRuns = useCallback(
     async (runIds: string[]) => {
@@ -340,45 +245,24 @@ export function useTopicCardActions({
     }
   }, [startingSubtopic, config, topic.id, conversation.actions, onTopicUpdated, toast, t]);
 
-  const handleSubmitInteraction = useCallback(
-    async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
-      await conversation.actions.submitInteraction(messageId, blockId, payload);
-      onTopicUpdated();
-    },
-    [conversation.actions, onTopicUpdated],
-  );
-
-  const handleQuickReply = useCallback(
-    async (text: string, replyTo: Message) => {
-      const mentions =
-        replyTo.author_kind === "agent" &&
-        topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
-          ? [replyTo.author_id]
-          : undefined;
-      await conversation.actions.send(text, { mentions });
-      onTopicUpdated();
-    },
-    [topic.participants, conversation.actions, onTopicUpdated],
-  );
-
   const handleQuoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }) => {
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       setComposerActive(true);
       toast({ message: t("run.changes.quotedToast") });
     },
-    [topic.id, setComposerActive, toast, t],
+    [topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive, toast, t],
   );
 
   const handleQuoteReply = useCallback(
     (message: Message, authorName: string) => {
-      if (quickDraft.trim() && !readDraft(topic.id).trim()) {
-        writeDraft(topic.id, quickDraft);
+      if (quickDraft.trim() && !readDraft(topic.id, draftScope).trim()) {
+        writeDraft(topic.id, quickDraft, draftScope);
       }
-      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName));
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
       setComposerActive(true);
     },
-    [quickDraft, topic.id, setComposerActive],
+    [quickDraft, topic.id, draftScope?.userId, draftScope?.workspaceId, setComposerActive],
   );
 
   return {

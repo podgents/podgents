@@ -47,10 +47,13 @@ func (s *Service) interactions(ctx context.Context, q sqlkit.Querier, workspaceI
 	}
 	out, err := sqlkit.QueryGrouped(ctx, q, `
 		SELECT i.id::text, i.message_id::text, i.block_id, i.kind, i.actor_id::text,
-		       coalesce(u.display_name, ''), i.payload, coalesce(i.reply_message_id::text, ''),
+		       coalesce(u.display_name, ''),
+		       CASE WHEN reply.withdrawn_at IS NULL THEN i.payload ELSE '{}'::jsonb END,
+		       coalesce(i.reply_message_id::text, ''),
 		       i.created_at, i.updated_at
 		FROM topic_message_interactions i
 		LEFT JOIN users u ON u.id = i.actor_id
+		LEFT JOIN topic_messages reply ON reply.workspace_id = i.workspace_id AND reply.id = i.reply_message_id
 		WHERE i.workspace_id = $1 AND i.message_id = ANY($2::uuid[])
 		ORDER BY i.created_at, i.id`,
 		func(sc sqlkit.Scanner) (string, MessageInteraction, error) {

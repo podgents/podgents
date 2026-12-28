@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Check, Code2, Copy, Maximize2, Workflow, X } from "lucide-react";
 
+import { useOptionalToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { useI18nOptional } from "@/lib/i18n";
 import { CodeBlock } from "../CodeBlock";
@@ -44,6 +46,7 @@ export function MermaidDiagram({ source }: { source: string }) {
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
+  const toastCtx = useOptionalToast();
   const openerRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
@@ -102,13 +105,13 @@ export function MermaidDiagram({ source }: { source: string }) {
   const modalSvg = expanded && svg ? safeRender("_modal") ?? svg : null;
 
   const copySource = async () => {
-    try {
-      await navigator.clipboard?.writeText(source);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
-    } catch {
-      /* Clipboard unavailable */
+    const ok = await copyTextToClipboard(source);
+    if (!ok) {
+      toastCtx?.toast({ message: i18n?.t("common.copyFailed") ?? "Copy failed; please copy manually", tone: "error" });
+      return;
     }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
   };
 
   return (

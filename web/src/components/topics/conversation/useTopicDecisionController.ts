@@ -50,7 +50,10 @@ export function useTopicDecisionController({
   const pendingCrossTopicJumpRef = useRef<{ topicId: string; messageId?: string; sequence?: number } | null>(null);
   const decisionWithdrawCursorRef = useRef(0);
   const decisionScopeRef = useRef(topicDecisions.scope);
-  decisionScopeRef.current = topicDecisions.scope;
+  if (decisionScopeRef.current !== topicDecisions.scope) {
+    decisionScopeRef.current = topicDecisions.scope;
+    decisionWithdrawCursorRef.current = 0;
+  }
 
   const resetForTopic = useCallback((cursor: number) => {
     setDecisionsOpen(false);
@@ -79,7 +82,7 @@ export function useTopicDecisionController({
         (event.subject.topic_id === topicId || subtopicIds.has(event.subject.topic_id)),
     );
     if (affected) topicDecisions.reload();
-  }, [stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
+  }, [topicDecisions.scope, stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
 
   const decisionCountsByMessage = useMemo(() => {
     const counts = new Map<string, number>();

@@ -10968,6 +10968,7 @@ components:
         attachments: { type: array, items: { $ref: "#/components/schemas/MessageAttachment" } }
         withdrawn_at: { type: string, format: date-time }
         withdrawn_by: { type: string }
+        client_message_id: { type: string, maxLength: 128, description: 仅在作者的撤回回执中返回原发送标识 }
         created_at: { type: string, format: date-time }
     MessageInteraction:
       type: object

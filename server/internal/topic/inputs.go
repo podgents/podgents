@@ -75,18 +75,18 @@ type SubtopicInput struct {
 
 // AgentMessageInput is the executor's visible reply reporting a claimed work item.
 type AgentMessageInput struct {
-	TopicID       string         `json:"topic_id"`
-	AgentID       string         `json:"agent_id"`
-	WorkID        string         `json:"work_id"`
-	RunID         string         `json:"run_id"`
-	BodyFormat    string         `json:"body_format"`
-	Body          string         `json:"body"`
-	Blocks        []MessageBlock `json:"blocks,omitempty"`
+	TopicID          string         `json:"topic_id"`
+	AgentID          string         `json:"agent_id"`
+	WorkID           string         `json:"work_id"`
+	RunID            string         `json:"run_id"`
+	BodyFormat       string         `json:"body_format"`
+	Body             string         `json:"body"`
+	Blocks           []MessageBlock `json:"blocks,omitempty"`
 	Mentions         []string       `json:"mentions"`
 	AttachmentIDs    []string       `json:"attachment_ids"`
 	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
 	DedupeKey        string         `json:"dedupe_key"`
-	RequestedBy   string         `json:"requested_by"`
+	RequestedBy      string         `json:"requested_by"`
 }
 
 // NoReplyInput reports that an agent judged a work item without posting a visible reply.

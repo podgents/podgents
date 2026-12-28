@@ -23,6 +23,7 @@ import { buildDirectory } from "@/components/topics/directory";
 import { deriveMessageDeliveries } from "@/components/topics/messageDelivery";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { scopedDraftKey } from "@/lib/composerDraft";
 import { useBot, useBotTakeovers, useLiveStage } from "@/hooks/useBot";
 import { useAgent, useAgents, useMachines } from "@/hooks/useCatalog";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
@@ -114,12 +115,14 @@ export function BotWorkbench({
 
   usePageCrumb(!isDrawer && agent ? [agent.name] : null);
 
+  const currentUserId = session.user?.id ?? null;
+  const draftScope = useMemo(() => ({ userId: currentUserId, workspaceId }), [currentUserId, workspaceId]);
+  const draftKey = homeTopicId ? scopedDraftKey(homeTopicId, draftScope) : "__none__";
   const layout = useBotWorkbenchLayout({ agentId, isDrawer, inspectorRequest, onInspectorChange });
   const takeoversState = useBotTakeovers(session.config, agentId, { enabled: botEnabled, stream });
   const conversation = useConversation(session.config, homeTopicId, stream);
-  const attachmentDraft = useAttachmentDraft(session.config);
+  const attachmentDraft = useAttachmentDraft(session.config, draftKey);
 
-  const currentUserId = session.user?.id ?? null;
   const canManage = Boolean(agent && (agent.created_by === currentUserId || session.can("workspace.agent.manage_any")));
   const canManageAutomation = session.can("collab.automation.manage");
   const agents = useMemo(() => agentsState.data ?? (agent ? [agent] : []), [agentsState.data, agent]);
@@ -156,6 +159,8 @@ export function BotWorkbench({
 
   const actions = useBotWorkbenchActions({
     config: session.config,
+    draftKey,
+    draftScope,
     workspaceId,
     agentId,
     isDrawer,

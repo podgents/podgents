@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -136,16 +135,10 @@ func (s *Server) replayIdempotentMessage(w http.ResponseWriter, r *http.Request,
 		if cached.ReplyMessage != nil && strings.TrimSpace(cached.ReplyMessage.ID) != "" {
 			reply, err := s.Topics.GetMessage(r.Context(), wsID, topicID, cached.ReplyMessage.ID, principal.UserID)
 			if err != nil {
-				var apiErr v1.APIError
-				if errors.As(err, &apiErr) && apiErr.Code == v1.ErrNotFound {
-					cached.ReplyMessage = nil
-				} else {
-					s.failErr(w, r, err)
-					return true
-				}
-			} else {
-				cached.ReplyMessage = &reply
+				s.failErr(w, r, err)
+				return true
 			}
+			cached.ReplyMessage = &reply
 		}
 		w.Header().Set("Idempotent-Replay", "true")
 		s.respondJSON(w, r, status, cached)

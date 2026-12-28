@@ -16,7 +16,7 @@ import (
 const messageColumns = `
 	m.id::text, m.topic_id::text, coalesce(m.round_id::text, ''), m.sequence,
 	m.author_kind, m.author_id, coalesce(m.caused_by::text, ''), m.body_format, m.body,
-	coalesce(m.mentions::text[], '{}'::text[]), m.state, m.meta, m.blocks, m.created_at`
+	coalesce(m.mentions::text[], '{}'::text[]), m.state, m.meta, m.blocks, m.created_at, m.withdrawn_at`
 
 type messageDraft struct {
 	AuthorKind      string
@@ -58,9 +58,13 @@ func scanMessage(row sqlkit.Scanner) (Message, error) {
 	var rawMeta, rawBlocks []byte
 	err := row.Scan(&item.ID, &item.TopicID, &item.RoundID, &item.Sequence, &item.AuthorKind,
 		&item.AuthorID, &item.CausedBy, &item.BodyFormat, &item.Body, &rawMentions, &item.State,
-		&rawMeta, &rawBlocks, &item.CreatedAt)
+		&rawMeta, &rawBlocks, &item.CreatedAt, &item.WithdrawnAt)
 	if err != nil {
 		return Message{}, err
+	}
+	// A withdrawn dedupe key remains reserved, but its message cannot be replayed.
+	if item.WithdrawnAt != nil {
+		return Message{}, v1.NewAPIError(v1.ErrNotFound, map[string]any{"reason": "message_withdrawn"})
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	item.Mentions = rawMentions
@@ -251,10 +255,14 @@ func (s *Service) attachFilesTx(ctx context.Context, tx pgx.Tx, topic topicRow, 
 	return nil
 }
 
+func clientMessageKeyPrefix(kind, authorID string) string {
+	return "client:" + kind + ":" + authorID + ":"
+}
+
 // startMessageTx persists a message, resolves its round, computes trigger work items, and updates state.
 func (s *Service) startMessageTx(ctx context.Context, tx pgx.Tx, topic *topicRow, draft messageDraft) (messageResult, error) {
 	if draft.DedupeKey == "" && draft.ClientMessageID != "" {
-		draft.DedupeKey = "client:" + draft.AuthorKind + ":" + draft.AuthorID + ":" + draft.ClientMessageID
+		draft.DedupeKey = clientMessageKeyPrefix(draft.AuthorKind, draft.AuthorID) + draft.ClientMessageID
 	}
 	if draft.DedupeKey != "" {
 		existing, found, err := s.findMessageByDedupe(ctx, tx, *topic, draft.CausedBy, draft.DedupeKey)

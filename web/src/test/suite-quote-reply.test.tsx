@@ -14,6 +14,7 @@ import {
   enqueueDraftQuote,
   readDraft,
   readDraftQuote,
+  scopedDraftKey,
   writeDraft,
 } from "@/lib/composerDraft";
 import type { Message } from "@/lib/conversation";
@@ -149,8 +150,10 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
   });
 
   it("strips legacy cached preview from localStorage and clears withdrawn quote on live revalidation", async () => {
+    const scope = { workspaceId: TEST_CONFIG.workspaceId };
+    const storageKey = `podgents.draftQuote.${scopedDraftKey("t1", scope)}`;
     window.localStorage.setItem(
-      "podgents.draftQuote.t1",
+      storageKey,
       JSON.stringify({
         messageId: "m-withdrawn",
         sequence: 7,
@@ -187,7 +190,7 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
 
     await waitFor(() => {
       expect(mocks.getMessage).toHaveBeenCalledWith(TEST_CONFIG, "t1", "m-withdrawn", expect.any(AbortSignal));
-      expect(window.localStorage.getItem("podgents.draftQuote.t1")).toBeNull();
+      expect(window.localStorage.getItem(storageKey)).toBeNull();
     });
   });
 
@@ -317,8 +320,9 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
   });
 
   it("blocks sending while verifying a restored quote, supports retry and dismiss", async () => {
-    writeDraft("t1", "Follow-up reply");
-    window.localStorage.setItem("podgents.draftQuote.t1", JSON.stringify({ messageId: "m-9", sequence: 9 }));
+    const scope = { workspaceId: TEST_CONFIG.workspaceId };
+    writeDraft("t1", "Follow-up reply", scope);
+    window.localStorage.setItem(`podgents.draftQuote.${scopedDraftKey("t1", scope)}`, JSON.stringify({ messageId: "m-9", sequence: 9 }));
 
     let rejectFirst!: (err: unknown) => void;
     let callCount = 0;
@@ -378,10 +382,24 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
   });
 
   it("restores only an unverified quote locator when withdrawing a reply so withdrawn targets re-verify", async () => {
+    const scope = { workspaceId: TEST_CONFIG.workspaceId };
+    const replyB = makeMessage({
+      id: "m-b",
+      sequence: 6,
+      body: "Reply B",
+      quote: {
+        message_id: "m-a",
+        sequence: 1,
+        author_kind: "user",
+        author_id: "u2",
+        author_name: "Bob",
+        excerpt: "Original A withdrawn in flight",
+      },
+    });
     mocks.getMessage.mockRejectedValueOnce(
       new ApiFailure({ code: "not_found", message_key: "error.not_found", retryable: false, schema_version: "v1", details: {} }),
     );
-    const withdrawSpy = vi.fn().mockResolvedValue(null);
+    const withdrawSpy = vi.fn().mockResolvedValue(replyB);
     const wrapper = ({ children }: { children: ReactNode }) => (
       <PreferencesProvider>
         <I18nProvider preferred="en">
@@ -402,6 +420,7 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
         onUpload={async () => undefined}
         onRemoveAttachment={noop}
         draftId="t1"
+        draftScope={scope}
         onSend={vi.fn()}
         onOpenSubtopic={noop}
       />,
@@ -412,6 +431,8 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
       () =>
         useTopicPaneActions({
           config: TEST_CONFIG,
+          draftKey: scopedDraftKey("t1", scope),
+          draftScope: scope,
           topic,
           activeRuns: [],
           workStates: [],
@@ -420,25 +441,11 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
             operations: [],
             runs: [],
           } as unknown as ReturnType<typeof useConversation>,
-          attachmentDraft: { items: [], reset: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
+          attachmentDraft: { items: [], reset: noop, removeSubmitted: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
           topicDecisions: { reload: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["topicDecisions"],
         }),
       { wrapper },
     );
-
-    const replyB = makeMessage({
-      id: "m-b",
-      sequence: 6,
-      body: "Reply B",
-      quote: {
-        message_id: "m-a",
-        sequence: 1,
-        author_kind: "user",
-        author_id: "u2",
-        author_name: "Bob",
-        excerpt: "Original A withdrawn in flight",
-      },
-    });
 
     await act(async () => {
       await result.current.withdrawUserMessage(replyB);
@@ -448,7 +455,7 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     expect(screen.queryByText("Original A withdrawn in flight")).not.toBeInTheDocument();
     await waitFor(() => {
       expect(mocks.getMessage).toHaveBeenCalledWith(TEST_CONFIG, "t1", "m-a", expect.any(AbortSignal));
-      expect(readDraftQuote("t1")).toBeNull();
+      expect(readDraftQuote("t1", scope)).toBeNull();
     });
   });
 
@@ -571,14 +578,17 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     } = {};
 
     function SplitSwitchHarness({ activeTopicId }: { activeTopicId: string }) {
+      const scope = { workspaceId: TEST_CONFIG.workspaceId };
       const conv = useConversation(TEST_CONFIG, activeTopicId, stream);
       const actions = useTopicPaneActions({
         config: TEST_CONFIG,
+        draftKey: scopedDraftKey(activeTopicId, scope),
+        draftScope: scope,
         topic: conv.topic,
         activeRuns: [],
         workStates: [],
         conversation: conv,
-        attachmentDraft: { items: [], reset: resetAttachments } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
+        attachmentDraft: { items: [], reset: resetAttachments, removeSubmitted: noop } as unknown as Parameters<typeof useTopicPaneActions>[0]["attachmentDraft"],
         topicDecisions: { reload: reloadDecisions } as unknown as Parameters<typeof useTopicPaneActions>[0]["topicDecisions"],
       });
       latest.conv = conv;
@@ -740,7 +750,7 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
     const distantOriginal = makeMessage({ id: "m-5", sequence: 5, body: "Original decision #5" });
 
     mocks.listMessages.mockImplementation(async (_cfg: unknown, _tid: string, opts: { afterSequence?: number; toSequence?: number }) => {
-      if (opts?.toSequence === 100) {
+      if (opts?.toSequence === 50) {
         return { items: [distantOriginal], after_sequence: 5, has_more: false };
       }
       return { items: windowMsgs, after_sequence: 120, has_more: false };
@@ -775,11 +785,11 @@ describe("Message quote reply, draft preservation, withdrawal redaction, and jum
       await result.current.jump.jumpToMessage({ messageId: "m-5", sequence: 5 });
     });
 
-    // Range fetch must stay bounded at toSequence=100 (never fetching >120 or advancing real-time cursor).
+    // Range fetch must stay bounded at toSequence=50 (never fetching >120 or advancing real-time cursor).
     expect(mocks.listMessages).toHaveBeenCalledWith(
       TEST_CONFIG,
       "t1",
-      expect.objectContaining({ afterSequence: 4, toSequence: 100, limit: 200 }),
+      expect.objectContaining({ afterSequence: 4, toSequence: 50, limit: 200 }),
     );
     expect(result.current.conv.messages.map((m) => m.sequence)).toEqual([5, 101, 120]);
     expect(result.current.jump.highlightedMessageId).toBe("m-5");

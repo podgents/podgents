@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	quoteFencedCodePattern = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
-	quoteAttachImagePattern = regexp.MustCompile(`!\[([^\]]*)\]\(\s*attachment:[0-9a-fA-F-]{36}\s*\)`)
-	quoteAttachLinkPattern  = regexp.MustCompile(`\[([^\]]*)\]\(\s*attachment:[0-9a-fA-F-]{36}\s*\)`)
+	quoteFencedCodePattern   = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
+	quoteAttachImagePattern  = regexp.MustCompile(`!\[([^\]]*)\]\(\s*attachment:[0-9a-fA-F-]{36}\s*\)`)
+	quoteAttachLinkPattern   = regexp.MustCompile(`\[([^\]]*)\]\(\s*attachment:[0-9a-fA-F-]{36}\s*\)`)
 	quoteMarkdownLinkPattern = regexp.MustCompile(`!?\[([^\]]+)\]\([^)]+\)`)
 )
 
