@@ -3322,13 +3322,20 @@ paths:
         - name: query
           in: query
           schema: { type: string }
+        - name: view
+          in: query
+          description: locations 仅返回消息 ID 和话题内序号，默认返回完整消息
+          schema: { type: string, enum: [locations] }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
           description: 消息分页
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MessageList" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/MessageList" }
+                  - { $ref: "#/components/schemas/MessageLocationList" }
         default: { $ref: "#/components/responses/Error" }
     post:
       tags: [topic]
@@ -10982,6 +10989,20 @@ components:
         interaction: { $ref: "#/components/schemas/MessageInteraction" }
         message: { $ref: "#/components/schemas/Message" }
         reply_message: { $ref: "#/components/schemas/Message" }
+    MessageLocationList:
+      type: object
+      required: [items, after_sequence, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, sequence]
+            properties:
+              id: { type: string }
+              sequence: { type: integer }
+        after_sequence: { type: integer }
+        has_more: { type: boolean }
     MessageList:
       type: object
       required: [items, after_sequence, has_more]

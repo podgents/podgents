@@ -9,6 +9,7 @@ import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useTopicDecisions } from "@/hooks/useTopicDecisions";
+import { useTopicMessageSearch } from "@/hooks/useTopicMessageSearch";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { cn } from "@/lib/cn";
@@ -83,6 +84,9 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
+  const [pauseRead, setPauseRead] = useState(false);
+  const resumeRead = useCallback(() => setPauseRead(false), []);
+  const search = useTopicMessageSearch(config, topicId, query, stream, conversation.messages, topic?.watermark);
 
   const sidebar = useOptionalSidebar();
   const touchExpandedSidebar = Boolean(sidebar?.fixedExpanded);
@@ -95,6 +99,10 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [drawerOpen, setDrawerOpen] = useState(() => embedded && defaultDetailOpen && compactDetail);
   const composerRef = useRef<HTMLDivElement | null>(null);
 
+  const changeQuery = useCallback((value: string) => {
+    if (value.trim()) setPauseRead(true);
+    setQuery(value);
+  }, []);
   const closeSearch = useCallback(() => { setSearching(false); setQuery(""); }, []);
   const toggleSearch = useCallback(() => { setSearching((v) => !v); setQuery(""); }, []);
   const closeDetailColumn = useCallback(() => setDetailOpen(false), []);
@@ -111,8 +119,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     members,
     machines,
     currentUserId,
-    searching,
-    query,
   });
 
   const decisions = useTopicDecisionController({
@@ -146,9 +152,10 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     setDrawerOpen(embedded && defaultDetailOpen && compactDetailRef.current);
     setSearching(false);
     setQuery("");
+    setPauseRead(false);
     takeovers.resetForTopic();
     decisions.resetForTopic(stream.cursor);
-  }, [embedded, defaultDetailOpen, topicId]);
+  }, [embedded, defaultDetailOpen, topicId, config.baseUrl, config.workspaceId, config.token]);
 
   const canManage = topic ? canManageTopic(topic) : false;
 
@@ -191,7 +198,10 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const handleRetryRun = useCallback((id: string) => void actions.retryRuns(id), [actions.retryRuns]);
   const handleOpenTopicRun = useCallback((id: string) => { if (topic) onOpenRun(topic.id, id); }, [topic, onOpenRun]);
   const handleLoadEarlier = useCallback(() => void conversation.actions.loadEarlier(), [conversation.actions]);
-  const handleWithdraw = useCallback((msg: Message) => void actions.withdrawUserMessage(msg), [actions.withdrawUserMessage]);
+  const handleWithdraw = useCallback(async (msg: Message) => {
+    await actions.withdrawUserMessage(msg);
+    if (search.view) search.invalidate();
+  }, [actions.withdrawUserMessage, search.view, search.invalidate]);
   const handleInterrupt = useCallback((runIds: string[]) => void actions.stopRuns(runIds), [actions.stopRuns]);
   const handleChangeStatus = useCallback((s: TopicStatus) => void actions.changeStatus(s), [actions.changeStatus]);
   const handleChangeVisibility = useCallback((v: TopicVisibility) => void actions.changeVisibility(v), [actions.changeVisibility]);
@@ -217,7 +227,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
   const { composerHeight } = useTopicPaneLayoutEffects({
-    workspaceId: config.workspaceId, topicId, topic,
+    workspaceId: config.workspaceId, topicId, topic, pauseRead,
     conversationFailureCode: conversation.failure?.code, workStates: vm.workStates, composerRef,
     sidePanelOpen: stage.showEmbeddedStageColumn || showDetailColumn,
     onReloadMachines, onConversationLoaded, onNotFound, onSidePanelChange,
@@ -269,14 +279,14 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             hasStageAgents={stage.stageAgents.length > 0} stageButtonPressed={stage.stageButtonPressed}
             stageHasLiveDot={stage.stageHasLiveDot} stageHasPendingTakeover={stage.stageHasPendingTakeover}
             decisionsOpen={decisions.decisionsOpen} activeDecisionCount={decisions.activeDecisionCount}
-            searching={searching} query={query} filteredCount={vm.filteredMessages.length}
-            totalMessageCount={conversation.messages.length} detailActive={compactDetail ? drawerOpen : detailVisible}
+            searching={searching} query={query} navigation={search.navigation}
+            detailActive={compactDetail ? drawerOpen : detailVisible}
             waitingDetail={actions.waitingDetail} onOpenRail={onOpenRail} onSelectTopic={onSelectTopic}
             onTitleDraftChange={actions.setTitleDraft} onStartRename={actions.startRename}
             onCancelRename={actions.cancelRename} onCommitTitle={handleCommitTitle}
             onChangeStatus={handleChangeStatus} onOpenRun={onOpenRun} onCancelAll={handleCancelAll}
             onToggleStage={stage.handleToggleStageButton} onOpenDecisions={handleOpenDecisions}
-            onToggleSearch={toggleSearch} onQueryChange={setQuery} onCloseSearch={closeSearch}
+            onToggleSearch={toggleSearch} onQueryChange={changeQuery} onCloseSearch={closeSearch}
             onToggleDetail={handleToggleDetail} onExpandFullPage={onExpandFullPage} onClose={onClose}
           />
           <TopicConversationBody
@@ -287,11 +297,11 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onSyncFull={handleSyncFull} currentUserId={currentUserId} currentUserName={currentUserName}
             canManage={canManage} agents={agents} members={members} groups={groups} projects={projects}
             onTopicCreated={onTopicCreated} composerRef={composerRef} composerHeight={composerHeight}
-            filteredMessages={vm.filteredMessages} workStates={vm.workStates} runs={conversation.runs}
+            messages={search.messages} workStates={vm.workStates} runs={conversation.runs}
             runHistoryRuns={runHistory.runs} activeRunsCount={vm.activeRuns.length}
             operations={conversation.operations} directory={vm.directory} presence={vm.presence}
             decidingId={actions.decidingId} decideFailure={actions.decideError?.message ?? null}
-            retryingRunId={actions.retryingRunId} searching={searching && query.trim().length > 0}
+            retryingRunId={actions.retryingRunId} search={search.view} onReachLatest={pauseRead ? resumeRead : undefined}
             hasEarlier={conversation.hasEarlier} loadingEarlier={conversation.loadingEarlier}
             deliveries={vm.deliveries} withdrawingMessageId={actions.withdrawingMessageId}
             stopPending={actions.stopPending} sending={actions.sending} sendError={actions.sendError}
