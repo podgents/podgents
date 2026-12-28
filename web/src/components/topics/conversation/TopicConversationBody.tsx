@@ -90,7 +90,7 @@ export interface TopicConversationBodyProps {
   sendError: string | null;
   attachments: DraftAttachment[];
   topicResources: TopicResource[];
-  restoreDraftRequest: { text: string; seq: number } | null;
+  restoreDraftRequest: { text: string; seq: number; draftKey?: string } | null;
   renderSystemNote?: (message: Message) => ReactNode;
   unanchoredActiveTakeovers: BotTakeover[];
   canOpenTakeoverScreen: (takeover: BotTakeover) => boolean;
@@ -124,6 +124,7 @@ export interface TopicConversationBodyProps {
   onOpenDecisions: () => void;
   onQuoteToDraft: (snippet: { text: string; mentionName?: string }) => void;
   onUpload: (files: FileList | File[]) => Promise<void>;
+  onRetryAttachment?: (id: string) => void | Promise<void>;
   onRemoveAttachment: (id: string) => void;
   onRestoreAttachments: (items: DraftAttachment[]) => void;
   onAttachExisting: (item: DraftAttachment) => void;
@@ -221,6 +222,7 @@ export function TopicConversationBody({
   onOpenDecisions,
   onQuoteToDraft,
   onUpload,
+  onRetryAttachment,
   onRemoveAttachment,
   onRestoreAttachments,
   onAttachExisting,
@@ -345,9 +347,11 @@ export function TopicConversationBody({
               onStop={onStopActiveRuns}
               attachments={attachments}
               onUpload={onUpload}
+              onRetryAttachment={onRetryAttachment}
               onRemoveAttachment={onRemoveAttachment}
               onPreviewAttachment={onPreviewAttachment}
               draftId={topic.id}
+              draftScope={{ userId: currentUserId, workspaceId: config.workspaceId }}
               onRestoreAttachments={onRestoreAttachments}
               onAttachExisting={onAttachExisting}
               config={config}

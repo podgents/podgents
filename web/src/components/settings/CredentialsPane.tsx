@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { KeyRound, Plus, ShieldCheck } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { ConfirmDialog } from "@/components/settings/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -260,12 +261,8 @@ function CreatedTokenBody({ token }: { token: string }) {
   const [revealed, setRevealed] = useState(true);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(token);
-      toast({ message: t("settings.credentials.copied") });
-    } catch {
-      toast({ message: t("settings.credentials.copyFailed"), tone: "error" });
-    }
+    const ok = await copyTextToClipboard(token);
+    toast(ok ? { message: t("settings.credentials.copied") } : { message: t("settings.credentials.copyFailed"), tone: "error" });
   };
 
   return (

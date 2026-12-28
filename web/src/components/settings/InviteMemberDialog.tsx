@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Check, Copy, Link2 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
+import { useOptionalToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
@@ -32,6 +34,7 @@ export interface InviteMemberDialogProps {
  */
 export function InviteMemberDialog({ open, onClose, onInvited }: InviteMemberDialogProps) {
   const { t } = useI18n();
+  const toastCtx = useOptionalToast();
   const session = useSession();
   const format = useFormat();
   const { roles } = useRoles(session.config, open);
@@ -107,12 +110,9 @@ export function InviteMemberDialog({ open, onClose, onInvited }: InviteMemberDia
   }
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(acceptLink);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyTextToClipboard(acceptLink);
+    setCopied(ok);
+    if (!ok) toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" });
   }
 
   return (

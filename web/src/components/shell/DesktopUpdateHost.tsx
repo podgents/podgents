@@ -7,6 +7,7 @@ import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 import { useToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { desktopBridge, type AppUpdateState } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
@@ -105,12 +106,8 @@ export function DesktopUpdateHost() {
     setOpen(false);
   };
   const copyCommand = async () => {
-    try {
-      await navigator.clipboard?.writeText(localUpdateCommand);
-      toast({ message: t("desktop.update.copied") });
-    } catch {
-      /* Clipboard access can fail in restricted environments; command remains selectable. */
-    }
+    const ok = await copyTextToClipboard(localUpdateCommand);
+    toast(ok ? { message: t("desktop.update.copied") } : { message: t("common.copyFailed"), tone: "error" });
   };
   const retry = () => {
     if (backgroundBuild) void updates.apply?.();

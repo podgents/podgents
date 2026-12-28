@@ -2,6 +2,8 @@ import { useEffect, useState, type ComponentProps } from "react"
 import { Check, Copy } from "lucide-react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Button } from "@/components/ui/button"
+import { useOptionalToast } from "@/components/ui/toast"
+import { copyTextToClipboard } from "@/lib/clipboard"
 import { useI18nOptional } from "@/lib/i18n"
 import { cn } from "@/lib/cn"
 import { styled } from "./_factory"
@@ -20,12 +22,12 @@ export const CodeBlockTitle = /*#__PURE__*/ styled("div", "min-w-0 truncate font
 export const CodeBlockActions = /*#__PURE__*/ styled("div", "ms-auto flex shrink-0 items-center gap-1", { "data-slot": "code-block-actions" }, "CodeBlockActions")
 
 export function CodeBlockCopyButton({ value, className, onClick, ...props }: ComponentProps<typeof Button> & { value: string }) {
-  const i18n = useI18nOptional(); const [copied, setCopied] = useState(false)
+  const i18n = useI18nOptional(); const toastCtx = useOptionalToast(); const [copied, setCopied] = useState(false)
   const label = copied ? (i18n?.t("common.copied") ?? "Copied") : (i18n?.t("common.copy") ?? "Copy")
   useEffect(() => { if (!copied) return; const id = window.setTimeout(() => setCopied(false), 2000); return () => window.clearTimeout(id) }, [copied])
   return (
     <>
-      <Button data-slot="code-block-copy-button" data-copied={copied || undefined} variant="ghost" size="icon-xs" aria-label={label} title={label} className={cn("text-code-muted hover:bg-code-head hover:text-code-fg group-data-[variant=outline]/code-block:text-ink-3 group-data-[variant=outline]/code-block:hover:bg-surface-3 group-data-[variant=outline]/code-block:hover:text-ink", className)} onClick={(e) => { onClick?.(e); void navigator.clipboard?.writeText(value).then(() => setCopied(true)).catch(() => undefined) }} {...props}>
+      <Button data-slot="code-block-copy-button" data-copied={copied || undefined} variant="ghost" size="icon-xs" aria-label={label} title={label} className={cn("text-code-muted hover:bg-code-head hover:text-code-fg group-data-[variant=outline]/code-block:text-ink-3 group-data-[variant=outline]/code-block:hover:bg-surface-3 group-data-[variant=outline]/code-block:hover:text-ink", className)} onClick={(e) => { onClick?.(e); void copyTextToClipboard(value).then((ok) => { if (ok) setCopied(true); else toastCtx?.toast({ message: i18n?.t("common.copyFailed") ?? "Copy failed; please copy manually", tone: "error" }) }) }} {...props}>
         {copied ? <Check className="ic" aria-hidden="true" /> : <Copy className="ic" aria-hidden="true" />}
       </Button>
       <span aria-live="polite" className="sr-only">{copied ? label : ""}</span>

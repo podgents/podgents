@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EventEnvelope } from "@contracts/event-envelope";
+import type { MessageInteraction } from "@/lib/richBlocks";
 import type { ClientConfig } from "@/lib/api";
 import * as conv from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
@@ -31,8 +32,11 @@ export function applyPendingOperations(entries: Map<string, PresenceEntry>, ops:
 export interface TopicListOptions { running?: boolean; }
 export function useTopicList(config: ClientConfig, events: readonly EventEnvelope[], streamCursor: number, options: TopicListOptions = {}) {
   const running = options.running ?? false, seenRef = useRef(0);
-  const feed = useCursorFeed<conv.Topic>(`${config.baseUrl}|${config.workspaceId}|${config.token}|${running ? "running" : "all"}`, isCatalogReady(config), async (cursor) => { const p = await conv.listTopics(config, { limit: 50, ...(cursor ? { cursor } : {}), running: running || undefined }); return { items: p.items, nextCursor: p.next_cursor ?? null, hasMore: p.has_more }; }, { replaceOnRefresh: running, rawFailure: true });
-  useEffect(() => { if (streamCursor <= seenRef.current) return; seenRef.current = streamCursor; if (!events.some((e) => e.subject?.topic_id)) return; const t = window.setTimeout(() => void feed.reload(), 600); return () => window.clearTimeout(t); }, [events, streamCursor, feed.reload]);
+  const connKey = `${config.baseUrl}|${config.workspaceId}|${config.token}`;
+  const connRef = useRef(connKey);
+  if (connRef.current !== connKey) { connRef.current = connKey; seenRef.current = 0; }
+  const feed = useCursorFeed<conv.Topic>(`${connKey}|${running ? "running" : "all"}`, isCatalogReady(config), async (cursor) => { const p = await conv.listTopics(config, { limit: 50, ...(cursor ? { cursor } : {}), running: running || undefined }); return { items: p.items, nextCursor: p.next_cursor ?? null, hasMore: p.has_more }; }, { replaceOnRefresh: running, rawFailure: true });
+  useEffect(() => { if (streamCursor <= seenRef.current) return; seenRef.current = streamCursor; if (!events.some((e) => e.subject?.topic_id)) return; const t = window.setTimeout(() => void feed.reload(), 600); return () => window.clearTimeout(t); }, [connKey, events, streamCursor, feed.reload]);
   return { topics: feed.items, loading: useMinimumVisible(feed.loading), failure: feed.failure, hasMore: feed.hasMore, loadingMore: useMinimumVisible(feed.loadingMore), reload: feed.reload, loadMore: feed.loadMore, remove: feed.remove };
 }
 
@@ -43,6 +47,7 @@ export type LoadUnreadRangeResult =
   | { status: "error" };
 
 const EMPTY_CONV = {
+  scope: "",
   topic: null as conv.Topic | null,
   messages: [] as conv.Message[],
   workItems: [] as conv.WorkItem[],
@@ -57,320 +62,402 @@ const EMPTY_CONV = {
   loadingRange: false,
 };
 
-export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null }) {
-  const [st, setSt] = useState(EMPTY_CONV);
-  const rt = useRef({
-    msgs: [] as conv.Message[],
-    runs: [] as conv.Run[],
-    gen: 0,
-    windowGen: 0,
-    seen: 0,
-    opRuns: new Set<string>(),
-    earlier: false,
-    later: false,
-    detached: false,
-    windowEndSeq: 0,
-    hasEarlier: false,
-    inFlight: 0,
-    initDone: false,
-    catchUp: null as number | null,
-    evTimer: null as number | null,
-    sync: null as ((m?: "full" | "delta", signal?: AbortSignal) => Promise<boolean>) | null,
-  });
-  rt.current.msgs = st.messages;
-  rt.current.runs = st.runs;
-  rt.current.hasEarlier = st.hasEarlier;
+export function useConversation(config: ClientConfig, topicId: string | null, stream: { events: EventEnvelope[]; cursor: number; status: string; attempts: number; resetReason: string | null; resetCount?: number }) {
+  const scopeKey = topicId ? `${config.baseUrl}|${config.workspaceId}|${config.token}|${topicId}` : "";
+  const [st, setSt] = useState(() => ({ ...EMPTY_CONV, scope: scopeKey }));
+  const activeSt = st.scope === scopeKey
+    ? st
+    : (topicId && isCatalogReady(config)
+      ? { ...EMPTY_CONV, scope: scopeKey, loading: true }
+      : { ...EMPTY_CONV, scope: scopeKey });
+  // Each committed connection has its own cursors and callbacks, even after A → B → A.
+  const rt = useMemo(() => ({
+    active: false, gen: 0, windowGen: 0, readEpoch: 0, seen: 0, previousStream: stream,
+    earlier: false, later: false, detached: false, windowEndSeq: 0,
+    before: 0, through: null as number | null, withdrawn: new Set<string>(),
+    msgs: [] as conv.Message[], runs: [] as conv.Run[], opRuns: new Set<string>(),
+    syncing: null as Promise<boolean> | null,
+    pending: null as "full" | "delta" | null,
+    pendingSignal: undefined as AbortSignal | undefined,
+    catchUp: null as number | null, evTimer: null as number | null,
+  }), [config.baseUrl, config.workspaceId, config.token, topicId]);
+
   const setMsgs = useCallback((next: conv.Message[], patch?: Partial<typeof EMPTY_CONV>) => {
-    rt.current.msgs = next;
-    if (patch?.hasEarlier !== undefined) rt.current.hasEarlier = patch.hasEarlier;
-    setSt((p) => ({ ...p, ...patch, messages: next }));
-  }, []);
+    const messages: conv.Message[] = [];
+    const hidden = (i: MessageInteraction) => i.reply_message_id && rt.withdrawn.has(i.reply_message_id);
+    for (const m of next) {
+      if (m.topic_id !== topicId || m.withdrawn_at || rt.withdrawn.has(m.id)) continue;
+      // The source form also contains a copy of its reply payload.
+      if (m.interactions?.some(hidden)) {
+        messages.push({ ...m, interactions: m.interactions.map((i) => hidden(i) ? { ...i, payload: {} } : i) });
+      } else messages.push(m);
+    }
+    rt.msgs = messages;
+    setSt((p) => (p.scope === scopeKey
+      ? { ...p, ...patch, messages, hasEarlier: rt.before > 0 }
+      : { ...EMPTY_CONV, ...patch, scope: scopeKey, messages, hasEarlier: rt.before > 0 }));
+  }, [rt, topicId, scopeKey]);
 
   const loadOps = useCallback(async (list: conv.Run[], signal?: AbortSignal) => {
     if (!isCatalogReady(config)) return [] as conv.Operation[];
-    const ids = new Set<string>(rt.current.opRuns); for (const r of list) if (OP_RUNS.has(r.state)) ids.add(r.id);
+    const ids = new Set(rt.opRuns);
+    for (const r of list) if (OP_RUNS.has(r.state)) ids.add(r.id);
     return (await Promise.all([...ids].map((id) => conv.listOperations(config, id, signal).catch(() => [] as conv.Operation[])))).flat().sort((a, b) => (a.requested_at ?? "").localeCompare(b.requested_at ?? ""));
-  }, [config.baseUrl, config.workspaceId, config.token]);
+  }, [rt, config.baseUrl, config.workspaceId, config.token]);
 
   const sync = useCallback(async (mode: "full" | "delta" = "delta", signal?: AbortSignal): Promise<boolean> => {
-    if (!isCatalogReady(config) || !topicId || signal?.aborted) return false;
-    const gen = rt.current.gen;
-    const startWindowGen = rt.current.windowGen;
-    rt.current.inFlight += 1;
-    try {
+    if (!rt.active || !isCatalogReady(config) || !topicId || signal?.aborted) return false;
+    if (rt.syncing) {
+      if (rt.pending !== "full") {
+        rt.pending = mode;
+        rt.pendingSignal = mode === "full" ? signal : undefined;
+      } else if (mode === "full") {
+        rt.pendingSignal = signal;
+      }
+      return rt.syncing;
+    }
+    const gen = rt.gen;
+    const startWindowGen = rt.windowGen;
+    const scan = async (): Promise<boolean> => {
       const nextTopic = await conv.getTopic(config, topicId, signal);
-      if (gen !== rt.current.gen || signal?.aborted) return false;
-      const detached = mode === "delta" && rt.current.detached;
-      const windowed = mode === "full" || (!detached && !rt.current.msgs.length);
-      let incoming: conv.Message[] = [], more = false;
-      let windowAfter = 0;
-      if (windowed) {
-        windowAfter = Math.max(0, nextTopic.watermark - PAGE);
-        incoming = (await conv.listMessages(config, topicId, { afterSequence: windowAfter, limit: PAGE }, signal)).items;
-      } else if (!detached) {
-        for (let p = 0, cur = maxSeq(rt.current.msgs); p < MAX_PAGES; p++) {
-          const r = await conv.listMessages(config, topicId, { afterSequence: cur, limit: PAGE }, signal);
-          incoming = incoming.concat(r.items);
-          const last = maxSeq(r.items);
-          more = r.has_more && last > cur;
+      if (gen !== rt.gen || signal?.aborted) return false;
+      const detached = mode === "delta" && rt.detached;
+      const windowed = mode === "full" || (!detached && rt.through === null);
+      const start = windowed ? Math.max(0, nextTopic.watermark - PAGE) : (rt.through ?? 0);
+      const incoming: conv.Message[] = [];
+      let through = start, more = false;
+      if (windowed || !detached) {
+        for (let p = 0; p < MAX_PAGES; p++) {
+          const page = await conv.listMessages(config, topicId, { afterSequence: through, limit: PAGE }, signal);
+          if (gen !== rt.gen || signal?.aborted) return false;
+          incoming.push(...page.items);
+          const last = conv.scannedThrough(page, through, nextTopic.watermark);
+          more = page.has_more && last > through;
+          through = last;
           if (!more) break;
-          cur = last;
         }
       }
       const [workItems, runs] = await Promise.all([
         conv.listTopicWorkItems(config, topicId, signal),
         conv.listTopicRuns(config, topicId, 30, signal),
       ]);
+      if (gen !== rt.gen || signal?.aborted) return false;
       const operations = await loadOps(runs, signal);
-      if (gen !== rt.current.gen || signal?.aborted) return false;
+      if (gen !== rt.gen || signal?.aborted || rt.pending === "full") return false;
 
-      if (mode === "delta" && (detached || rt.current.detached || rt.current.windowGen !== startWindowGen)) {
-        if (rt.current.detached) {
-          const windowEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
-          setSt((p) => ({ ...p, topic: nextTopic, hasLater: nextTopic.watermark > windowEnd, workItems, runs, operations, failure: null }));
+      if (mode === "delta" && (detached || rt.detached || rt.windowGen !== startWindowGen)) {
+        if (rt.detached) {
+          const windowEnd = rt.windowEndSeq || maxSeq(rt.msgs);
+          rt.runs = runs;
+          setSt((p) => (p.scope === scopeKey
+            ? { ...p, topic: nextTopic, hasLater: nextTopic.watermark > windowEnd, workItems, runs, operations, failure: null }
+            : p));
         }
         return true;
       }
 
       if (windowed) {
-        if (rt.current.detached) rt.current.windowGen += 1;
-        rt.current.detached = false;
-        rt.current.windowEndSeq = 0;
+        if (rt.detached) rt.windowGen += 1;
+        rt.detached = false;
+        rt.windowEndSeq = 0;
+        rt.before = start;
       }
-      const messages = windowed ? mergeMsgs([], incoming) : mergeMsgs(rt.current.msgs, incoming);
-      const hasEarlier = windowed
-        ? windowAfter > 0 && (messages[0]?.sequence ?? 0) > 1
-        : rt.current.hasEarlier && (messages[0]?.sequence ?? 0) > 1;
-      setMsgs(messages, { topic: nextTopic, hasEarlier, hasLater: false, workItems, runs, operations, failure: null });
-      if (more) { if (rt.current.catchUp !== null) window.clearTimeout(rt.current.catchUp); rt.current.catchUp = window.setTimeout(() => { rt.current.catchUp = null; if (gen === rt.current.gen) void rt.current.sync?.("delta"); }, 0); }
+      rt.through = through;
+      rt.runs = runs;
+      // A receipt may have arrived while the page was being fetched.
+      const keep = windowed ? rt.msgs.filter((m) => m.sequence > through) : rt.msgs;
+      setMsgs(mergeMsgs(keep, incoming), { topic: nextTopic, hasLater: false, workItems, runs, operations, failure: null });
+      if (more && rt.catchUp === null) rt.catchUp = window.setTimeout(() => {
+        rt.catchUp = null;
+        if (gen === rt.gen) void sync("delta");
+      }, 0);
       return true;
-    } catch (err) {
-      if (gen === rt.current.gen && !signal?.aborted) setSt((p) => ({ ...p, failure: asFail(err) }));
+    };
+    const runPromise = scan().catch((err) => {
+      if (gen === rt.gen && !signal?.aborted) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
       return false;
-    } finally { rt.current.inFlight -= 1; }
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, loadOps, setMsgs]);
-  rt.current.sync = sync;
+    }).then((ok) => {
+      if (gen !== rt.gen) return ok;
+      rt.syncing = null;
+      const pending = rt.pending;
+      const pendingSignal = rt.pendingSignal;
+      rt.pending = null;
+      rt.pendingSignal = undefined;
+      if (pending) return sync(pending, pendingSignal);
+      return ok;
+    });
+    rt.syncing = runPromise;
+    return runPromise;
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, loadOps, setMsgs]);
 
-  const runEarlier = useCallback(async <R,>(fn: (gen: number) => Promise<R>, fb: R): Promise<R> => {
-    const gen = rt.current.gen; rt.current.earlier = true; setSt((p) => ({ ...p, loadingEarlier: true }));
-    try { return await fn(gen); } catch (err) { if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) })); return fb; }
-    finally { rt.current.earlier = false; setSt((p) => ({ ...p, loadingEarlier: false })); }
-  }, []);
-
-  const loadEarlier = useCallback(async () => {
-    const oldest = rt.current.msgs[0]?.sequence ?? 0;
-    if (!isCatalogReady(config) || !topicId || rt.current.earlier || !rt.current.msgs.length) return;
-    if (oldest <= 1) { setSt((p) => ({ ...p, hasEarlier: false })); return; }
-    const startWindowGen = rt.current.windowGen;
-    await runEarlier(async (gen) => {
-      const after = Math.max(0, oldest - 1 - PAGE);
-      const page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: oldest - 1, limit: PAGE });
-      if (gen === rt.current.gen && rt.current.windowGen === startWindowGen) {
-        const msgs = mergeMsgs(rt.current.msgs, page.items);
-        setMsgs(msgs, { hasEarlier: after > 0 && (msgs[0]?.sequence ?? 0) > 1, failure: null });
+  const loadHistory = useCallback(async (target?: number): Promise<boolean> => {
+    if (!rt.active || !isCatalogReady(config) || !topicId) return false;
+    if (target !== undefined && rt.msgs.some((m) => m.sequence === target)) return true;
+    if (rt.earlier || !rt.before || (target !== undefined && (target <= 0 || target > rt.before))) return false;
+    const gen = rt.gen, epoch = rt.readEpoch, startWindowGen = rt.windowGen;
+    const current = () => gen === rt.gen && epoch === rt.readEpoch && startWindowGen === rt.windowGen;
+    rt.earlier = true;
+    setSt((p) => (p.scope === scopeKey ? { ...p, loadingEarlier: true } : p));
+    try {
+      while (rt.before > 0) {
+        const end = rt.before, limit = target === undefined ? PAGE : 200;
+        const after = Math.max((target ?? 1) - 1, end - limit);
+        const page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: end, limit });
+        if (!current() || end !== rt.before) return false;
+        // The whole bounded range was scanned, including empty or withdrawn rows.
+        rt.before = after;
+        setMsgs(mergeMsgs(rt.msgs, page.items), { failure: null });
+        if (target === undefined || after < target) break;
       }
-    }, undefined);
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, runEarlier, setMsgs]);
+      return rt.msgs.some((m) => m.sequence === target);
+    } catch (err) {
+      if (current()) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
+      return false;
+    } finally {
+      if (current()) {
+        rt.earlier = false;
+        setSt((p) => (p.scope === scopeKey ? { ...p, loadingEarlier: false } : p));
+      }
+    }
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs]);
+  const loadEarlier = useCallback(async () => { await loadHistory(); }, [loadHistory]);
+  const loadUntilSequence = useCallback((target: number) => loadHistory(target), [loadHistory]);
 
   const loadLater = useCallback(async () => {
-    if (!isCatalogReady(config) || !topicId || !rt.current.detached || rt.current.later || !rt.current.msgs.length) return;
-    const gen = rt.current.gen;
-    const startWindowGen = rt.current.windowGen;
-    rt.current.later = true;
-    setSt((p) => ({ ...p, loadingLater: true }));
+    if (!rt.active || !isCatalogReady(config) || !topicId || !rt.detached || rt.later || !rt.msgs.length) return;
+    const gen = rt.gen, epoch = rt.readEpoch, startWindowGen = rt.windowGen;
+    const current = () => gen === rt.gen && epoch === rt.readEpoch && startWindowGen === rt.windowGen;
+    rt.later = true;
+    setSt((p) => (p.scope === scopeKey ? { ...p, loadingLater: true } : p));
     try {
-      const curEnd = rt.current.windowEndSeq || maxSeq(rt.current.msgs);
+      const curEnd = rt.windowEndSeq || maxSeq(rt.msgs);
       const page = await conv.listMessages(config, topicId, { afterSequence: curEnd, limit: PAGE });
-      if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return;
-      const msgs = mergeMsgs(rt.current.msgs, page.items);
+      if (!current()) return;
+      const msgs = mergeMsgs(rt.msgs, page.items);
       const nextEnd = Math.max(curEnd, maxSeq(page.items));
       const reachedEnd = !page.has_more;
-      rt.current.windowEndSeq = reachedEnd ? 0 : nextEnd;
+      rt.windowEndSeq = reachedEnd ? 0 : nextEnd;
       if (reachedEnd) {
-        rt.current.detached = false;
-        rt.current.windowGen += 1;
+        rt.detached = false;
+        rt.windowGen += 1;
+        rt.through = nextEnd;
       }
       setMsgs(msgs, { hasLater: !reachedEnd, failure: null });
-      if (reachedEnd) void rt.current.sync?.("delta");
+      if (reachedEnd) void sync("delta");
     } catch (err) {
-      if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (current()) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
     } finally {
-      rt.current.later = false;
-      setSt((p) => ({ ...p, loadingLater: false }));
+      if (gen === rt.gen) {
+        rt.later = false;
+        setSt((p) => (p.scope === scopeKey ? { ...p, loadingLater: false } : p));
+      }
     }
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs, sync]);
 
   /** Loads the sequence window containing the first visible message after `afterSequence` without advancing the live tail cursor when detached. */
   const loadRangeAfterSequence = useCallback(async (afterSequence: number): Promise<LoadUnreadRangeResult> => {
-    if (!isCatalogReady(config) || !topicId) return { status: "stale" };
-    const cur = rt.current.msgs;
-    const coversBoundary = !rt.current.hasEarlier || (cur[0]?.sequence ?? Infinity) <= afterSequence + 1;
+    if (!rt.active || !isCatalogReady(config) || !topicId) return { status: "stale" };
+    const coversBoundary = rt.before === 0 || (rt.msgs[0]?.sequence ?? Infinity) <= afterSequence + 1;
     if (coversBoundary) {
-      const local = cur.find((x) => x.sequence > afterSequence) ?? null;
+      const local = rt.msgs.find((x) => x.sequence > afterSequence) ?? null;
       if (local) return { status: "found", message: local };
     }
-    const gen = rt.current.gen;
-    const startWindowGen = rt.current.windowGen;
-    setSt((p) => ({ ...p, loadingRange: true }));
+    const gen = rt.gen, epoch = rt.readEpoch, startWindowGen = rt.windowGen;
+    setSt((p) => (p.scope === scopeKey ? { ...p, loadingRange: true } : p));
     try {
       const after = Math.max(0, afterSequence - RANGE_CONTEXT_BEFORE);
       const page = await conv.listMessages(config, topicId, { afterSequence: after, limit: PAGE });
-      if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return { status: "stale" };
-      const firstUnread = page.items.find((x) => x.sequence > afterSequence) ?? null;
+      if (gen !== rt.gen || epoch !== rt.readEpoch || rt.windowGen !== startWindowGen) return { status: "stale" };
+      const visibleItems = page.items.filter((x) => x.topic_id === topicId && !x.withdrawn_at && !rt.withdrawn.has(x.id));
+      const firstUnread = visibleItems.find((x) => x.sequence > afterSequence) ?? null;
       if (!firstUnread) {
         return page.has_more ? { status: "error" } : { status: "empty" };
       }
       const fetchedMax = maxSeq(page.items);
-      const currentMin = rt.current.msgs[0]?.sequence ?? Infinity;
-      const connectsToLive = !rt.current.detached && (!page.has_more || fetchedMax >= currentMin - 1);
+      const currentMin = rt.msgs[0]?.sequence ?? Infinity;
+      const connectsToLive = !rt.detached && (!page.has_more || fetchedMax >= currentMin - 1);
       if (connectsToLive) {
-        const merged = mergeMsgs(rt.current.msgs, page.items);
-        rt.current.detached = false;
-        rt.current.windowEndSeq = 0;
-        setMsgs(merged, {
-          hasEarlier: after > 0 && (merged[0]?.sequence ?? 0) > 1,
-          hasLater: false,
-          failure: null,
-        });
+        const merged = mergeMsgs(rt.msgs, page.items);
+        rt.detached = false;
+        rt.windowEndSeq = 0;
+        rt.before = after;
+        setMsgs(merged, { hasLater: false, failure: null });
       } else {
         const ranged = mergeMsgs([], page.items);
-        rt.current.windowGen += 1;
-        rt.current.detached = page.has_more;
-        rt.current.windowEndSeq = page.has_more ? fetchedMax : 0;
-        setMsgs(ranged, {
-          hasEarlier: after > 0 && (ranged[0]?.sequence ?? 0) > 1,
-          hasLater: page.has_more,
-          failure: null,
-        });
+        rt.windowGen += 1;
+        rt.detached = page.has_more;
+        rt.windowEndSeq = page.has_more ? fetchedMax : 0;
+        rt.before = after;
+        setMsgs(ranged, { hasLater: page.has_more, failure: null });
       }
       return { status: "found", message: firstUnread };
     } catch (err) {
-      if (gen === rt.current.gen) setSt((p) => ({ ...p, failure: asFail(err) }));
+      if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, failure: asFail(err) } : p));
       return { status: "error" };
     } finally {
-      if (gen === rt.current.gen) setSt((p) => ({ ...p, loadingRange: false }));
+      if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, loadingRange: false } : p));
     }
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs]);
 
   const jumpToLatest = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
-    if (!rt.current.detached) return true;
+    if (!rt.detached) return true;
     return sync("full", signal);
-  }, [sync]);
+  }, [rt, sync]);
 
-  const loadUntilSequence = useCallback(async (target: number): Promise<boolean> => {
-    const cur = rt.current.msgs;
-    if (!isCatalogReady(config) || !topicId || target <= 0) return false;
-    if (cur.some((x) => x.sequence === target)) return true;
-    if (cur.length && (cur[0]?.sequence ?? 0) <= target) return false;
-    return runEarlier(async (gen) => {
-      for (let cursor = (rt.current.msgs[0]?.sequence ?? 0) - 1; cursor >= target;) {
-        const after = Math.max(target - 1, cursor - 200), page = await conv.listMessages(config, topicId, { afterSequence: after, toSequence: cursor, limit: 200 });
-        if (gen !== rt.current.gen) return false;
-        if (page.items.length) { const m = mergeMsgs(rt.current.msgs, page.items); setMsgs(m, { hasEarlier: after > 0 && (m[0]?.sequence ?? 0) > 1 }); } else if (after === 0) setSt((p) => ({ ...p, hasEarlier: false }));
-        if (rt.current.msgs.some((x) => x.sequence === target)) return true;
-        if (after <= target - 1 || after <= 0) break; cursor = after;
+  const refreshOperations = useCallback(async () => {
+    if (!rt.active || !isCatalogReady(config)) return;
+    const gen = rt.gen;
+    const operations = await loadOps(rt.runs);
+    if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, operations } : p));
+  }, [rt, config.baseUrl, config.workspaceId, config.token, scopeKey, loadOps]);
+
+  useLayoutEffect(() => {
+    const gen = ++rt.gen;
+    rt.windowGen += 1;
+    rt.active = true;
+    rt.detached = false;
+    rt.windowEndSeq = 0;
+    rt.earlier = false;
+    rt.later = false;
+    const ready = !!topicId && isCatalogReady(config);
+    setSt({ ...EMPTY_CONV, scope: scopeKey, loading: ready });
+    if (ready) void sync("full").finally(() => {
+      if (gen !== rt.gen) return;
+      setSt((p) => (p.scope === scopeKey ? { ...p, loading: false } : p));
+    });
+    return () => {
+      rt.active = false;
+      rt.gen++;
+      rt.windowGen++;
+      rt.syncing = null;
+      rt.pending = null;
+      rt.pendingSignal = undefined;
+      if (rt.catchUp !== null) window.clearTimeout(rt.catchUp);
+      if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
+    };
+  }, [rt, topicId, scopeKey, sync]);
+
+  useLayoutEffect(() => {
+    // The initial full scan covers resets already present at mount. Later resets must queue behind it.
+    const previous = rt.previousStream;
+    rt.previousStream = stream;
+    const reset = (stream.resetCount ?? 0) > (previous.resetCount ?? 0) ||
+      (stream.resetReason && stream.resetReason !== previous.resetReason) ||
+      (stream.resetReason === "cursor_ahead" && stream.cursor < rt.seen);
+    if (reset) {
+      // Missed withdrawals invalidate earlier snapshots, even at the same topic watermark.
+      rt.readEpoch++;
+      if (rt.earlier) {
+        rt.earlier = false;
+        setSt((p) => ({ ...p, loadingEarlier: false }));
       }
-      return rt.current.msgs.some((x) => x.sequence === target);
-    }, false);
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, runEarlier, setMsgs]);
-
-  const refreshOperations = useCallback(async () => { if (isCatalogReady(config)) try { const ops = await loadOps(rt.current.runs); setSt((p) => ({ ...p, operations: ops })); } catch { /* Keep */ } }, [config.baseUrl, config.workspaceId, config.token, loadOps]);
-
-  useEffect(() => {
-    const gen = ++rt.current.gen;
-    rt.current.windowGen += 1;
-    rt.current.msgs = [];
-    rt.current.seen = 0;
-    rt.current.opRuns = new Set();
-    rt.current.earlier = false;
-    rt.current.later = false;
-    rt.current.detached = false;
-    rt.current.windowEndSeq = 0;
-    rt.current.hasEarlier = false;
-    if (!topicId || !isCatalogReady(config)) { setSt(EMPTY_CONV); return; }
-    rt.current.initDone = false; setSt({ ...EMPTY_CONV, loading: true });
-    void sync("full").finally(() => { if (gen === rt.current.gen) { rt.current.initDone = true; setSt((p) => ({ ...p, loading: false })); } });
-    return () => { if (rt.current.catchUp !== null) { window.clearTimeout(rt.current.catchUp); rt.current.catchUp = null; } if (rt.current.evTimer !== null) { window.clearTimeout(rt.current.evTimer); rt.current.evTimer = null; } };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [topicId, sync]);
-
-  useEffect(() => {
-    if (stream.status === "open" && topicId && isCatalogReady(config) && rt.current.initDone && !rt.current.inFlight && (stream.attempts > 1 || stream.resetReason)) {
-      void sync(stream.resetReason && !rt.current.detached ? "full" : "delta");
+      if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
+      rt.evTimer = null;
+      rt.seen = 0;
+      void sync(rt.detached ? "delta" : "full");
+    } else if (stream.status === "open" && stream.attempts > 1 &&
+      (previous.status !== "open" || previous.attempts !== stream.attempts)) {
+      void sync("delta");
     }
-  }, [stream.status, stream.attempts, stream.resetReason, topicId, config, sync]);
-
-  useEffect(() => {
-    if (stream.cursor <= rt.current.seen) return;
-    const fresh = stream.events.filter((e) => e.sequence > rt.current.seen); rt.current.seen = stream.cursor;
-    let relevant = false; const withdrawn = new Set<string>(), interacted = new Set<string>();
+    if (stream.cursor <= rt.seen) return;
+    const fresh = stream.events.filter((e) => e.sequence > rt.seen);
+    rt.seen = stream.cursor;
+    let relevant = false, withdrawn = false;
+    const interacted = new Set<string>();
     for (const e of fresh) {
-      const sub = e.subject ?? {}; if (sub.topic_id && sub.topic_id !== topicId) continue;
-      if (sub.run_id && e.type.startsWith("operation.")) rt.current.opRuns.add(sub.run_id);
-      if (e.type === "message.withdrawn" && sub.topic_id === topicId && sub.message_id) withdrawn.add(sub.message_id);
+      if (e.workspace_id && e.workspace_id !== config.workspaceId) continue;
+      const sub = e.subject ?? {};
+      if (sub.topic_id && sub.topic_id !== topicId) continue;
+      if (sub.run_id && e.type.startsWith("operation.")) rt.opRuns.add(sub.run_id);
+      if (e.type === "message.withdrawn" && sub.topic_id === topicId && sub.message_id) {
+        rt.withdrawn.add(sub.message_id);
+        withdrawn = true;
+      }
       if (e.type === "message.interacted" && sub.topic_id === topicId && sub.message_id) interacted.add(sub.message_id);
       if (sub.topic_id === topicId || e.type.startsWith("operation.")) relevant = true;
     }
-    if (withdrawn.size) setMsgs(rt.current.msgs.filter((x) => !withdrawn.has(x.id)));
+    if (withdrawn) setMsgs(rt.msgs);
     if (interacted.size && isCatalogReady(config) && topicId) {
-      const gen = rt.current.gen;
-      const startWindowGen = rt.current.windowGen;
-      const targetIds = rt.current.detached
-        ? [...interacted].filter((id) => rt.current.msgs.some((x) => x.id === id))
+      const gen = rt.gen, epoch = rt.readEpoch, startWindowGen = rt.windowGen;
+      const targetIds = rt.detached
+        ? [...interacted].filter((id) => rt.msgs.some((x) => x.id === id))
         : [...interacted];
       if (targetIds.length) {
         void Promise.all(targetIds.map((id) => conv.getMessage(config, topicId, id).catch(() => null))).then((res) => {
-          if (gen !== rt.current.gen || rt.current.windowGen !== startWindowGen) return;
-          const valid = res.filter((x): x is conv.Message => Boolean(x));
-          if (!valid.length) return;
-          if (rt.current.detached) {
-            const loadedIds = new Set(rt.current.msgs.map((x) => x.id));
-            const inWindow = valid.filter((x) => loadedIds.has(x.id));
-            if (inWindow.length) setMsgs(mergeMsgs(rt.current.msgs, inWindow));
+          const messages = res.filter((x): x is conv.Message => Boolean(x));
+          if (gen !== rt.gen || epoch !== rt.readEpoch || rt.windowGen !== startWindowGen || !messages.length) return;
+          if (rt.detached) {
+            const loadedIds = new Set(rt.msgs.map((x) => x.id));
+            const inWindow = messages.filter((x) => loadedIds.has(x.id));
+            if (inWindow.length) setMsgs(mergeMsgs(rt.msgs, inWindow));
           } else {
-            setMsgs(mergeMsgs(rt.current.msgs, valid));
+            setMsgs(mergeMsgs(rt.msgs, messages));
           }
         });
       }
     }
-    if (relevant) { if (rt.current.evTimer !== null) window.clearTimeout(rt.current.evTimer); rt.current.evTimer = window.setTimeout(() => { rt.current.evTimer = null; void sync("delta"); }, 300); }
-  }, [stream.events, stream.cursor, topicId, sync, setMsgs]);
+    if (relevant) {
+      if (rt.evTimer !== null) window.clearTimeout(rt.evTimer);
+      rt.evTimer = window.setTimeout(() => { rt.evTimer = null; void sync("delta"); }, 300);
+    }
+  }, [stream, rt, config.baseUrl, config.workspaceId, config.token, topicId, sync, setMsgs]);
 
   const send = useCallback(async (body: string, o?: { attachmentIds?: string[]; mentions?: string[]; clientMessageId?: string; deliveryMode?: conv.MessageDeliveryMode }) => {
-    if (!isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
+    if (!rt.active || !isCatalogReady(config) || !topicId) throw new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: {} });
+    const gen = rt.gen, epoch = rt.readEpoch;
     const msg = await conv.postMessage(config, topicId, { body_format: "markdown", body, mentions: o?.mentions, attachment_ids: o?.attachmentIds, client_message_id: o?.clientMessageId, delivery_mode: o?.deliveryMode });
-    if (rt.current.detached) {
-      void sync("full");
-    } else {
-      setSt((p) => ({ ...p, messages: mergeMsgs(p.messages, [msg]) }));
+    if (gen === rt.gen && msg.topic_id === topicId) {
+      if (rt.detached) void sync("full");
+      else if (epoch === rt.readEpoch) setMsgs(mergeMsgs(rt.msgs, [msg]));
+      else void sync("delta");
     }
     return msg;
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, sync]);
-  const withdraw = useCallback(async (id: string) => { if (!isCatalogReady(config) || !topicId) return null; const w = await conv.withdrawMessage(config, topicId, id); setMsgs(rt.current.msgs.filter((x) => !x.id || x.id !== id)); void rt.current.sync?.("delta"); return w; }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, setMsgs, sync]);
+
+  const withdraw = useCallback(async (id: string) => {
+    if (!rt.active || !isCatalogReady(config) || !topicId) return null;
+    const gen = rt.gen;
+    const w = await conv.withdrawMessage(config, topicId, id);
+    if (gen !== rt.gen || w.topic_id !== topicId || w.id !== id) return null;
+    rt.withdrawn.add(id);
+    setMsgs(rt.msgs);
+    void sync("delta");
+    return w;
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, setMsgs, sync]);
+
   const submitInteraction = useCallback(async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
-    if (!isCatalogReady(config) || !topicId) return null;
+    if (!rt.active || !isCatalogReady(config) || !topicId) return null;
+    const gen = rt.gen, epoch = rt.readEpoch;
     const r = await conv.submitMessageInteraction(config, topicId, messageId, blockId, payload);
-    if (rt.current.detached) {
-      const inWindow = rt.current.msgs.some((x) => x.id === r.message.id);
-      if (inWindow) setMsgs(mergeMsgs(rt.current.msgs, [r.message]));
-      if (r.reply_message) setSt((p) => ({ ...p, hasLater: true }));
-    } else {
-      setMsgs(mergeMsgs(rt.current.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
-    }
-    void rt.current.sync?.("delta");
+    if (gen !== rt.gen || r.message.topic_id !== topicId) return null;
+    if (rt.detached) {
+      if (rt.msgs.some((x) => x.id === r.message.id)) setMsgs(mergeMsgs(rt.msgs, [r.message]));
+      if (r.reply_message) setSt((p) => (p.scope === scopeKey ? { ...p, hasLater: true } : p));
+      void sync("delta");
+    } else if (epoch === rt.readEpoch) {
+      setMsgs(mergeMsgs(rt.msgs, r.reply_message ? [r.message, r.reply_message] : [r.message]));
+      void sync("delta");
+    } else void sync("full");
     return r;
-  }, [config.baseUrl, config.workspaceId, config.token, topicId, setMsgs]);
-  const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => { if (!isCatalogReady(config)) return null; const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note); setSt((p) => ({ ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) })); return u; }, [config.baseUrl, config.workspaceId, config.token]);
+  }, [rt, config.baseUrl, config.workspaceId, config.token, topicId, scopeKey, setMsgs, sync]);
+
+  const decide = useCallback(async (op: conv.Operation, decision: "approved" | "rejected", note?: string) => {
+    if (!rt.active || !isCatalogReady(config)) return null;
+    const gen = rt.gen;
+    const u = await conv.decideOperation(config, op.id, decision, op.params_digest, note);
+    if (gen === rt.gen) setSt((p) => (p.scope === scopeKey ? { ...p, operations: p.operations.map((x) => (x.id === u.id ? u : x)) } : p));
+    return u;
+  }, [rt, config.baseUrl, config.workspaceId, config.token, scopeKey]);
 
   useEffect(() => { if (!topicId) return; const onVis = () => { if (document.visibilityState !== "hidden") void refreshOperations(); }; window.addEventListener("focus", onVis); document.addEventListener("visibilitychange", onVis); return () => { window.removeEventListener("focus", onVis); document.removeEventListener("visibilitychange", onVis); }; }, [topicId, refreshOperations]);
 
-  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, st.runs), st.operations, topicId), [stream.events, topicId, st.runs, st.operations]);
+  const presence = useMemo(() => applyPendingOperations(applyRunState(derivePresence(stream.events.filter((e) => e.subject?.topic_id === topicId)).agents, activeSt.runs), activeSt.operations, topicId), [stream.events, topicId, activeSt.runs, activeSt.operations]);
   return {
-    ...st,
+    ...activeSt,
     presence,
-    loading: useMinimumVisible(st.loading),
-    loadingEarlier: useMinimumVisible(st.loadingEarlier),
-    loadingLater: useMinimumVisible(st.loadingLater),
+    loading: useMinimumVisible(activeSt.loading),
+    loadingEarlier: useMinimumVisible(activeSt.loadingEarlier),
+    loadingLater: useMinimumVisible(activeSt.loadingLater),
     actions: { send, withdraw, submitInteraction, decide, sync, refreshOperations, loadEarlier, loadLater, loadRangeAfterSequence, jumpToLatest, loadUntilSequence },
   };
 }

@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Cloud, Copy, Globe, Pencil, Plus, ShieldCheck, Target, Trash2 } from "lucide-react";
 
 import { EmbeddedAlertingSection } from "@/components/alerting/EmbeddedAlertingSection";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { SectionCard } from "@/components/shell/ModulePage";
 import { Button } from "@/components/ui/button";
@@ -183,7 +184,7 @@ export function EnvironmentDetailPage({
                         <div className="flex items-center gap-2">
                           <span title={t(`apps.registry.state.${svc.state}`)}><StatusDot tone={svc.state === "ready" ? "ok" : svc.state === "stopped" ? "off" : "warn"} /></span>
                           <EntityLink kind="app" id={svc.app_id} name={svc.service_name} routeOptions={{ environment: environment.id }} className="font-mono text-mini font-medium text-ink" />
-                          <button type="button" className="inline-grid size-5 place-items-center rounded-xs text-ink-4 hover:bg-surface-3 hover:text-ink" aria-label={t("common.copy")} title={`${svc.short_dns}:${svc.ports[0]?.port ?? ""}`} onClick={() => { const a = `${svc.short_dns}:${svc.ports[0]?.port ?? ""}`; void navigator.clipboard?.writeText(a); toast({ message: a }); }}><Copy className="h-3 w-3" aria-hidden="true" /></button>
+                          <button type="button" className="inline-grid size-5 place-items-center rounded-xs text-ink-4 hover:bg-surface-3 hover:text-ink" aria-label={t("common.copy")} title={`${svc.short_dns}:${svc.ports[0]?.port ?? ""}`} onClick={() => { const a = `${svc.short_dns}:${svc.ports[0]?.port ?? ""}`; void copyTextToClipboard(a).then((ok) => toast(ok ? { message: a } : { message: t("common.copyFailed"), tone: "error" })); }}><Copy className="h-3 w-3" aria-hidden="true" /></button>
                         </div>
                       </TableCell>
                       <TableCell><Tag className="font-mono">{svc.workload_kind}</Tag></TableCell>

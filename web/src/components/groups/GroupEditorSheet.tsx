@@ -22,6 +22,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { useToast } from "@/components/ui/toast";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
+import { useBeforeUnloadGuard } from "@/hooks/useBeforeUnloadGuard";
 import { agentUsable, createWorkGroup, deleteWorkGroup, updateWorkGroup, type Agent, type RoutingRule, type WorkGroup } from "@/lib/catalog";
 import { listWorkflows } from "@/lib/workflows";
 import { ApiFailure } from "@/lib/errors";
@@ -147,6 +148,7 @@ export function GroupEditorSheet({
   }, [open, group]);
 
   const dirty = !sameDraft(base, draft);
+  useBeforeUnloadGuard(open && dirty);
   const errors = {
     name: !touched || draft.name.trim() ? undefined : t("groups.validation.name"),
     members: !touched || draft.members.length > 0 ? undefined : t("groups.validation.members"),

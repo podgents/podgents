@@ -371,8 +371,8 @@ describe("桌面端本地运行时", () => {
   it("restarts the Daemon after it exits so new settings apply", async () => {
     const exits: Array<() => void> = [];
     const spawn = vi.fn(() => ({
-      on: (_event: "exit", listener: () => void) => {
-        exits.push(listener);
+      on: (event: string, listener: () => void) => {
+        if (event === "exit") exits.push(listener);
         return undefined;
       },
       kill: vi.fn(() => true),
@@ -387,6 +387,150 @@ describe("桌面端本地运行时", () => {
 
     expect(spawn).toHaveBeenCalledTimes(2);
     expect(runtime.status().error).toBeUndefined();
+  });
+
+  it("waits for the previous Daemon child to exit before spawning a replacement on re-enable", async () => {
+    const exits: Array<() => void> = [];
+    const kills: ReturnType<typeof vi.fn>[] = [];
+    const spawn = vi.fn(() => {
+      const kill = vi.fn(() => true);
+      kills.push(kill);
+      return {
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
+          return undefined;
+        },
+        kill,
+      };
+    });
+    const { runtime } = makeRuntime({ spawn: spawn as never });
+
+    await runtime.enable(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await runtime.enable({ ...input, token: "token-2" });
+    expect(kills[0]).toHaveBeenCalledWith("SIGTERM");
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    exits[0]!();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the stopping child tracked on rapid disable then enable until exit fires", async () => {
+    const exits: Array<() => void> = [];
+    const kills: ReturnType<typeof vi.fn>[] = [];
+    const spawn = vi.fn(() => {
+      const kill = vi.fn(() => true);
+      kills.push(kill);
+      return {
+        pid: 4200 + kills.length,
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
+          return undefined;
+        },
+        kill,
+      };
+    });
+    const exec = vi.fn(async (_command: string, args: string[]) => {
+      const dir = args[args.indexOf("--data-dir") + 1]!;
+      fs.writeFileSync(path.join(dir, "registrations.json"), JSON.stringify({ registrations: [] }));
+      return { stdout: "", stderr: "" };
+    });
+    const { runtime } = makeRuntime({ spawn: spawn as never, exec });
+
+    await runtime.enable(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    await runtime.disable("ws-1");
+    expect(kills[0]).toHaveBeenCalledWith("SIGTERM");
+
+    // Re-enabling before the previous Daemon has exited must not race and spawn a second process.
+    await runtime.enable({ ...input, token: "token-rapid" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+
+    exits[0]!();
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores child error events while the spawned process has a live pid and waits for exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const exits: Array<() => void> = [];
+      const errors: Array<(err: Error) => void> = [];
+      const spawn = vi.fn(() => ({
+        pid: 5150,
+        on: (event: string, listener: (...args: never[]) => void) => {
+          if (event === "exit") exits.push(listener as () => void);
+          if (event === "error") errors.push(listener as (err: Error) => void);
+          return undefined;
+        },
+        kill: vi.fn(() => true),
+      }));
+      const { runtime } = makeRuntime({ spawn: spawn as never });
+
+      await runtime.enable(input);
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      // A failed kill emits "error" on a live child; the supervisor must not clear the child or spawn a duplicate.
+      errors[0]!(new Error("EPERM kill failed"));
+      vi.advanceTimersByTime(60_000);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(runtime.status().error).toBeUndefined();
+
+      // Re-enable still waits for the live child to exit before spawning a replacement.
+      await runtime.enable({ ...input, token: "token-after-err" });
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      exits[0]!();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles async child spawn errors without crashing and schedules backoff retries with a cap", async () => {
+    vi.useFakeTimers();
+    try {
+      const errorListeners: Array<(err: Error) => void> = [];
+      const spawn = vi.fn(() => ({
+        on: (event: string, listener: (err: Error) => void) => {
+          if (event === "error") errorListeners.push(listener);
+          return undefined;
+        },
+        kill: vi.fn(() => true),
+      }));
+      const onStatus = vi.fn();
+      const { runtime } = makeRuntime({ spawn: spawn as never, onStatus });
+
+      await runtime.enable(input);
+      expect(spawn).toHaveBeenCalledTimes(1);
+
+      const expectedDelays = [5_000, 10_000, 20_000, 40_000, 60_000, 60_000];
+      for (let attempt = 0; attempt < expectedDelays.length; attempt += 1) {
+        errorListeners[attempt]!(new Error(`ENOENT attempt ${attempt + 1}`));
+        expect(runtime.status().error).toEqual({
+          reason: "spawn_failed",
+          detail: `ENOENT attempt ${attempt + 1}`,
+        });
+        const delay = expectedDelays[attempt]!;
+        vi.advanceTimersByTime(delay - 1);
+        expect(spawn).toHaveBeenCalledTimes(attempt + 1);
+        vi.advanceTimersByTime(1);
+        expect(spawn).toHaveBeenCalledTimes(attempt + 2);
+      }
+
+      // After exhausting the retry cap, another failure stops automatic restarts.
+      errorListeners[expectedDelays.length]!(new Error("ENOENT final"));
+      vi.advanceTimersByTime(10 * 60_000);
+      expect(spawn).toHaveBeenCalledTimes(expectedDelays.length + 1);
+      expect(onStatus).toHaveBeenCalled();
+
+      // Explicit re-enable resets the retry budget and starts again.
+      await runtime.enable({ ...input, token: "token-reset" });
+      expect(spawn).toHaveBeenCalledTimes(expectedDelays.length + 2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not start the runtime when settings are saved while quitting", async () => {
@@ -451,8 +595,8 @@ describe("桌面端本地运行时", () => {
     let feed: ((chunk: string) => void) | undefined;
     const { runtime } = makeRuntime({
       spawn: vi.fn(() => ({
-        on: (_event: "exit", listener: () => void) => {
-          exits.push(listener);
+        on: (event: string, listener: () => void) => {
+          if (event === "exit") exits.push(listener);
           return undefined;
         },
         stdout: {

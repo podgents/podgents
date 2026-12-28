@@ -20,6 +20,8 @@ import {
 
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
+import { useOptionalToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -110,16 +112,17 @@ export function KeyValueBlockCard({
   compactLayout?: boolean;
 }) {
   const { t } = useI18n();
+  const toastCtx = useOptionalToast();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copy = async (key: string, value: string) => {
-    try {
-      await navigator.clipboard?.writeText(value);
-      setCopiedKey(key);
-      window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1400);
-    } catch {
-      /* Clipboard unavailable */
+    const ok = await copyTextToClipboard(value);
+    if (!ok) {
+      toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
     }
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1400);
   };
 
   const singleCol = compactLayout || block.columns === 1 || block.items.length <= 1;
@@ -373,6 +376,7 @@ export function DiffBlockCard({
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void;
 }) {
   const { t } = useI18n();
+  const toastCtx = useOptionalToast();
   const [openMap, setOpenMap] = useState<Record<number, boolean>>(() => {
     const init: Record<number, boolean> = {};
     block.files.forEach((f, idx) => {
@@ -395,13 +399,13 @@ export function DiffBlockCard({
   );
 
   const copyPatch = async (idx: number, patch: string) => {
-    try {
-      await navigator.clipboard?.writeText(patch);
-      setCopiedIdx(idx);
-      window.setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
-    } catch {
-      /* Clipboard unavailable */
+    const ok = await copyTextToClipboard(patch);
+    if (!ok) {
+      toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" });
+      return;
     }
+    setCopiedIdx(idx);
+    window.setTimeout(() => setCopiedIdx((c) => (c === idx ? null : c)), 1400);
   };
 
   const toggleLine = (fileIdx: number, lineIdx: number, shiftKey: boolean) => {

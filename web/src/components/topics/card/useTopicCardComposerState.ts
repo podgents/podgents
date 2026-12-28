@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type RefObject } from "react";
 
-import { readDraft } from "@/lib/composerDraft";
+import { readDraft, type DraftScope } from "@/lib/composerDraft";
 
 function hasDraggedFiles(event: ReactDragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -9,6 +9,7 @@ function hasDraggedFiles(event: ReactDragEvent<HTMLElement>): boolean {
 export interface UseTopicCardComposerStateParams {
   topicId: string;
   listTopicId: string;
+  draftScope?: DraftScope;
   sendingRef: RefObject<boolean>;
   attachmentCount: number;
   onUploadFiles: (files: FileList) => Promise<void>;
@@ -18,11 +19,12 @@ export interface UseTopicCardComposerStateParams {
 export function useTopicCardComposerState({
   topicId,
   listTopicId,
+  draftScope,
   sendingRef,
   attachmentCount,
   onUploadFiles,
 }: UseTopicCardComposerStateParams) {
-  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId)));
+  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId, draftScope)));
   const [autoMention, setAutoMention] = useState(false);
   const [mentionRequest, setMentionRequest] = useState<{ name: string; seq: number } | null>(null);
   const [quickDraft, setQuickDraft] = useState("");
@@ -78,7 +80,7 @@ export function useTopicCardComposerState({
           return;
         }
       }
-      if (readDraft(topicId).trim().length > 0 || attachmentCount > 0) return;
+      if (readDraft(topicId, draftScope).trim().length > 0 || attachmentCount > 0) return;
       collapseComposer();
     };
     const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);
@@ -89,7 +91,7 @@ export function useTopicCardComposerState({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("focusin", onFocusIn, true);
     };
-  }, [composerActive, sendingRef, topicId, attachmentCount, collapseComposer]);
+  }, [composerActive, sendingRef, topicId, draftScope?.userId, draftScope?.workspaceId, attachmentCount, collapseComposer]);
 
   // Reset the file drop overlay if a drag is cancelled or ends outside the card.
   useEffect(() => {
