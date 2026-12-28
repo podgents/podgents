@@ -182,12 +182,19 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		toSeq = parsed
 	}
-	result, err := s.Topics.ListMessagesFiltered(r.Context(), wsID, pathParam(r, "topic_id"), principal.UserID, topic.ListMessagesFilter{
+	filter := topic.ListMessagesFilter{
 		AfterSequence: after,
 		ToSequence:    toSeq,
 		Query:         strings.TrimSpace(query.Get("query")),
 		Limit:         queryLimit(query.Get("limit")),
-	})
+	}
+	topicID := pathParam(r, "topic_id")
+	if query.Get("view") == "locations" {
+		result, err := s.Topics.ListMessageLocations(r.Context(), wsID, topicID, principal.UserID, filter)
+		s.respondOK(w, r, result, err)
+		return
+	}
+	result, err := s.Topics.ListMessagesFiltered(r.Context(), wsID, topicID, principal.UserID, filter)
 	s.respondOK(w, r, result, err)
 }
 

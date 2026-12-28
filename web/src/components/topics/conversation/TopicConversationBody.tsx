@@ -12,6 +12,7 @@ import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
 import { StatePanel } from "@/components/ui/state-panel";
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
+import type { SearchView } from "@/hooks/useTopicMessageSearch";
 import type { ClientConfig } from "@/lib/api";
 import type { BotTakeover } from "@/lib/bot";
 import type { Agent, Project, WorkGroup } from "@/lib/catalog";
@@ -56,7 +57,7 @@ export interface TopicConversationBodyProps {
   onTopicCreated?: (created: Topic) => void;
   composerRef: RefObject<HTMLDivElement | null>;
   composerHeight: number;
-  filteredMessages: Message[];
+  messages: Message[];
   workStates: WorkProgress[];
   runs: Run[];
   runHistoryRuns: Run[];
@@ -67,7 +68,8 @@ export interface TopicConversationBodyProps {
   decidingId: string | null;
   decideFailure: string | null;
   retryingRunId: string | null;
-  searching: boolean;
+  search?: SearchView;
+  onReachLatest?: () => void;
   hasEarlier: boolean;
   loadingEarlier: boolean;
   deliveries: Map<string, MessageDelivery>;
@@ -143,7 +145,7 @@ export function TopicConversationBody({
   onTopicCreated,
   composerRef,
   composerHeight,
-  filteredMessages,
+  messages,
   workStates,
   runs,
   runHistoryRuns,
@@ -154,7 +156,8 @@ export function TopicConversationBody({
   decidingId,
   decideFailure,
   retryingRunId,
-  searching,
+  search,
+  onReachLatest,
   hasEarlier,
   loadingEarlier,
   deliveries,
@@ -238,7 +241,7 @@ export function TopicConversationBody({
             viewportId={embedded ? `sheet-stream-${topic.id}` : undefined}
             topic={topic}
             config={config}
-            messages={filteredMessages}
+            messages={messages}
             workStates={workStates}
             runs={runs}
             operations={operations}
@@ -254,7 +257,8 @@ export function TopicConversationBody({
             onOpenSubtopic={onSelectTopic}
             onDownload={onDownloadAttachment}
             onPreviewAttachment={onPreviewAttachment}
-            searching={searching}
+            search={search}
+            onReachLatest={onReachLatest}
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={onLoadEarlier}
