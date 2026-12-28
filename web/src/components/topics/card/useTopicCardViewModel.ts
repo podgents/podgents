@@ -50,7 +50,7 @@ export function useTopicCardViewModel({
   fallbackMessages,
   slotRef,
 }: UseTopicCardViewModelParams) {
-  const { isUnread, markRead } = useUnread();
+  const { isUnread } = useUnread();
   const [hydrated, setHydrated] = useState(
     () => index < 12 || typeof IntersectionObserver === "undefined",
   );
@@ -183,9 +183,6 @@ export function useTopicCardViewModel({
   );
 
   const unread = isUnread(topic.id, topic.watermark);
-  const acknowledge = useCallback(() => {
-    if (unread) markRead(topic.id, topic.watermark);
-  }, [unread, markRead, topic.id, topic.watermark]);
 
   const isSubtopicCard = Boolean(topic.parent_topic_id);
   const progress = topic.subtopic_progress ?? listTopic.subtopic_progress;
@@ -229,7 +226,6 @@ export function useTopicCardViewModel({
     effectiveMessages,
     deliveries,
     canInterruptComposer,
-    acknowledge,
     hasCancelAll:
       topic.mode === "free" &&
       topic.participants.some((item) => item.kind === "user" && item.id === currentUserId) &&

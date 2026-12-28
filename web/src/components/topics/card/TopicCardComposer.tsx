@@ -32,7 +32,6 @@ export interface TopicCardComposerProps {
   quickReplyAriaLabel?: string;
   sendAriaLabel?: string;
   onQuickDraftChange: (value: string) => void;
-  onAcknowledge: () => void;
   onExpandComposer: (opts?: { mention?: boolean; targetName?: string | null }) => void;
   onCollapseComposer: () => void;
   onUpload: (files: FileList | File[]) => Promise<void>;
@@ -70,7 +69,6 @@ export const TopicCardComposer = memo(function TopicCardComposer({
   quickReplyAriaLabel,
   sendAriaLabel,
   onQuickDraftChange,
-  onAcknowledge,
   onExpandComposer,
   onCollapseComposer,
   onUpload,
@@ -107,7 +105,6 @@ export const TopicCardComposer = memo(function TopicCardComposer({
         className="sr-only"
         onChange={(event) => {
           if (event.target.files && event.target.files.length > 0) {
-            onAcknowledge();
             onExpandComposer();
             void onUpload(event.target.files);
           }
@@ -163,7 +160,6 @@ export const TopicCardComposer = memo(function TopicCardComposer({
               title={t("chat.mention")}
               aria-label={t("chat.mention")}
               onClick={() => {
-                onAcknowledge();
                 onExpandComposer({ mention: true });
               }}
             >
@@ -176,7 +172,6 @@ export const TopicCardComposer = memo(function TopicCardComposer({
               placeholder={t("topics.cards.replyPlaceholder")}
               aria-label={quickReplyAriaLabel ?? t("chat.composerPlaceholder")}
               onFocus={() => {
-                onAcknowledge();
                 onExpandComposer();
               }}
               onChange={(event) => onQuickDraftChange(event.target.value)}

@@ -32,7 +32,6 @@ export interface UseTopicCardActionsParams {
   quickDraft: string;
   setQuickDraft: (value: string) => void;
   setComposerActive: (active: boolean) => void;
-  acknowledge: () => void;
   conversation: ReturnType<typeof useConversation>;
   attachmentDraft: ReturnType<typeof useAttachmentDraft>;
   onStatusChange?: (status: TopicStatus) => Promise<void>;
@@ -54,7 +53,6 @@ export function useTopicCardActions({
   quickDraft,
   setQuickDraft,
   setComposerActive,
-  acknowledge,
   conversation,
   attachmentDraft,
   onStatusChange,
@@ -133,7 +131,7 @@ export function useTopicCardActions({
     sending, sendError, send: sendMessage, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
     handleSubmitInteraction, handleQuickReply, submitQuickReply,
   } = useTopicMessageActions({
-    config, draftKey, topic, conversation, attachmentDraft, acknowledge, hydrated, quickDraft, setQuickDraft,
+    config, draftKey, topic, conversation, attachmentDraft, hydrated, quickDraft, setQuickDraft,
     onTopicMutated: onTopicUpdated, onWithdraw: () => setComposerActive(true),
   });
 

@@ -58,7 +58,7 @@ export function renderApp(ui: ReactElement, options: RenderAppOptions = {}) {
     if (withDrawer) tree = <TopicDrawerProvider scope={scope}>{tree}</TopicDrawerProvider>;
     if (withUnread) {
       tree = (
-        <UnreadProvider config={config} scope={scope} currentTopicId={null} stallTimeoutMs={null} enabled={false}>
+        <UnreadProvider config={config} scope={scope} stallTimeoutMs={null} enabled={false}>
           {tree}
         </UnreadProvider>
       );

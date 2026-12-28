@@ -28,6 +28,7 @@ import { useTopicPaneLayoutEffects } from "./conversation/useTopicPaneLayoutEffe
 import { useTopicPaneViewModel } from "./conversation/useTopicPaneViewModel";
 import { useTopicStageController } from "./conversation/useTopicStageController";
 import { useTopicTakeoverActions } from "./conversation/useTopicTakeoverActions";
+import { useTopicReadingProgress } from "./stream/useTopicReadingProgress";
 
 export type { TopicConversationPaneProps };
 
@@ -84,8 +85,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
-  const [pauseRead, setPauseRead] = useState(false);
-  const resumeRead = useCallback(() => setPauseRead(false), []);
   const search = useTopicMessageSearch(config, topicId, query, stream, conversation.messages, topic?.watermark);
 
   const sidebar = useOptionalSidebar();
@@ -99,10 +98,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [drawerOpen, setDrawerOpen] = useState(() => embedded && defaultDetailOpen && compactDetail);
   const composerRef = useRef<HTMLDivElement | null>(null);
 
-  const changeQuery = useCallback((value: string) => {
-    if (value.trim()) setPauseRead(true);
-    setQuery(value);
-  }, []);
   const closeSearch = useCallback(() => { setSearching(false); setQuery(""); }, []);
   const toggleSearch = useCallback(() => { setSearching((v) => !v); setQuery(""); }, []);
   const closeDetailColumn = useCallback(() => setDetailOpen(false), []);
@@ -152,7 +147,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     setDrawerOpen(embedded && defaultDetailOpen && compactDetailRef.current);
     setSearching(false);
     setQuery("");
-    setPauseRead(false);
     takeovers.resetForTopic();
     decisions.resetForTopic(stream.cursor);
   }, [embedded, defaultDetailOpen, topicId, config.baseUrl, config.workspaceId, config.token]);
@@ -198,6 +192,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const handleRetryRun = useCallback((id: string) => void actions.retryRuns(id), [actions.retryRuns]);
   const handleOpenTopicRun = useCallback((id: string) => { if (topic) onOpenRun(topic.id, id); }, [topic, onOpenRun]);
   const handleLoadEarlier = useCallback(() => void conversation.actions.loadEarlier(), [conversation.actions]);
+  const handleLoadLater = useCallback(() => void conversation.actions.loadLater(), [conversation.actions]);
   const handleWithdraw = useCallback(async (msg: Message) => {
     await actions.withdrawUserMessage(msg);
     if (search.view) search.invalidate();
@@ -226,8 +221,20 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
+  const reading = useTopicReadingProgress({
+    topic,
+    messages: conversation.messages,
+    loading: conversation.loading,
+    searching: Boolean(search.view),
+    hasEarlier: conversation.hasEarlier,
+    hasLater: conversation.hasLater,
+    hasExternalJump: Boolean(decisions.jumpTarget),
+    loadRangeAfterSequence: conversation.actions.loadRangeAfterSequence,
+    jumpToLatest: conversation.actions.jumpToLatest,
+  });
+
   const { composerHeight } = useTopicPaneLayoutEffects({
-    workspaceId: config.workspaceId, topicId, topic, pauseRead,
+    workspaceId: config.workspaceId, topicId, topic,
     conversationFailureCode: conversation.failure?.code, workStates: vm.workStates, composerRef,
     sidePanelOpen: stage.showEmbeddedStageColumn || showDetailColumn,
     onReloadMachines, onConversationLoaded, onNotFound, onSidePanelChange,
@@ -286,7 +293,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onCancelRename={actions.cancelRename} onCommitTitle={handleCommitTitle}
             onChangeStatus={handleChangeStatus} onOpenRun={onOpenRun} onCancelAll={handleCancelAll}
             onToggleStage={stage.handleToggleStageButton} onOpenDecisions={handleOpenDecisions}
-            onToggleSearch={toggleSearch} onQueryChange={changeQuery} onCloseSearch={closeSearch}
+            onToggleSearch={toggleSearch} onQueryChange={setQuery} onCloseSearch={closeSearch}
             onToggleDetail={handleToggleDetail} onExpandFullPage={onExpandFullPage} onClose={onClose}
           />
           <TopicConversationBody
@@ -301,8 +308,16 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             runHistoryRuns={runHistory.runs} activeRunsCount={vm.activeRuns.length}
             operations={conversation.operations} directory={vm.directory} presence={vm.presence}
             decidingId={actions.decidingId} decideFailure={actions.decideError?.message ?? null}
-            retryingRunId={actions.retryingRunId} search={search.view} onReachLatest={pauseRead ? resumeRead : undefined}
+            retryingRunId={actions.retryingRunId} search={search.view}
             hasEarlier={conversation.hasEarlier} loadingEarlier={conversation.loadingEarlier}
+            hasLater={conversation.hasLater} loadingLater={conversation.loadingLater}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || conversation.loadingRange}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
             deliveries={vm.deliveries} withdrawingMessageId={actions.withdrawingMessageId}
             stopPending={actions.stopPending} sending={actions.sending} sendError={actions.sendError}
             attachments={attachmentDraft.items} topicResources={topicResources.items}
@@ -318,6 +333,9 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onStopActiveRuns={handleStopActiveRuns} onRetryRun={handleRetryRun} onOpenRun={handleOpenTopicRun}
             onSelectTopic={onSelectTopic} onDownloadAttachment={onDownloadAttachment}
             onPreviewAttachment={onPreviewAttachment} onLoadEarlier={handleLoadEarlier}
+            onLoadLater={handleLoadLater} onJumpToUnread={() => void reading.handleJumpToUnread()}
+            onJumpToLatest={reading.handleJumpToLatest}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             onWithdrawMessage={handleWithdraw} onInterruptForMessage={handleInterrupt}
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}

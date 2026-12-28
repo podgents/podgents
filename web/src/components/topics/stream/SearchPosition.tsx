@@ -51,10 +51,9 @@ interface Props {
   search?: SearchView;
   viewport: RefObject<HTMLDivElement | null>;
   messages: Message[];
-  onReachLatest?: () => void;
 }
 
-export function SearchPosition({ search, viewport, messages, onReachLatest }: Props) {
+export function SearchPosition({ search, viewport, messages }: Props) {
   const activeRange = useRef<Range | undefined>(undefined);
   const saved = useRef<ReturnType<typeof capture> | null>(null);
   const { scrollToStart } = useMessageScroller();
@@ -70,14 +69,7 @@ export function SearchPosition({ search, viewport, messages, onReachLatest }: Pr
       restore(root, saved.current);
       saved.current = null;
     }
-    if (!onReachLatest) return;
-    const check = () => {
-      if (root.scrollHeight - root.clientHeight - root.scrollTop <= 8) onReachLatest();
-    };
-    check();
-    root.addEventListener("scroll", check);
-    return () => root.removeEventListener("scroll", check);
-  }, [searching, viewport, onReachLatest]);
+  }, [searching, viewport]);
 
   useLayoutEffect(() => {
     const root = viewport.current;
