@@ -347,42 +347,54 @@ describe("ConversationPage cards, drawer, split header, archive, return, and new
     Object.defineProperties(viewport, { scrollHeight: { value: 1200 }, clientHeight: { value: 500 } });
     viewport.scrollTo = vi.fn();
     viewport.scrollTop = 380;
-    const read = () => JSON.parse(localStorage.getItem("podgents.topicRead.w1|u1")!).seen.t1;
-    expect(read()).toBe(900);
-    fireEvent.click(screen.getByRole("button", { name: "话题内搜索" }));
-    const input = screen.getByRole("textbox", { name: "话题内搜索" });
-    fireEvent.change(input, { target: { value: "彩排时间" } });
-    await screen.findByText("1/2");
-    expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("彩排时间");
-    expect(screen.getByText("带上演示机")).toBeInTheDocument();
-    expect(apiMocks.listMessageLocations).toHaveBeenCalledWith(CFG, "t1", "彩排时间", 0, expect.any(AbortSignal));
-    expect(apiMocks.listMessages.mock.calls.map((call) => call[2])).toEqual([
-      { afterSequence: 800, limit: 100 },
-      { afterSequence: 14, toSequence: 39, limit: 25 },
-    ]);
-    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
-    fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
-    expect(screen.getByText("1/2")).toBeInTheDocument();
-    fireEvent.keyDown(input, { key: "Enter" });
-    await screen.findByText("2/2");
-    expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("更新彩排时间");
-    fireEvent.click(screen.getByRole("button", { name: "上一个匹配项" }));
-    await screen.findByText("1/2");
+    const rectOf = (top: number, height: number, width = 600): DOMRect =>
+      ({ top, bottom: top + height, left: 0, right: width, width, height, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === viewport) return rectOf(0, 500);
+      if (this.dataset.messageId === "recent") return rectOf(380 - viewport.scrollTop, 120);
+      if (this.dataset.messageId === "incoming") return rectOf(1000 - viewport.scrollTop, 120);
+      return rectOf(0, 0, 0);
+    });
+    try {
+      const read = () => JSON.parse(localStorage.getItem("podgents.topicRead.w1|u1")!).seen.t1;
+      expect(read()).toBe(900);
+      fireEvent.click(screen.getByRole("button", { name: "话题内搜索" }));
+      const input = screen.getByRole("textbox", { name: "话题内搜索" });
+      fireEvent.change(input, { target: { value: "彩排时间" } });
+      await screen.findByText("1/2");
+      expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("彩排时间");
+      expect(screen.getByText("带上演示机")).toBeInTheDocument();
+      expect(apiMocks.listMessageLocations).toHaveBeenCalledWith(CFG, "t1", "彩排时间", 0, expect.any(AbortSignal));
+      expect(apiMocks.listMessages.mock.calls.map((call) => call[2])).toEqual([
+        { afterSequence: 800, limit: 100 },
+        { afterSequence: 14, toSequence: 39, limit: 25 },
+      ]);
+      fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+      fireEvent.keyDown(input, { key: "Escape", keyCode: 229 });
+      expect(screen.getByText("1/2")).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: "Enter" });
+      await screen.findByText("2/2");
+      expect(document.querySelector('[data-search-hit="current"]')).toHaveTextContent("更新彩排时间");
+      fireEvent.click(screen.getByRole("button", { name: "上一个匹配项" }));
+      await screen.findByText("1/2");
 
-    topic.watermark = 901;
-    streamState.events = [makeEnvelope({ type: "message.created", sequence: 1, workspaceId: "w1" })];
-    streamState.cursor = 1;
-    page.rerender(<ConvHarness />);
-    await waitFor(() => expect(apiMocks.listMessages.mock.calls.at(-1)?.[2]).toEqual({ afterSequence: 900, limit: 100 }));
-    expect(read()).toBe(900);
-    expect(screen.queryByText("实时增量")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "返回原阅读位置" }));
-    expect(screen.getByText("实时增量")).toBeInTheDocument();
-    expect(viewport.scrollTop).toBe(380);
-    expect(read()).toBe(900);
-    fireEvent.scroll(viewport, { target: { scrollTop: 700 } });
-    await waitFor(() => expect(read()).toBe(901));
+      topic.watermark = 901;
+      streamState.events = [makeEnvelope({ type: "message.created", sequence: 1, workspaceId: "w1" })];
+      streamState.cursor = 1;
+      page.rerender(<ConvHarness />);
+      await waitFor(() => expect(apiMocks.listMessages.mock.calls.at(-1)?.[2]).toEqual({ afterSequence: 900, limit: 100 }));
+      expect(read()).toBe(900);
+      expect(screen.queryByText("实时增量")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "返回原阅读位置" }));
+      expect(screen.getByText("实时增量")).toBeInTheDocument();
+      expect(viewport.scrollTop).toBe(380);
+      expect(read()).toBe(900);
+      fireEvent.scroll(viewport, { target: { scrollTop: 700 } });
+      await waitFor(() => expect(read()).toBe(901));
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it("supports split header layering, detail toggle, archive, return memory, failure state, and new-topic stage", async () => {
@@ -723,7 +735,7 @@ describe("TopicRail filters, subtopics, stage, decisions, resources, unread, dia
       return <div><span data-testid="uc">{u.count}</span><button type="button" onClick={() => u.markRead("a", 6)}>mark</button></div>;
     }
     const uView = renderApp(
-      <UnreadProvider config={CFG} scope="w1|u1" currentTopicId={null} stallTimeoutMs={null} enabled>
+      <UnreadProvider config={CFG} scope="w1|u1" stallTimeoutMs={null} enabled>
         <UnreadProbe />
         <AppFrame active="apps" crumbs={["空间"]} routeKey="apps:1"><div /></AppFrame>
       </UnreadProvider>,
@@ -734,7 +746,7 @@ describe("TopicRail filters, subtopics, stage, decisions, resources, unread, dia
     streamState.events = [makeEnvelope({ type: "message.created", sequence: 1, topicId: "a" })];
     streamState.cursor = 1;
     uView.rerender(
-      <UnreadProvider config={CFG} scope="w1|u1" currentTopicId={null} stallTimeoutMs={null} enabled>
+      <UnreadProvider config={CFG} scope="w1|u1" stallTimeoutMs={null} enabled>
         <UnreadProbe />
         <AppFrame active="apps" crumbs={["空间"]} routeKey="apps:1"><div /></AppFrame>
       </UnreadProvider>,

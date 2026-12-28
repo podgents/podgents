@@ -9,7 +9,6 @@ import type { MessageAttachment } from "@/lib/conversation";
 import { RUN_NOTIFICATION_TYPES } from "@/lib/notifications";
 import type { BotOpenIntent } from "@/providers/botDock";
 import { useOptionalNotifications } from "@/providers/notifications";
-import { useUnread } from "@/providers/unread";
 
 export interface UseBotWorkbenchLayoutOptions {
   agentId: string;
@@ -131,13 +130,11 @@ export function useBotWorkbenchLayout({
   );
 }
 
-/** Keeps home-topic unread markers, run notifications, and browser unload draft guards synchronized. */
+/** Keeps home-topic run notifications and browser unload draft guards synchronized. */
 export function useBotWorkbenchGuards(
   openTopicId: string | null,
-  openWatermark: number,
   hasUnsavedDrafts: boolean,
 ) {
-  const { markRead: markTopicRead } = useUnread();
   const markNotificationsForTopic = useOptionalNotifications()?.markLinkRead;
   const clearedTopicRef = useRef<string | null>(null);
 
@@ -146,11 +143,16 @@ export function useBotWorkbenchGuards(
       clearedTopicRef.current = null;
       return;
     }
-    markTopicRead(openTopicId, openWatermark);
-    if (clearedTopicRef.current === openTopicId) return;
-    clearedTopicRef.current = openTopicId;
-    void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
-  }, [openTopicId, openWatermark, markTopicRead, markNotificationsForTopic]);
+    const clearIfVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      if (clearedTopicRef.current === openTopicId) return;
+      clearedTopicRef.current = openTopicId;
+      void markNotificationsForTopic?.(`topics/${openTopicId}`, RUN_NOTIFICATION_TYPES);
+    };
+    clearIfVisible();
+    document.addEventListener("visibilitychange", clearIfVisible);
+    return () => document.removeEventListener("visibilitychange", clearIfVisible);
+  }, [openTopicId, markNotificationsForTopic]);
 
   useEffect(() => {
     if (!hasUnsavedDrafts) return;

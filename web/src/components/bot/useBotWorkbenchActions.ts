@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useToast } from "@/components/ui/toast";
+import type { LoadUnreadRangeResult } from "@/hooks/useConversation";
 import { catalogKey } from "@/hooks/useCatalog";
 import type { ClientConfig } from "@/lib/api";
 import {
@@ -40,6 +41,9 @@ export interface BotWorkbenchConversationActions {
   sync: (mode: "full" | "delta") => Promise<unknown>;
   loadEarlier: () => Promise<unknown> | void;
   loadUntilSequence?: (target: number) => Promise<boolean>;
+  loadLater?: () => Promise<unknown> | void;
+  loadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
+  jumpToLatest?: (signal?: AbortSignal) => Promise<boolean | void>;
   withdraw: (messageId: string) => Promise<unknown>;
   decide: (operation: Operation, decision: "approved" | "rejected") => Promise<unknown>;
   refreshOperations: () => Promise<unknown> | void;

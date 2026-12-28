@@ -12,6 +12,7 @@ import { draftQuoteFromMessage } from "@/components/topics/MessageQuoteBar";
 import { MessageStream } from "@/components/topics/MessageStream";
 import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
 import { useMessageJump } from "@/components/topics/useMessageJump";
+import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
@@ -63,8 +64,12 @@ export interface BotWorkbenchConversationProps {
   activeRuns: Run[];
   operations: Operation[];
   failure: ApiFailure | null;
+  loading?: boolean;
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  hasLater?: boolean;
+  loadingLater?: boolean;
+  loadingRange?: boolean;
   conversationActions: BotWorkbenchConversationActions;
   directory: Directory;
   presence: Map<string, PresenceEntry>;
@@ -94,8 +99,12 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
   activeRuns,
   operations,
   failure,
+  loading = false,
   hasEarlier,
   loadingEarlier,
+  hasLater = false,
+  loadingLater = false,
+  loadingRange = false,
   conversationActions,
   directory,
   presence,
@@ -164,6 +173,17 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
 
   const handleSyncFull = useCallback(() => void conversationActions.sync("full"), [conversationActions]);
   const handleLoadEarlier = useCallback(() => void conversationActions.loadEarlier(), [conversationActions]);
+  const handleLoadLater = useCallback(() => void conversationActions.loadLater?.(), [conversationActions]);
+  const reading = useTopicReadingProgress({
+    topic,
+    messages,
+    loading,
+    searching: false,
+    hasEarlier,
+    hasLater,
+    loadRangeAfterSequence: conversationActions.loadRangeAfterSequence,
+    jumpToLatest: conversationActions.jumpToLatest,
+  });
   const handleDecide = useCallback(
     (operation: Operation, decision: "approved" | "rejected") => void actions.decide(operation.id, decision),
     [actions],
@@ -342,6 +362,20 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={handleLoadEarlier}
+            hasLater={hasLater}
+            loadingLater={loadingLater}
+            onLoadLater={handleLoadLater}
+            onJumpToLatest={reading.handleJumpToLatest}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || loadingRange}
+            onJumpToUnread={() => void reading.handleJumpToUnread()}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
+            bottomInset={composerHeight}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             deliveries={deliveries}
             onWithdrawMessage={handleWithdraw}
             withdrawingMessageId={actions.withdrawingMessageId}

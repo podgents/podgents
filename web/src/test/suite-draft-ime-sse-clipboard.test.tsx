@@ -1162,7 +1162,6 @@ describe("Mention longest-prefix parsing, quote safety, IME guards, and beforeun
         attachments={[]}
         restoreDraftRequest={null}
         onQuickDraftChange={noop}
-        onAcknowledge={noop}
         onExpandComposer={noop}
         onCollapseComposer={noop}
         onUpload={async () => undefined}

@@ -45,7 +45,6 @@ export function SignedInShell({ plane, route, active, crumbs, routeKey, children
   const scope = `${session.workspace?.id ?? ""}|${session.user?.id ?? ""}`;
   const stallTimeoutMs = eventStreamStallTimeoutMs(plane.meta.meta);
   const onTopics = route.name === "topics" || route.name === "topic-plaza" || route.name === "run";
-  const currentTopicId = route.name === "topics" ? route.id : route.name === "run" ? route.topicId : null;
 
   return (
     <NotificationProvider config={session.config} scope={scope} enabled>
@@ -57,7 +56,6 @@ export function SignedInShell({ plane, route, active, crumbs, routeKey, children
       <UnreadProvider
         config={session.config}
         scope={scope}
-        currentTopicId={currentTopicId}
         stallTimeoutMs={stallTimeoutMs}
         enabled={!onTopics}
       >

@@ -4,8 +4,10 @@ import { Play } from "lucide-react";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { FreeModePlanDock } from "@/components/topics/FreeModePlanDock";
 import { MessageStream } from "@/components/topics/MessageStream";
+import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
+import type { LoadUnreadRangeResult } from "@/hooks/useConversation";
 import type { ClientConfig } from "@/lib/api";
 import type { Message, MessageAttachment, MessageQuote, Operation, Run, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
@@ -31,6 +33,9 @@ export interface TopicCardFeedProps {
   retryingRunId: string | null;
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  hasLater?: boolean;
+  loadingLater?: boolean;
+  loadingRange?: boolean;
   deliveries: Map<string, MessageDelivery>;
   withdrawingMessageId: string | null;
   interruptingRuns: boolean;
@@ -43,6 +48,9 @@ export interface TopicCardFeedProps {
   onDownload: (attachment: MessageAttachment) => void;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onLoadEarlier: () => void;
+  onLoadLater?: () => void;
+  onLoadRangeAfterSequence?: (afterSequence: number) => Promise<LoadUnreadRangeResult>;
+  onJumpToLatestRange?: (signal?: AbortSignal) => Promise<boolean | void>;
   onWithdrawMessage: (message: Message) => void;
   onInterruptForMessage: (runIds: string[]) => void;
   onSubmitInteraction: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
@@ -75,6 +83,9 @@ export const TopicCardFeed = memo(function TopicCardFeed({
   retryingRunId,
   hasEarlier,
   loadingEarlier,
+  hasLater = false,
+  loadingLater = false,
+  loadingRange = false,
   deliveries,
   withdrawingMessageId,
   interruptingRuns,
@@ -87,6 +98,9 @@ export const TopicCardFeed = memo(function TopicCardFeed({
   onDownload,
   onPreviewAttachment,
   onLoadEarlier,
+  onLoadLater,
+  onLoadRangeAfterSequence,
+  onJumpToLatestRange,
   onWithdrawMessage,
   onInterruptForMessage,
   onSubmitInteraction,
@@ -98,6 +112,17 @@ export const TopicCardFeed = memo(function TopicCardFeed({
   highlightedMessageId,
 }: TopicCardFeedProps) {
   const { t } = useI18n();
+  const reading = useTopicReadingProgress({
+    topic: hydrated ? topic : null,
+    messages,
+    loading,
+    searching: false,
+    hasEarlier,
+    hasLater,
+    passive: true,
+    loadRangeAfterSequence: onLoadRangeAfterSequence,
+    jumpToLatest: onJumpToLatestRange,
+  });
 
   return (
     <>
@@ -156,6 +181,19 @@ export const TopicCardFeed = memo(function TopicCardFeed({
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={onLoadEarlier}
+            hasLater={hasLater}
+            loadingLater={loadingLater}
+            onLoadLater={onLoadLater}
+            onJumpToLatest={reading.handleJumpToLatest}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || loadingRange}
+            onJumpToUnread={() => void reading.handleJumpToUnread()}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             deliveries={deliveries}
             onWithdrawMessage={onWithdrawMessage}
             withdrawingMessageId={withdrawingMessageId}
