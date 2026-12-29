@@ -39,7 +39,7 @@ func (s *Service) CreateSubtopic(ctx context.Context, workspaceID, parentID stri
 		if err := s.requireAgentParticipant(ctx, tx, parent, actor); err != nil {
 			return txOut{}, err
 		}
-		normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, in.Owner, in.Participants, true)
+		normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, in.Owner, in.Participants, true, "")
 		if err != nil {
 			return txOut{}, err
 		}

@@ -10,6 +10,7 @@ import { useI18n } from "@/lib/i18n";
 import type { PresenceState } from "@/lib/presence";
 import { agentWho } from "@/lib/agentIdentity";
 import type { Directory } from "./directory";
+import { DirectModelAvatar } from "./DirectModelAvatar";
 import type { PendingReply } from "./pendingReplies";
 import { RunActivity } from "./RunActivity";
 
@@ -53,15 +54,23 @@ export const PendingReplyItem = memo(function PendingReplyItem({
   return (
     <Message align="start" className="py-3 animate-rise" data-pending={pending.key} data-phase={pending.phase}>
       <MessageAvatar>
-        <EntityLink kind="agent" id={pending.agentId} name={agent.name} variant="avatar">
-          <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} avatar={agent.avatar} name={agent.name} size={26} state={state} />
-        </EntityLink>
+        {agent.isDirectModel ? (
+          <DirectModelAvatar tool={agent.directModelTool} name={agent.name} size={26} />
+        ) : (
+          <EntityLink kind="agent" id={pending.agentId} name={agent.name} variant="avatar">
+            <AgentAvatar who={agent.who ?? agentWho(pending.agentId)} avatar={agent.avatar} name={agent.name} size={26} state={state} />
+          </EntityLink>
+        )}
       </MessageAvatar>
       <MessageContent>
         <MessageHeader>
-          <EntityLink kind="agent" id={pending.agentId} name={agent.name} className="truncate text-body font-semibold text-ink">
-            <b className="truncate font-semibold">{agent.name}</b>
-          </EntityLink>
+          {agent.isDirectModel ? (
+            <b className="truncate text-body font-semibold text-ink">{agent.name}</b>
+          ) : (
+            <EntityLink kind="agent" id={pending.agentId} name={agent.name} className="truncate text-body font-semibold text-ink">
+              <b className="truncate font-semibold">{agent.name}</b>
+            </EntityLink>
+          )}
         </MessageHeader>
 
         {/* Announce state changes to screen readers; the visible line stays out of the live region so elapsed time is not re-read every second. */}

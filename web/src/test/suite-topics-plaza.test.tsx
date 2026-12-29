@@ -93,6 +93,8 @@ vi.mock("@/hooks/useDelivery", () => ({ useApps: () => ({ data: [], loading: fal
 vi.mock("@/hooks/useCatalog", () => ({
   useAgents: () => ({ data: [makeAgent({ id: "a1", name: "Atlas", created_by: "u1" }), makeAgent({ id: "a2", name: "Static Reviewer", created_by: "u2" })], loading: false, failure: null, reload: () => undefined }),
   useMachines: () => ({ data: [], loading: false, failure: null, reload: () => undefined }),
+  useDirectModels: () => ({ data: null, loading: false, failure: null, reload: () => undefined }),
+  useModelService: () => ({ data: null, loading: false, failure: null, reload: () => undefined }),
   useWorkGroups: () => ({ data: [], loading: false, failure: null, reload: () => undefined }),
   useProjects: () => ({ data: [{ id: "p1", name: "边缘网关" }], loading: false, failure: null, reload: () => undefined }),
 }));

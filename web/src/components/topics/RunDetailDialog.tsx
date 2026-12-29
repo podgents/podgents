@@ -149,6 +149,7 @@ export function RunDetailDialog({ topicId, runId, config, participants, initialT
             config={config}
             agentName={agentName}
             agentAvatar={agentAvatar}
+            isDirectModel={Boolean(participant?.is_direct_model)}
             machineName={machineName}
             topicRuns={topicRuns}
             resolveAgentName={resolveAgentName}

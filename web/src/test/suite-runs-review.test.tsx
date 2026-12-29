@@ -52,6 +52,8 @@ vi.mock("@/hooks/useControlPlane", () => ({
 vi.mock("@/hooks/useCatalog", () => ({
   useAgents: () => ({ data: [makeAgent({ id: "a1", name: "开发助手" }), makeAgent({ id: "a2", name: "前端助手" })] }),
   useMachines: () => ({ data: [] }),
+  useDirectModels: () => ({ data: null }),
+  useModelService: () => ({ data: null }),
 }));
 vi.mock("@/lib/conversation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/conversation")>();

@@ -123,7 +123,7 @@ func (s *Service) CheckPoint(ctx context.Context, workspaceID, agentID, userID s
 	if err != nil || !member {
 		return false, err
 	}
-	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, userID)
 	if err != nil {
 		return false, err
 	}
@@ -154,7 +154,7 @@ func (s *Service) AppScopeForPoint(ctx context.Context, workspaceID, agentID, us
 	if err != nil || !member {
 		return false, false, nil, err
 	}
-	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, userID)
 	if err != nil {
 		return false, false, nil, err
 	}
@@ -207,7 +207,7 @@ func (s *Service) AuthorizeTool(ctx context.Context, in ToolRequest, meta Reques
 	if err != nil {
 		return ToolDecision{}, err
 	}
-	points, err := s.grantPoints(ctx, in.WorkspaceID, row.ID, in.RequestedBy)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, in.RequestedBy)
 	if err != nil {
 		return ToolDecision{}, err
 	}

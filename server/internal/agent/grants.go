@@ -29,7 +29,7 @@ type GrantWrite struct {
 
 // PermissionGrant returns the caller's own grant for this agent.
 func (s *Service) PermissionGrant(ctx context.Context, workspaceID, agentID, userID string, managesAny bool) (PermissionGrant, error) {
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return PermissionGrant{}, err
 	}
@@ -62,7 +62,7 @@ func (s *Service) PermissionGrant(ctx context.Context, workspaceID, agentID, use
 // SetPermissionGrant overwrites the caller's own grant for this agent within the caller's role bounds.
 func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, userID string,
 	in GrantWrite, meta RequestMeta) (PermissionGrant, error) {
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return PermissionGrant{}, err
 	}
@@ -124,6 +124,26 @@ func (s *Service) SetPermissionGrant(ctx context.Context, workspaceID, agentID, 
 		CanUse:                    true,
 		UpdatedAt:                 &updatedAt,
 	}, nil
+}
+
+// grantPointsForRow resolves effective granted points: standard agents read personal grants,
+// while direct-model entities receive basic collaboration points bounded by the user's role.
+func (s *Service) grantPointsForRow(ctx context.Context, q sqlkit.Querier, row agentRow, userID string) ([]string, error) {
+	if row.Kind == KindDirectModel {
+		_, permissions, _, member, err := membership(ctx, q, row.WorkspaceID, userID)
+		if err != nil {
+			return nil, err
+		}
+		if !member {
+			return []string{}, nil
+		}
+		return directModelGrantPoints(permissions), nil
+	}
+	points, _, err := s.loadGrant(ctx, q, row.WorkspaceID, row.ID, userID)
+	if err != nil {
+		return nil, err
+	}
+	return points, nil
 }
 
 // grantPoints returns a user's personal grant for an agent, or an empty slice when absent.

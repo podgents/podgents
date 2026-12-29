@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
-import { useAgents, useProjects, useWorkGroups } from "@/hooks/useCatalog";
+import { useAgents, useDirectModels, useMachines, useModelService, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useMembers } from "@/hooks/useMembers";
 import { canManageProject } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
@@ -97,6 +97,12 @@ export function NewTopicEntry({
   const session = useSession();
   const { toast } = useToast();
   const agents = useAgents(session.config);
+  const machines = useMachines(session.config);
+  const directModels = useDirectModels(session.config);
+  const modelService = useModelService(
+    session.config,
+    session.can("agent.manage.own") || session.can("agent.manage.all"),
+  );
   const groups = useWorkGroups(session.config);
   const projects = useProjects(session.config);
   const { members } = useMembers(session.config);
@@ -111,6 +117,9 @@ export function NewTopicEntry({
         currentUserId={session.user?.id ?? null}
         agents={agents.data ?? []}
         members={members}
+        machines={machines.data ?? []}
+        directModels={directModels.data ?? null}
+        modelService={modelService.data ?? null}
         groups={groups.data ?? []}
         projects={manageableProjects}
         initialProjectId={projectId}

@@ -35,6 +35,7 @@ type McpInjection struct {
 type Execution struct {
 	WorkspaceID      string               `json:"workspace_id"`
 	AgentID          string               `json:"agent_id"`
+	Kind             string               `json:"kind,omitempty"`
 	SlotID           string               `json:"slot_id,omitempty"`
 	ConfigVersion    int                  `json:"config_version"`
 	SkillSetVersion  string               `json:"skill_set_version"`
@@ -106,12 +107,12 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, q sqlkit.Querier,
 		return Execution{}, err
 	}
 
-	points, _, err := s.loadGrant(ctx, q, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, q, row, userID)
 	if err != nil {
 		return Execution{}, err
 	}
 	execution := Execution{
-		WorkspaceID: workspaceID, AgentID: row.ID, SlotID: slot.ID, ConfigVersion: cfg.Version,
+		WorkspaceID: workspaceID, AgentID: row.ID, Kind: row.Kind, SlotID: slot.ID, ConfigVersion: cfg.Version,
 		Name: row.Name, Visibility: row.Visibility, Tool: slotCfg.Tool, ToolVersion: resolved.tool.Version,
 		Model: resolved.model, ThinkingLevel: resolved.thinkingLevel, FastMode: resolved.serviceTier != "",
 		ServiceTier: resolved.serviceTier, LaunchArgs: slotCfg.LaunchArgs,

@@ -1,6 +1,13 @@
 package topic
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/podgents/podgents/server/internal/modelcfg"
+)
+
+// DirectModelInput specifies a direct-model preset and optional per-topic overrides.
+type DirectModelInput = modelcfg.DirectModelSelection
 
 // MessageInput is the write representation of a message.
 type MessageInput struct {
@@ -39,6 +46,7 @@ type CreateInput struct {
 	Participants []ParticipantInput `json:"participants"`
 	ProjectID    string             `json:"project_id"`
 	GroupID      string             `json:"group_id"`
+	DirectModel  *DirectModelInput  `json:"direct_model,omitempty"`
 	FirstMessage MessageInput       `json:"first_message"`
 	// SuppressWorkflowEvents keeps a workflow's private run topic from firing topic.created recipes again.
 	SuppressWorkflowEvents bool `json:"-"`
@@ -56,6 +64,7 @@ type UpdateInput struct {
 	Owner        *ParticipantInput          `json:"owner"`
 	Participants *[]ParticipantInput        `json:"participants"`
 	ProjectID    *string                    `json:"project_id"`
+	DirectModel  *DirectModelInput          `json:"direct_model,omitempty"`
 	Fields       map[string]json.RawMessage `json:"fields"`
 	Pinned       *bool                      `json:"pinned"`
 	Archived     *bool                      `json:"archived"`

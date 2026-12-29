@@ -9,6 +9,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/field"
 	"github.com/podgents/podgents/server/internal/identity"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/routing"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -40,13 +41,17 @@ func AgentRunActor(agentID, userID, runID string) Actor {
 
 // Participant is a topic participant (user or agent).
 type Participant struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	Avatar string `json:"avatar,omitempty"`
-	Role   string `json:"role"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	Avatar        string `json:"avatar,omitempty"`
+	Role          string `json:"role"`
+	IsBot         bool   `json:"is_bot,omitempty"`
+	IsDirectModel bool   `json:"is_direct_model,omitempty"`
 }
+
+// DirectModelConfig describes the active model runtime attached to a direct-model topic.
+type DirectModelConfig = modelcfg.DirectModelInfo
 
 // Owner is the topic owner (user or agent).
 type Owner struct {
@@ -112,10 +117,11 @@ type Topic struct {
 	Mode             string            `json:"mode"`
 	Status           string            `json:"status"`
 	Owner            Owner             `json:"owner"`
-	Participants     []Participant     `json:"participants"`
-	ProjectID        string            `json:"project_id,omitempty"`
-	Group            *GroupSnapshot    `json:"group,omitempty"`
-	Background       string            `json:"background,omitempty"`
+	Participants     []Participant      `json:"participants"`
+	ProjectID        string             `json:"project_id,omitempty"`
+	Group            *GroupSnapshot     `json:"group,omitempty"`
+	DirectModel      *DirectModelConfig `json:"direct_model,omitempty"`
+	Background       string             `json:"background,omitempty"`
 	Subtopics        []SubtopicSummary `json:"subtopics"`
 	SubtopicProgress *SubtopicProgress `json:"subtopic_progress,omitempty"`
 	Fields           []fieldValue      `json:"fields,omitempty"`

@@ -547,6 +547,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	// only see topics the caller can see.
 	agentService.SetRunVisibility(topicService.NewRunVisibility(runService))
 	agentService.SetModelService(modelService)
+	topicService.SetDirectModels(modelService, agentService)
 	officialHost := officialruntime.New(store.Pool(), officialruntime.Options{
 		Enabled:         cfg.OfficialRuntime.Enabled,
 		Binary:          cfg.OfficialRuntime.DaemonBinary,

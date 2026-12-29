@@ -15,7 +15,7 @@ func (s *Service) Duplicate(ctx context.Context, workspaceID, actorID, agentID s
 	if _, err := uuid.Parse(agentID); err != nil {
 		return Agent{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return Agent{}, err
 	}

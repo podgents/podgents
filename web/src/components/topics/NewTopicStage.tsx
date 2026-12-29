@@ -11,7 +11,7 @@ import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useSlashMenuData } from "@/hooks/useSlashMenuData";
 import { agentWho } from "@/lib/agentIdentity";
 import type { ClientConfig } from "@/lib/api";
-import { agentUsable, type Agent, type Project, type WorkGroup } from "@/lib/catalog";
+import { agentUsable, type Agent, type DirectModelConfig, type Machine, type ModelService, type Project, type WorkGroup } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
 import {
   NEW_TOPIC_DRAFT,
@@ -31,6 +31,8 @@ import type { Member } from "@/lib/identity";
 import { readNewTopicDefaults, writeNewTopicDefaults, type NewTopicDefaults } from "@/lib/newTopicDefaults";
 import { attachmentMarkdownRef, extractSlashQuery, replaceSlashToken, type SlashItem, type SlashTab } from "@/lib/slashMenu";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import { DirectModelToolbarControl } from "./DirectModelToolbarControl";
+import { resolveDirectModelDraft, toDirectModelInput, type DirectModelDraft } from "./directModelResolve";
 import { FailedAttachmentStrip } from "./FailedAttachmentStrip";
 import { SlashMenuContent, buildVisibleSlashLayout, handleSlashKeyDown } from "./SlashMenu";
 
@@ -40,6 +42,9 @@ export interface NewTopicStageProps {
   currentUserName?: string | null;
   agents: Agent[];
   members: Member[];
+  machines?: Machine[];
+  directModels?: DirectModelConfig | null;
+  modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
   onCreated: (topic: Topic) => void;
@@ -62,6 +67,9 @@ export function NewTopicStage({
   currentUserName,
   agents,
   members,
+  machines = [],
+  directModels = null,
+  modelService = null,
   groups,
   projects,
   onCreated,
@@ -72,6 +80,8 @@ export function NewTopicStage({
   const [groupId, setGroupId] = useState("");
   const [projectId, setProjectId] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [directModel, setDirectModel] = useState<DirectModelDraft | null>(null);
+  const [directModelTouched, setDirectModelTouched] = useState(false);
   const [owner, setOwner] = useState("self");
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [peopleQuery, setPeopleQuery] = useState("");
@@ -136,6 +146,8 @@ export function NewTopicStage({
     setVisibility(draft?.visibility ?? "public");
     setMode(draft?.mode ?? "free");
     setSelectedKeys((draft?.participants ?? []).map(personKey));
+    setDirectModel(draft?.direct_model_preset_id ? { preset_id: draft.direct_model_preset_id } : null);
+    setDirectModelTouched(false);
     const savedBody = readDraft(NEW_TOPIC_DRAFT, draftScope);
     setFirst(savedBody);
     setSyncedDraftKey(draftKey);
@@ -331,9 +343,49 @@ export function NewTopicStage({
     setSelectedKeys((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
   };
 
+  // Apply workspace default direct model once presets load if no explicit saved choice or group exists.
+  useEffect(() => {
+    if (directModelTouched || groupId || !directModels?.models.length) return;
+    if (directModel?.preset_id) {
+      if (!directModels.models.some((item) => item.id === directModel.preset_id)) {
+        setDirectModel(null);
+      }
+      return;
+    }
+    const saved = readNewTopicDefaults(config.workspaceId);
+    if (!saved && directModels.default_model_id && selectedKeys.length === 0) {
+      if (directModels.models.some((item) => item.id === directModels.default_model_id)) {
+        setDirectModel({ preset_id: directModels.default_model_id });
+      }
+    }
+  }, [config.workspaceId, directModels, directModel, directModelTouched, groupId, selectedKeys.length]);
+
+  const resolvedDirectModel = useMemo(
+    () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
+    [directModels, directModel, machines, modelService],
+  );
+  const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
+
+  useEffect(() => {
+    if (localDirectModel && visibility !== "private") setVisibility("private");
+  }, [localDirectModel, visibility]);
+
   const selectGroup = (nextGroupId: string) => {
-    setGroupId((current) => (current === nextGroupId ? "" : nextGroupId));
+    setGroupId((current) => {
+      const next = current === nextGroupId ? "" : nextGroupId;
+      if (next) {
+        setDirectModel(null);
+        setDirectModelTouched(true);
+      }
+      return next;
+    });
     setPeopleOpen(false);
+  };
+
+  const handleDirectModelChange = (next: DirectModelDraft | null) => {
+    setDirectModelTouched(true);
+    setDirectModel(next);
+    if (next && groupId) setGroupId("");
   };
 
   const submit = async () => {
@@ -351,19 +403,27 @@ export function NewTopicStage({
       const participants = group ? [] : selectedPeople.map((item) => ({ kind: item.kind, id: item.id }));
       const ownerEntry =
         owner === "self" ? ownerCandidates[0] : ownerCandidates.find((item) => personKey(item) === owner);
+      const directModelInput = group ? undefined : toDirectModelInput(directModel);
+      const effectiveVisibility = localDirectModel ? "private" : visibility;
       const topic = await createTopic(config, {
-        visibility,
+        visibility: effectiveVisibility,
         mode,
         owner: ownerEntry ? { kind: ownerEntry.kind, id: ownerEntry.id } : undefined,
         participants,
         project_id: projectId || undefined,
         group_id: group?.id || undefined,
+        direct_model: directModelInput,
         first_message: {
           body_format: "markdown",
           body,
         },
       });
-      writeNewTopicDefaults(targetWorkspaceId, { visibility, mode, participants });
+      writeNewTopicDefaults(targetWorkspaceId, {
+        visibility: effectiveVisibility,
+        mode,
+        participants,
+        ...(directModelInput?.preset_id ? { direct_model_preset_id: directModelInput.preset_id } : {}),
+      });
       // Clear persisted draft only when it still matches the submitted snapshot so newer drafts survive late responses.
       const savedDraft = readDraft(NEW_TOPIC_DRAFT, targetScope);
       if (savedDraft === rawBody || savedDraft === body) {
@@ -657,16 +717,26 @@ export function NewTopicStage({
                 </PopoverContent>
               </Popover>
 
+              <DirectModelToolbarControl
+                config={directModels}
+                machines={machines}
+                modelService={modelService}
+                value={directModel}
+                onChange={handleDirectModelChange}
+              />
+
               <button
                 type="button"
+                disabled={localDirectModel}
                 aria-label={`${t("topic.new.field.visibility")} ${t(`topic.visibility.${visibility}`)}`}
-                title={t(`topic.visibility.${visibility}`)}
+                title={localDirectModel ? t("topic.directModel.localPrivate") : t(`topic.visibility.${visibility}`)}
                 onClick={() => setVisibility((current) => (current === "public" ? "private" : "public"))}
                 className={cn(
                   "inline-flex h-8 flex-none items-center gap-1.5 rounded-full px-2.5 text-mini font-medium transition-colors duration-150",
                   visibility === "private"
                     ? "bg-surface-3 text-ink"
                     : "text-ink-3 hover:bg-surface-3 hover:text-ink",
+                  localDirectModel && "cursor-not-allowed opacity-70",
                 )}
               >
                 {visibility === "public" ? (

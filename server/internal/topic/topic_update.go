@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
@@ -19,6 +20,18 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 	}
 	if err := normalizeUpdateInput(&in); err != nil {
 		return Topic{}, err
+	}
+
+	var resolvedDirectModel *modelcfg.ResolvedDirectModel
+	if in.DirectModel != nil {
+		resolved, err := s.resolveDirectModel(ctx, workspaceID, *in.DirectModel)
+		if err != nil {
+			return Topic{}, err
+		}
+		if err := s.directModels.PrepareDirectModel(ctx, workspaceID, resolved); err != nil {
+			return Topic{}, err
+		}
+		resolvedDirectModel = &resolved
 	}
 
 	type txOut struct {
@@ -46,13 +59,59 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 			})
 		}
 
+		effectiveVisibility := item.Visibility
+		if in.Visibility != nil {
+			effectiveVisibility = *in.Visibility
+		}
+		directModelAgentID := item.DirectModelAgentID
+		directModelPresetID := item.DirectModelPresetID
+		directModelAttached := false
+		if resolvedDirectModel != nil {
+			if item.GroupID != "" {
+				return txOut{}, invalid("direct_model", "conflicts_with_group")
+			}
+			if directModelAgentID != "" {
+				if _, err := s.directModels.UpdateDirectModelTx(ctx, tx, workspaceID, actorUserID,
+					directModelAgentID, effectiveVisibility, *resolvedDirectModel); err != nil {
+					return txOut{}, err
+				}
+				directModelPresetID = resolvedDirectModel.PresetID
+			} else {
+				dmInfo, err := s.directModels.CreateDirectModelTx(ctx, tx, workspaceID, actorUserID,
+					effectiveVisibility, *resolvedDirectModel)
+				if err != nil {
+					return txOut{}, err
+				}
+				directModelAgentID = dmInfo.AgentID
+				directModelPresetID = resolvedDirectModel.PresetID
+				directModelAttached = true
+			}
+		} else if in.Visibility != nil && *in.Visibility != item.Visibility && directModelAgentID != "" && s.directModels != nil {
+			if err := s.directModels.SyncDirectModelVisibilityTx(ctx, tx, workspaceID, directModelAgentID, effectiveVisibility); err != nil {
+				return txOut{}, err
+			}
+		}
+
 		owner := ParticipantInput{Kind: item.OwnerKind, ID: item.OwnerID}
 		if in.Owner != nil {
 			owner = *in.Owner
 		}
-		desired, err := s.resolveUpdatedParticipants(ctx, tx, workspaceID, topicID, actorUserID, owner, in)
+		desired, err := s.resolveUpdatedParticipants(ctx, tx, workspaceID, topicID, actorUserID, owner, in, directModelAgentID, directModelAttached)
 		if err != nil {
 			return txOut{}, err
+		}
+		if in.Participants != nil && directModelAgentID != "" && !directModelAttached {
+			kept := false
+			for _, p := range desired {
+				if p.Kind == "agent" && p.ID == directModelAgentID {
+					kept = true
+					break
+				}
+			}
+			if !kept {
+				directModelAgentID = ""
+				directModelPresetID = ""
+			}
 		}
 
 		visibilityChanged := false
@@ -64,6 +123,12 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		}
 
 		upd := sqlkit.NewUpdate("topics")
+		if directModelAgentID != item.DirectModelAgentID {
+			upd.SetExpr("direct_model_agent_id = NULLIF(?, '')::uuid", directModelAgentID)
+		}
+		if directModelPresetID != item.DirectModelPresetID {
+			upd.Set("direct_model_preset_id", directModelPresetID)
+		}
 		if in.ProjectID != nil && *in.ProjectID != item.ProjectID {
 			if err := s.authorizeProjectChange(ctx, tx, workspaceID, actor, actorUserID, item.ProjectID, *in.ProjectID); err != nil {
 				return txOut{}, err
@@ -138,6 +203,11 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		if in.Archived != nil {
 			details["archived"] = *in.Archived
 		}
+		if resolvedDirectModel != nil {
+			details["direct_model_updated"] = true
+			details["direct_model_tool"] = resolvedDirectModel.Tool
+			details["direct_model_model"] = resolvedDirectModel.Model
+		}
 		s.audit(ctx, tx, workspaceID, actor, "topic.updated", "topic", topicID, details, meta)
 		return txOut{statusChanged: statusChanged, updatedVersion: item.Version + 1}, nil
 	})
@@ -154,14 +224,22 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 }
 
 func (s *Service) resolveUpdatedParticipants(ctx context.Context, tx pgx.Tx, workspaceID, topicID, actorUserID string,
-	owner ParticipantInput, in UpdateInput) ([]ParticipantInput, error) {
+	owner ParticipantInput, in UpdateInput, allowedDirectModelID string, directModelAttached bool) ([]ParticipantInput, error) {
 	if in.Participants != nil {
-		return s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, *in.Participants, true)
+		inputs := append([]ParticipantInput{}, *in.Participants...)
+		if directModelAttached && allowedDirectModelID != "" {
+			inputs = append(inputs, ParticipantInput{Kind: "agent", ID: allowedDirectModelID})
+		}
+		return s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, inputs, true, allowedDirectModelID)
 	}
-	if in.Owner == nil {
+	if in.Owner == nil && !directModelAttached {
 		return nil, nil
 	}
-	normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, nil, false)
+	var extra []ParticipantInput
+	if directModelAttached && allowedDirectModelID != "" {
+		extra = []ParticipantInput{{Kind: "agent", ID: allowedDirectModelID}}
+	}
+	normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, extra, false, allowedDirectModelID)
 	if err != nil {
 		return nil, err
 	}

@@ -47,6 +47,7 @@ export const workspace = {
   "settings.nav.skills": ["Skills", "技能"],
   "settings.nav.fields": ["Custom fields", "扩展字段"],
   "settings.nav.modelService": ["Model service", "模型服务"],
+  "settings.nav.directModels": ["Model chat", "模型对话"],
   "settings.nav.modelUsage": ["Model usage", "模型用量"],
   "settings.nav.repositories": ["Repositories", "仓库"],
   "settings.nav.audit": ["Audit logs", "审计日志"],

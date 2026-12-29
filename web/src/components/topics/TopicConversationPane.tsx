@@ -55,6 +55,7 @@ type DetailBaseProps = Omit<
 export function TopicConversationPane(props: TopicConversationPaneProps) {
   const {
     config, topicId, stream, currentUserId, currentUserName = null, agents, members, machines,
+    directModels = null, modelService = null,
     groups, projects, projectName, canManageTopic, rail, railWidth, skipEntrance = false,
     creating = false, allowEmptyNewStage = false, embedded = false, defaultDetailOpen = false,
     stageRequest = null, onSidePanelChange, onExpandFullPage, listLoading = false,
@@ -261,13 +262,15 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
       onOwnerChange: (owner) => void actions.patchTopic({ owner }),
       onVisibilityChange: handleChangeVisibility, onModeChange: handleChangeMode,
       onProjectChange: (projectId) => void actions.patchTopic({ project_id: projectId }),
+      directModels, machines, modelService,
+      onDirectModelChange: (direct_model) => actions.patchTopic({ direct_model }),
       onReviewed: handleReviewed,
     };
   }, [
     topic, vm.directory, vm.canConclude, vm.people, runHistory, handleOpenTopicRun, projectName,
     actions.statusUpdating, actions.patchTopic, topicDecisions, decisions.handleJumpToDecisionSource,
     topicResources, config, onPreviewAttachment, onDownloadAttachment, canManage, projects,
-    handleChangeStatus, handleChangeVisibility, handleChangeMode, handleReviewed,
+    handleChangeStatus, handleChangeVisibility, handleChangeMode, directModels, machines, modelService, handleReviewed,
   ]);
 
   return (
@@ -311,7 +314,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             dormantSubtopic={isDormantSubtopic(topic)} canStart={canStartSubtopic(topic, currentUserId)}
             startingSubtopic={actions.startingSubtopic} onStartDiscussion={handleStartDiscussion}
             onSyncFull={handleSyncFull} currentUserId={currentUserId} currentUserName={currentUserName}
-            canManage={canManage} agents={agents} members={members} groups={groups} projects={projects}
+            canManage={canManage} agents={agents} members={members} machines={machines} directModels={directModels} modelService={modelService} groups={groups} projects={projects}
             onTopicCreated={onTopicCreated} composerRef={composerRef} composerHeight={composerHeight}
             messages={search.messages} workStates={vm.workStates} runs={conversation.runs}
             runHistoryRuns={runHistory.runs} activeRunsCount={vm.activeRuns.length}

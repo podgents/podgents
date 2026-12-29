@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-export const SETTINGS_SECTIONS = ["desktop", "preferences", "guides", "notifications", "credentials", "members", "apps", "roles", "connections", "skills", "fields", "repositories", "modelService", "modelUsage", "audit", "workspace"] as const;
+export const SETTINGS_SECTIONS = ["desktop", "preferences", "guides", "notifications", "credentials", "members", "apps", "roles", "connections", "skills", "fields", "repositories", "modelService", "directModels", "modelUsage", "audit", "workspace"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const INFRA_TABS = ["machines", "clusters", "environments"] as const;
 export type InfraTab = (typeof INFRA_TABS)[number];

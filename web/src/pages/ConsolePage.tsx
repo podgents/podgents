@@ -11,7 +11,7 @@ import { clusterTone, machineTone } from "@/components/console/widgets/InfraWidg
 import { MonitoringPanelSheet } from "@/components/monitoring/MonitoringPanelSheet";
 import { useToast } from "@/components/ui/toast";
 import { useWorkspaceAgentRuns } from "@/hooks/useAgentActivity";
-import { useAgents, useMachines, useProjects, useWorkGroups } from "@/hooks/useCatalog";
+import { useAgents, useDirectModels, useMachines, useModelService, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useConsoleThreads, useConsoleTopics, useConsoleWorkflows } from "@/hooks/useConsole";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { useAppEnvironmentIndex, useApps } from "@/hooks/useDelivery";
@@ -157,6 +157,11 @@ export function ConsolePage() {
   const environmentsState = useEnvironments(session.config);
   const envIndex = useAppEnvironmentIndex(session.config, environmentsState.data ?? []);
   const machinesState = useMachines(session.config);
+  const directModelsState = useDirectModels(session.config);
+  const modelServiceState = useModelService(
+    session.config,
+    session.can("agent.manage.own") || session.can("agent.manage.all"),
+  );
   const clustersState = useClusters(session.config);
   const agentRunsState = useWorkspaceAgentRuns(session.config);
   const { members } = useMembers(session.config);
@@ -1130,6 +1135,9 @@ export function ConsolePage() {
             currentUserId={session.user?.id ?? null}
             agents={agents}
             members={members}
+            machines={machines}
+            directModels={directModelsState.data ?? null}
+            modelService={modelServiceState.data ?? null}
             groups={groups}
             projects={projects}
             initialProjectId={newTopicIntent.projectId}

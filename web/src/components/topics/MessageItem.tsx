@@ -16,6 +16,7 @@ import { isActiveRun, type Message as MessageModel, type MessageAttachment, type
 import { referencedAttachmentIds } from "@/lib/attachmentRef"
 import type { Directory } from "./directory"
 import { MessageAttachments, imageAttachmentsOf } from "./AttachmentPreview"
+import { DirectModelAvatar } from "./DirectModelAvatar"
 import { MessageBlocks } from "./MessageBlocks"
 import { MessageBody } from "./MessageBody"
 import { MessageQuoteCard } from "./MessageQuoteBar"
@@ -173,9 +174,13 @@ export const MessageItem = memo(function MessageItem({
       {mine ? null : (
         <MessageAvatar>
           {isAgent ? (
-            <EntityLink kind="agent" id={author.id} name={author.name} variant="avatar">
-              <AgentMark agentId={author.id} name={author.name} avatar={author.avatar} size={26} />
-            </EntityLink>
+            author.isDirectModel ? (
+              <DirectModelAvatar tool={author.directModelTool} name={author.name} size={26} />
+            ) : (
+              <EntityLink kind="agent" id={author.id} name={author.name} variant="avatar">
+                <AgentMark agentId={author.id} name={author.name} avatar={author.avatar} size={26} />
+              </EntityLink>
+            )
           ) : (
             <UserAvatar name={author.name} avatar={author.avatar} size={26} />
           )}
@@ -191,9 +196,13 @@ export const MessageItem = memo(function MessageItem({
         >
           {mine ? null : isAgent ? (
             <>
-              <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
-                <b className="truncate font-semibold">{author.name}</b>
-              </EntityLink>
+              {author.isDirectModel ? (
+                <b className="truncate text-body font-semibold text-ink">{author.name}</b>
+              ) : (
+                <EntityLink kind="agent" id={author.id} name={author.name} className="truncate text-body font-semibold text-ink">
+                  <b className="truncate font-semibold">{author.name}</b>
+                </EntityLink>
+              )}
               {author.isBot ? (
                 <span className="inline-flex flex-none items-center gap-0.5 rounded-pill bg-sage-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-brand-500">
                   <Bot className="h-2.5 w-2.5" aria-hidden="true" />

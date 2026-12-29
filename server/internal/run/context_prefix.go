@@ -40,15 +40,30 @@ func buildPrefix(execution *agent.Execution, budget int) string {
 
 func buildPrefixFor(execution *agent.Execution, budget int, isBot bool) string {
 	var builder strings.Builder
-	if isBot {
+	isDirectModel := execution.Kind == agent.KindDirectModel
+	switch {
+	case isDirectModel:
+		builder.WriteString("你正在 PodGents 空间的话题中直接与用户对话（当前模型：")
+		builder.WriteString(execution.Name)
+		builder.WriteString("）。\n")
+		if role := strings.TrimSpace(execution.RolePrompt); role != "" {
+			builder.WriteString("\n## 角色\n")
+			builder.WriteString(role)
+			builder.WriteByte('\n')
+		}
+	case isBot:
 		builder.WriteString("你是 PodGents 空间内的 Bot「")
-	} else {
+		builder.WriteString(execution.Name)
+		builder.WriteString("」。\n\n## 角色\n")
+		builder.WriteString(strings.TrimSpace(execution.RolePrompt))
+		builder.WriteByte('\n')
+	default:
 		builder.WriteString("你是 PodGents 空间内的 Agent「")
+		builder.WriteString(execution.Name)
+		builder.WriteString("」。\n\n## 角色\n")
+		builder.WriteString(strings.TrimSpace(execution.RolePrompt))
+		builder.WriteByte('\n')
 	}
-	builder.WriteString(execution.Name)
-	builder.WriteString("」。\n\n## 角色\n")
-	builder.WriteString(strings.TrimSpace(execution.RolePrompt))
-	builder.WriteByte('\n')
 
 	if len(execution.Skills) > 0 {
 		builder.WriteString("\n## 技能（按固定版本挂载，工具自动发现）\n")

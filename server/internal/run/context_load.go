@@ -23,12 +23,13 @@ type topicPromptRow struct {
 
 // promptParticipant is one member in the prompt so the agent knows who can be @ mentioned.
 type promptParticipant struct {
-	Kind        string
-	ID          string
-	Name        string
-	Role        string
-	Description string
-	IsBot       bool
+	Kind          string
+	ID            string
+	Name          string
+	Role          string
+	Description   string
+	IsBot         bool
+	IsDirectModel bool
 }
 
 // promptRepository is one workspace repository registered from a daemon cache report.
@@ -73,7 +74,7 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, q sqlkit.Querier, work
 func (s *Service) loadPromptParticipants(ctx context.Context, q sqlkit.Querier, workspaceID, topicID string) ([]promptParticipant, error) {
 	out, err := sqlkit.QueryAllCap(ctx, q, 8, `
 		SELECT p.participant_kind, p.participant_id::text, p.role, coalesce(u.display_name, a.name, ''),
-		       coalesce(a.description, ''), coalesce(ab.enabled, false)
+		       coalesce(a.description, ''), coalesce(ab.enabled, false), coalesce(a.kind = 'direct_model', false)
 		FROM topic_participants p
 		LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
 		LEFT JOIN agents a ON p.participant_kind = 'agent' AND a.id = p.participant_id
@@ -84,7 +85,7 @@ func (s *Service) loadPromptParticipants(ctx context.Context, q sqlkit.Querier, 
 		ORDER BY (p.role = 'owner') DESC, p.added_at`,
 		func(sc sqlkit.Scanner) (promptParticipant, error) {
 			var item promptParticipant
-			err := sc.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description, &item.IsBot)
+			err := sc.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Description, &item.IsBot, &item.IsDirectModel)
 			return item, err
 		}, workspaceID, topicID)
 	if err != nil {

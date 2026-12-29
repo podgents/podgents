@@ -207,7 +207,7 @@ func (c *Collector) collectSystemMetrics(ctx context.Context, now time.Time) {
 	agentsByWS, agentsErr := sqlkit.QueryMap(ctx, c.pool, `
 		SELECT workspace_id::text, count(*)::int
 		FROM agents
-		WHERE workspace_id = ANY($1::text[]::uuid[]) AND deleted_at IS NULL AND archived_at IS NULL
+		WHERE workspace_id = ANY($1::text[]::uuid[]) AND kind = 'standard' AND deleted_at IS NULL AND archived_at IS NULL
 		GROUP BY workspace_id`, scanWSCount, wsIDs)
 
 	type runCounts struct{ running, finished15m, failed15m int }

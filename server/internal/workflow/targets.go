@@ -35,7 +35,7 @@ func (s *Service) validateAgents(ctx context.Context, workspaceID, userID string
 	}
 	foundList, err := sqlkit.QueryScalars[string](ctx, s.pool, `
 		SELECT id::text FROM agents
-		WHERE workspace_id = $1 AND id = ANY($2::text[]::uuid[]) AND deleted_at IS NULL AND enabled
+		WHERE workspace_id = $1 AND id = ANY($2::text[]::uuid[]) AND kind = 'standard' AND deleted_at IS NULL AND enabled
 		  AND (visibility = 'public' OR created_by = $3)`, workspaceID, list, userID)
 	if err != nil {
 		return unavailable()

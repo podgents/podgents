@@ -1,7 +1,7 @@
 import { agentWho } from "@/lib/agentIdentity";
 import type { GentWho } from "@/components/gent/geometry";
 import type { Member } from "@/lib/identity";
-import type { Agent } from "@/lib/catalog";
+import type { Agent, AgentTool } from "@/lib/catalog";
 import type { Topic, TopicParticipant } from "@/lib/conversation";
 
 export interface DirectoryEntry {
@@ -16,6 +16,10 @@ export interface DirectoryEntry {
   role: TopicParticipant["role"] | null;
   /** True when this agent has Bot mode enabled. */
   isBot?: boolean;
+  /** True when this participant is a topic-scoped direct-model entity. */
+  isDirectModel?: boolean;
+  /** Execution tool for direct-model branding. */
+  directModelTool?: AgentTool;
   agent?: Agent;
 }
 
@@ -44,14 +48,19 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
     const key = `${participant.kind}:${participant.id}`;
     if (participant.kind === "agent") {
       const agent = agentById.get(participant.id);
+      const isDirectModel = Boolean(
+        participant.is_direct_model || (topic?.direct_model && topic.direct_model.agent_id === participant.id),
+      );
       participants.set(key, {
         kind: "agent",
         id: participant.id,
-        name: participant.name || agent?.name || participant.id.slice(0, 8),
+        name: participant.name || (isDirectModel ? topic?.direct_model?.label : undefined) || agent?.name || participant.id.slice(0, 8),
         avatar: participant.avatar || agent?.avatar || null,
         who: agentWho(participant.id),
         role: participant.role,
         isBot: Boolean(participant.is_bot || agent?.bot?.enabled),
+        isDirectModel,
+        directModelTool: isDirectModel ? topic?.direct_model?.tool : undefined,
         agent,
       });
     } else {
@@ -73,14 +82,17 @@ export function buildDirectory(topic: Topic | null, members: Member[], agents: A
     if (known) return known;
     if (kind === "agent") {
       const agent = agentById.get(id);
+      const isDirectModel = Boolean(topic?.direct_model && topic.direct_model.agent_id === id);
       return {
         kind,
         id,
-        name: agent?.name ?? id.slice(0, 8),
+        name: (isDirectModel ? topic?.direct_model?.label : undefined) ?? agent?.name ?? id.slice(0, 8),
         avatar: agent?.avatar || null,
         who: agentWho(id),
         role: null,
         isBot: Boolean(agent?.bot?.enabled),
+        isDirectModel,
+        directModelTool: isDirectModel ? topic?.direct_model?.tool : undefined,
         agent,
       };
     }
