@@ -138,7 +138,7 @@ function FreeModeRunPlanRow({
       active={active}
       defaultOpen={active && !compact}
       variant="embedded"
-      leading={<AgentMark agentId={run.agent_id} name={agent.name} avatar={agent.avatar} size={16} />}
+      leading={<AgentMark agentId={run.agent_id} name={agent.name} avatar={agent.avatar} directModelTool={agent.directModelTool} size={16} />}
       label={agent.name}
       action={openAction}
       listClassName={compact ? "max-h-[120px]" : "max-h-[168px]"}

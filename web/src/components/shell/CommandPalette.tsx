@@ -14,6 +14,7 @@ import {
   Boxes,
   Columns3,
   Compass,
+  Cpu,
   Folder,
   Gauge,
   GitBranch,
@@ -109,6 +110,7 @@ const SETTINGS_ENTRIES: {
   { key: "fields", icon: <LayoutList className="ic" />, keywords: ["fields", "custom"] },
   { key: "repositories", icon: <GitBranch className="ic" />, keywords: ["repositories", "repos", "git"], permissions: ["workspace.repo.read"] },
   { key: "modelService", icon: <Bot className="ic" />, keywords: ["model", "llm", "endpoint"], permissions: ["workspace.settings.update"] },
+  { key: "directModels", icon: <Cpu className="ic" />, keywords: ["model", "chat", "direct", "模型", "对话"], permissions: ["workspace.settings.update"] },
   { key: "modelUsage", icon: <Gauge className="ic" />, keywords: ["model", "usage", "quota"], permissions: ["workspace.settings.update"] },
   { key: "workspace", icon: <Boxes className="ic" />, keywords: ["workspace", "settings"], permissions: ["workspace.settings.update"] },
 ];

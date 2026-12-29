@@ -243,6 +243,31 @@ func TestBotIdentityInPrefixAndRoster(t *testing.T) {
 	}
 }
 
+func TestDirectModelIdentityInPrefixAndRoster(t *testing.T) {
+	prefix := buildPrefixFor(&agent.Execution{
+		Kind: agent.KindDirectModel,
+		Name: "Claude Opus 4.6",
+		Tool: "claude-code",
+	}, 8000, false)
+	if !strings.Contains(prefix, "直接与用户对话（当前模型：Claude Opus 4.6）") {
+		t.Fatalf("direct-model prefix missing direct chat header:\n%s", prefix)
+	}
+	if strings.Contains(prefix, "## 角色") {
+		t.Fatalf("direct-model prefix without role prompt should omit role header:\n%s", prefix)
+	}
+	roster := participantRoster([]promptParticipant{
+		{Kind: "user", ID: "user-1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "agent-1", Name: "Claude Opus 4.6", Role: "member", IsDirectModel: true},
+	}, "Claude Opus 4.6", "agent-1")
+	if !strings.Contains(roster, "- Claude Opus 4.6（模型，你）") {
+		t.Fatalf("direct-model roster label mismatch:\n%s", roster)
+	}
+	guideline := respondingGuidelines("free", "direct", 1)
+	if !strings.Contains(guideline, "对方正在直接与你对话") {
+		t.Fatalf("direct trigger guideline mismatch:\n%s", guideline)
+	}
+}
+
 // Role descriptions stay on one line to keep the roster readable.
 func TestParticipantRoleLineStaysOneLine(t *testing.T) {
 	participants := []promptParticipant{

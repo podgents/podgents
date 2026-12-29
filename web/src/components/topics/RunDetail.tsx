@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Check, CircleSlash, Clock, Copy, RefreshCw, Square, TriangleAlert, X } from "lucide-react"
 
 import { AgentMark } from "@/components/agents/AgentMark"
+import { DirectModelAvatar } from "@/components/topics/DirectModelAvatar"
+import type { AgentTool } from "@/lib/catalog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -36,6 +38,7 @@ export function RunDetail({
   config,
   agentName,
   agentAvatar,
+  isDirectModel = false,
   machineName,
   topicRuns,
   resolveAgentName,
@@ -50,6 +53,7 @@ export function RunDetail({
   config: ClientConfig
   agentName: string
   agentAvatar?: string | null
+  isDirectModel?: boolean
   machineName?: string
   /** Optional topic run list used to compute incremental changes against earlier rounds. */
   topicRuns?: readonly Run[]
@@ -94,12 +98,16 @@ export function RunDetail({
   return (
     <Tabs defaultValue={resolvedInitialTab} className="flex h-full min-h-0 flex-col bg-surface [--ink-3:var(--ink-2)] [--ink-4:var(--ink-2)]">
       <header className="flex flex-none flex-wrap items-center gap-2 px-3 pb-2.5 pt-3 desk:flex-nowrap desk:gap-2.5 desk:px-4">
-        <EntityLink kind="agent" id={run.agent_id} name={agentName} variant="avatar" onClick={onBack}>
-          <AgentMark agentId={run.agent_id} name={agentName} avatar={agentAvatar} size={24} />
-        </EntityLink>
+        {isDirectModel ? (
+          <DirectModelAvatar tool={attempt?.tool as AgentTool | undefined} name={agentName} size={24} />
+        ) : (
+          <EntityLink kind="agent" id={run.agent_id} name={agentName} variant="avatar" onClick={onBack}>
+            <AgentMark agentId={run.agent_id} name={agentName} avatar={agentAvatar} size={24} />
+          </EntityLink>
+        )}
         <div className="min-w-0 flex-1">
           <h2 className="m-0 truncate text-mini font-semibold text-ink">
-            <EntityLink kind="agent" id={run.agent_id} name={agentName} onClick={onBack} />
+            {isDirectModel ? agentName : <EntityLink kind="agent" id={run.agent_id} name={agentName} onClick={onBack} />}
           </h2>
           <p className="m-0 mt-0.5 truncate text-micro text-ink-3">{meta}</p>
         </div>
@@ -179,7 +187,7 @@ export function RunDetail({
         <div className="flex flex-col gap-3">
           <RunIdRow runId={run.id} />
           <div className="grid items-start gap-3 desk:grid-cols-2 [&_[data-slot=card]]:rounded-md [&_[data-slot=card]]:border-0 [&_[data-slot=card]]:bg-surface-2 [&_[data-slot=card]]:shadow-none [&_[data-slot=card-header]]:px-3.5 [&_[data-slot=card-header]]:py-2.5 [&_[data-slot=card-title]]:text-mini [&_[data-slot=card-content]]:px-3.5 [&_[data-slot=card-content]]:py-3">
-            <RunFacts run={run} agentName={agentName} machineName={machineName} elapsed={active ? elapsed : duration} queue={queue} />
+            <RunFacts run={run} agentName={agentName} isDirectModel={isDirectModel} machineName={machineName} elapsed={active ? elapsed : duration} queue={queue} />
             <div className="flex min-w-0 flex-col gap-3"><UsageCard run={run} /><AttemptsCard run={run} /></div>
           </div>
         </div>
@@ -203,7 +211,7 @@ function StateGlyph({ state }: { state: Run["state"] }) {
   }
 }
 
-function RunFacts({ run, agentName, machineName, elapsed, queue }: { run: Run; agentName: string; machineName?: string; elapsed: number; queue: number }) {
+function RunFacts({ run, agentName, isDirectModel, machineName, elapsed, queue }: { run: Run; agentName: string; isDirectModel?: boolean; machineName?: string; elapsed: number; queue: number }) {
   const { t } = useI18n()
   const format = useFormat()
   const attempt = latestAttemptOf(run)
@@ -216,7 +224,7 @@ function RunFacts({ run, agentName, machineName, elapsed, queue }: { run: Run; a
         <InfoRow label={t("run.triggerLabel")} value={t(`run.trigger.${run.trigger}`)} />
         <InfoRow
           label={t("run.agentConfig")}
-          value={<EntityLink kind="agent" id={run.agent_id} name={agentName} />}
+          value={isDirectModel ? agentName : <EntityLink kind="agent" id={run.agent_id} name={agentName} />}
         />
         <InfoRow
           label={t("run.machine")}

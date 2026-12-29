@@ -1792,6 +1792,38 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/WorkspaceModel" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/direct-models:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
+    get:
+      tags: [agent]
+      operationId: getDirectModels
+      summary: 工作空间直接模型对话配置
+      description: 成员可读，用于发起直接与模型对话的话题。
+      responses:
+        "200":
+          description: 当前配置；未配置时 models 为空数组
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectModelConfig" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [agent]
+      operationId: saveDirectModels
+      summary: 保存直接模型对话配置
+      description: 需要工作空间设置权限；配置默认运行环境与可选模型列表，单项可覆盖默认设置。
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DirectModelConfigWrite" }
+      responses:
+        "200":
+          description: 已保存
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DirectModelConfig" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/model-usage:
     parameters: [{ $ref: "#/components/parameters/WorkspaceID" }]
     get:
@@ -10216,6 +10248,69 @@ components:
           type: boolean
           description: 密钥只写不读；空数组表示尚未配置
         updated_at: { type: string, format: date-time }
+    DirectModelPreset:
+      type: object
+      required: [id, label, model]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        model: { type: string }
+        runtime_kind: { type: string, enum: [machine, official, local] }
+        machine_id: { type: string }
+        tool: { type: string }
+        thinking_level: { type: string }
+        fast_mode: { type: boolean }
+    DirectModelConfig:
+      type: object
+      required: [default_runtime_kind, default_machine_id, default_tool, default_thinking_level, default_fast_mode, default_model_id, models]
+      properties:
+        default_runtime_kind: { type: string, enum: [machine, official, local] }
+        default_machine_id: { type: string }
+        default_tool: { type: string }
+        default_thinking_level: { type: string }
+        default_fast_mode: { type: boolean }
+        default_model_id: { type: string }
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/DirectModelPreset" }
+        updated_at: { type: string, format: date-time }
+    DirectModelConfigWrite:
+      type: object
+      required: [default_runtime_kind, models]
+      properties:
+        default_runtime_kind: { type: string, enum: [machine, official, local] }
+        default_machine_id: { type: string }
+        default_tool: { type: string }
+        default_thinking_level: { type: string }
+        default_fast_mode: { type: boolean }
+        default_model_id: { type: string }
+        models:
+          type: array
+          items: { $ref: "#/components/schemas/DirectModelPreset" }
+    DirectModelInput:
+      type: object
+      properties:
+        preset_id: { type: string }
+        label: { type: string }
+        runtime_kind: { type: string, enum: [machine, official, local] }
+        machine_id: { type: string }
+        tool: { type: string }
+        model: { type: string }
+        thinking_level: { type: string }
+        fast_mode: { type: boolean }
+    DirectModelInfo:
+      type: object
+      required: [agent_id, label, runtime_kind, tool, model]
+      properties:
+        agent_id: { type: string }
+        preset_id: { type: string }
+        label: { type: string }
+        runtime_kind: { type: string, enum: [machine, official, local] }
+        machine_id: { type: string }
+        tool: { type: string }
+        model: { type: string }
+        thinking_level: { type: string }
+        fast_mode: { type: boolean }
     ModelServiceWrite:
       type: object
       required: [base_url, api, models]
@@ -10624,6 +10719,8 @@ components:
         name: { type: string }
         avatar: { $ref: "#/components/schemas/AvatarValue" }
         role: { type: string, enum: [owner, member] }
+        is_bot: { type: boolean }
+        is_direct_model: { type: boolean }
     TopicParticipantWrite:
       type: object
       required: [kind, id]
@@ -10757,6 +10854,7 @@ components:
         participants: { type: array, items: { $ref: "#/components/schemas/TopicParticipant" } }
         project_id: { type: string }
         group: { $ref: "#/components/schemas/TopicGroupSnapshot" }
+        direct_model: { $ref: "#/components/schemas/DirectModelInfo" }
         background: { type: string, description: 子话题创建时携带的背景与来源 }
         subtopics: { type: array, items: { $ref: "#/components/schemas/SubtopicSummary" } }
         subtopic_progress: { $ref: "#/components/schemas/SubtopicProgress" }
@@ -10808,6 +10906,7 @@ components:
         participants: { type: array, items: { $ref: "#/components/schemas/TopicParticipantWrite" } }
         project_id: { type: string }
         group_id: { type: string, description: 带入名册与规则快照；首条自动交给配置处理者 }
+        direct_model: { $ref: "#/components/schemas/DirectModelInput" }
         first_message: { $ref: "#/components/schemas/MessageWrite" }
         fields: { type: object, additionalProperties: true, description: 字段标识到值的映射 }
     TopicUpdate:
@@ -10821,6 +10920,7 @@ components:
         owner: { $ref: "#/components/schemas/TopicParticipantWrite" }
         participants: { type: array, items: { $ref: "#/components/schemas/TopicParticipantWrite" } }
         project_id: { type: string }
+        direct_model: { $ref: "#/components/schemas/DirectModelInput" }
         fields: { type: object, additionalProperties: true }
         pinned: { type: boolean, description: true 置顶、false 取消；不改变状态与可见性 }
         archived: { type: boolean, description: true 归档、false 恢复；归档不删除话题、不影响消息与运行 }

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { ClientConfig } from "@/lib/api";
-import type { Agent, Machine, Project, WorkGroup } from "@/lib/catalog";
+import type { Agent, DirectModelConfig, Machine, ModelService, Project, WorkGroup } from "@/lib/catalog";
 import type { MessageAttachment, Topic } from "@/lib/conversation";
 import type { ApiFailure } from "@/lib/errors";
 import type { Member } from "@/lib/identity";
@@ -24,6 +24,9 @@ export interface TopicConversationPaneProps {
   agents: Agent[];
   members: Member[];
   machines: Machine[];
+  directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
+  modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
   projectName: (id: string) => string | undefined;

@@ -9,6 +9,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/field"
 	"github.com/podgents/podgents/server/internal/identity"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/routing"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -40,13 +41,17 @@ func AgentRunActor(agentID, userID, runID string) Actor {
 
 // Participant is a topic participant (user or agent).
 type Participant struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	Avatar string `json:"avatar,omitempty"`
-	Role   string `json:"role"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	Avatar        string `json:"avatar,omitempty"`
+	Role          string `json:"role"`
+	IsBot         bool   `json:"is_bot,omitempty"`
+	IsDirectModel bool   `json:"is_direct_model,omitempty"`
 }
+
+// DirectModelConfig describes the active model runtime attached to a direct-model topic.
+type DirectModelConfig = modelcfg.DirectModelInfo
 
 // Owner is the topic owner (user or agent).
 type Owner struct {
@@ -103,36 +108,37 @@ type LastMessage struct {
 
 // Topic represents a topic resource.
 type Topic struct {
-	ID               string            `json:"id"`
-	WorkspaceID      string            `json:"workspace_id"`
-	ParentTopicID    string            `json:"parent_topic_id,omitempty"`
-	Kind             string            `json:"kind"`
-	Title            string            `json:"title"`
-	Visibility       string            `json:"visibility"`
-	Mode             string            `json:"mode"`
-	Status           string            `json:"status"`
-	Owner            Owner             `json:"owner"`
-	Participants     []Participant     `json:"participants"`
-	ProjectID        string            `json:"project_id,omitempty"`
-	Group            *GroupSnapshot    `json:"group,omitempty"`
-	Background       string            `json:"background,omitempty"`
-	Subtopics        []SubtopicSummary `json:"subtopics"`
-	SubtopicProgress *SubtopicProgress `json:"subtopic_progress,omitempty"`
-	Fields           []fieldValue      `json:"fields,omitempty"`
-	Round            *Round            `json:"round,omitempty"`
-	Watermark        int64             `json:"watermark"`
-	PendingWork      int               `json:"pending_work"`
-	LastMessage      *LastMessage      `json:"last_message,omitempty"`
-	RunningAgents    []string          `json:"running_agents,omitempty"`
-	Creator          Owner             `json:"creator"`
-	StartedAt        *time.Time        `json:"started_at,omitempty"`
-	StartedBy        string            `json:"started_by,omitempty"`
-	CreatedBy        string            `json:"created_by"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	PinnedAt         *time.Time        `json:"pinned_at,omitempty"`
-	ArchivedAt       *time.Time        `json:"archived_at,omitempty"`
-	Version          int               `json:"version"`
+	ID               string             `json:"id"`
+	WorkspaceID      string             `json:"workspace_id"`
+	ParentTopicID    string             `json:"parent_topic_id,omitempty"`
+	Kind             string             `json:"kind"`
+	Title            string             `json:"title"`
+	Visibility       string             `json:"visibility"`
+	Mode             string             `json:"mode"`
+	Status           string             `json:"status"`
+	Owner            Owner              `json:"owner"`
+	Participants     []Participant      `json:"participants"`
+	ProjectID        string             `json:"project_id,omitempty"`
+	Group            *GroupSnapshot     `json:"group,omitempty"`
+	DirectModel      *DirectModelConfig `json:"direct_model,omitempty"`
+	Background       string             `json:"background,omitempty"`
+	Subtopics        []SubtopicSummary  `json:"subtopics"`
+	SubtopicProgress *SubtopicProgress  `json:"subtopic_progress,omitempty"`
+	Fields           []fieldValue       `json:"fields,omitempty"`
+	Round            *Round             `json:"round,omitempty"`
+	Watermark        int64              `json:"watermark"`
+	PendingWork      int                `json:"pending_work"`
+	LastMessage      *LastMessage       `json:"last_message,omitempty"`
+	RunningAgents    []string           `json:"running_agents,omitempty"`
+	Creator          Owner              `json:"creator"`
+	StartedAt        *time.Time         `json:"started_at,omitempty"`
+	StartedBy        string             `json:"started_by,omitempty"`
+	CreatedBy        string             `json:"created_by"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
+	PinnedAt         *time.Time         `json:"pinned_at,omitempty"`
+	ArchivedAt       *time.Time         `json:"archived_at,omitempty"`
+	Version          int                `json:"version"`
 }
 
 type fieldValue = field.Value

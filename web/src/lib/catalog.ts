@@ -51,6 +51,11 @@ export interface WorkspaceModel { id: string; name?: string; reasoning?: boolean
 export interface ModelServiceSummary { configured: boolean; api?: ModelServiceAPI; models: number; default_model?: string; }
 export interface ModelService { base_url: string; api: ModelServiceAPI; models: WorkspaceModel[]; default_model: string; api_key_configured: boolean; updated_at?: string; }
 export interface ModelServiceWrite extends Pick<ModelService, "base_url" | "api" | "models"> { default_model?: string; api_key?: string; }
+export interface DirectModelPreset { id: string; label: string; model: string; runtime_kind?: AgentRuntimeKind; machine_id?: string; tool?: AgentTool; thinking_level?: string; fast_mode?: boolean; }
+export interface DirectModelConfig { default_runtime_kind: AgentRuntimeKind; default_machine_id?: string; default_tool?: AgentTool; default_thinking_level?: string; default_fast_mode: boolean; default_model_id?: string; models: DirectModelPreset[]; updated_at?: string; }
+export type DirectModelConfigWrite = Omit<DirectModelConfig, "updated_at">;
+export interface DirectModelInput { preset_id?: string; runtime_kind?: AgentRuntimeKind; machine_id?: string; tool?: AgentTool; model?: string; thinking_level?: string; fast_mode?: boolean; }
+export interface DirectModelInfo { agent_id: string; preset_id?: string; label: string; runtime_kind: AgentRuntimeKind; machine_id?: string; tool: AgentTool; model: string; thinking_level?: string; fast_mode: boolean; }
 export interface ModelQuotaOverride { user_id: string; token_limit: number; }
 export interface ModelQuotaWrite { enabled: boolean; mode: ModelQuotaMode; period: ModelQuotaPeriod; token_limit: number; overrides: ModelQuotaOverride[]; }
 export interface ModelQuotaPolicy extends ModelQuotaWrite { updated_at?: string; }
@@ -135,6 +140,8 @@ export const setAgentPermissionGrant = (c: ClientConfig, ws: string, id: string,
 export const getModelService = (c: ClientConfig, ws: string, s?: AbortSignal) => wsGet<ModelService>(c, ws, "/model-service", undefined, s);
 export const saveModelService = (c: ClientConfig, ws: string, body: ModelServiceWrite) => wsPut<ModelService>(c, ws, "/model-service", body);
 export const testModelService = (c: ClientConfig, ws: string, body: ModelServiceWrite) => wsPost<{ ok: boolean; models: WorkspaceModel[] }>(c, ws, "/model-service/test", body);
+export const getDirectModels = (c: ClientConfig, ws: string, s?: AbortSignal) => wsGet<DirectModelConfig>(c, ws, "/direct-models", undefined, s);
+export const saveDirectModels = (c: ClientConfig, ws: string, body: DirectModelConfigWrite) => wsPut<DirectModelConfig>(c, ws, "/direct-models", body);
 export const getModelUsage = (c: ClientConfig, ws: string, s?: AbortSignal) => wsGet<ModelUsage>(c, ws, "/model-usage", undefined, s);
 export const saveModelQuota = (c: ClientConfig, ws: string, body: ModelQuotaWrite) => wsPut<ModelUsage>(c, ws, "/model-quota", body);
 

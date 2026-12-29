@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/routing"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -41,6 +42,8 @@ type topicRow struct {
 	GroupFirstHandlerID string
 	GroupRoutingRules   []routing.Rule
 	GroupRoster         []string
+	DirectModelAgentID  string
+	DirectModelPresetID string
 	Background          string
 	CreatorKind         string
 	CreatorID           string
@@ -66,7 +69,8 @@ const topicColumns = `
 	coalesce(t.group_roster::text[], '{}'::text[]),
 	t.background, t.creator_kind, t.creator_id::text, t.started_at,
 	coalesce(t.started_by::text, ''), t.hidden, t.created_by::text, t.created_at, t.updated_at,
-	t.pinned_at, t.archived_at, t.version, t.last_message_sequence`
+	t.pinned_at, t.archived_at, t.version, t.last_message_sequence,
+	coalesce(t.direct_model_agent_id::text, ''), t.direct_model_preset_id`
 
 func scanTopic(row sqlkit.Scanner) (topicRow, error) {
 	var item topicRow
@@ -78,7 +82,7 @@ func scanTopic(row sqlkit.Scanner) (topicRow, error) {
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,
 		&item.Hidden, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt,
 		&item.PinnedAt, &item.ArchivedAt, &item.Version,
-		&item.LastMessageSequence,
+		&item.LastMessageSequence, &item.DirectModelAgentID, &item.DirectModelPresetID,
 	)
 	if err != nil {
 		return topicRow{}, err
@@ -101,7 +105,7 @@ func scanTopicWithParticipants(row sqlkit.Scanner) (topicRow, []Participant, err
 		&item.Background, &item.CreatorKind, &item.CreatorID, &item.StartedAt, &item.StartedBy,
 		&item.Hidden, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt,
 		&item.PinnedAt, &item.ArchivedAt, &item.Version,
-		&item.LastMessageSequence, &raw,
+		&item.LastMessageSequence, &item.DirectModelAgentID, &item.DirectModelPresetID, &raw,
 	)
 	if err != nil {
 		return topicRow{}, nil, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -165,6 +169,21 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 		return Topic{}, invalid("fields", "empty_field_values")
 	}
 
+	var resolvedDirectModel *modelcfg.ResolvedDirectModel
+	if in.DirectModel != nil {
+		if in.GroupID != "" {
+			return Topic{}, invalid("direct_model", "conflicts_with_group")
+		}
+		resolved, err := s.resolveDirectModel(ctx, workspaceID, *in.DirectModel)
+		if err != nil {
+			return Topic{}, err
+		}
+		if err := s.directModels.PrepareDirectModel(ctx, workspaceID, resolved); err != nil {
+			return Topic{}, err
+		}
+		resolvedDirectModel = &resolved
+	}
+
 	type txOut struct {
 		item   topicRow
 		result messageResult
@@ -192,13 +211,23 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 		if in.Owner != nil {
 			owner = *in.Owner
 		}
-		participants := in.Participants
+		participants := append([]ParticipantInput{}, in.Participants...)
 		if snapshot != nil {
 			for _, agentID := range snapshot.Roster {
 				participants = append(participants, ParticipantInput{Kind: "agent", ID: agentID})
 			}
 		}
-		normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, participants, false)
+		var directModelAgentID, directModelPresetID string
+		if resolvedDirectModel != nil {
+			dmInfo, err := s.directModels.CreateDirectModelTx(ctx, tx, workspaceID, actorUserID, in.Visibility, *resolvedDirectModel)
+			if err != nil {
+				return txOut{}, err
+			}
+			directModelAgentID = dmInfo.AgentID
+			directModelPresetID = resolvedDirectModel.PresetID
+			participants = append(participants, ParticipantInput{Kind: "agent", ID: directModelAgentID})
+		}
+		normalized, err := s.normalizeParticipants(ctx, tx, workspaceID, actorUserID, owner, participants, false, directModelAgentID)
 		if err != nil {
 			return txOut{}, err
 		}
@@ -217,15 +246,17 @@ func (s *Service) CreateWithActor(ctx context.Context, workspaceID string, actor
 			INSERT INTO topics (
 				workspace_id, title, visibility, mode, owner_kind, owner_id,
 				project_id, group_id, group_name, group_prompt, group_first_handler_id,
-				group_routing_rules, group_roster, created_by, hidden,
-				started_at, started_by, creator_kind, creator_id
+				group_routing_rules, group_roster, direct_model_agent_id, direct_model_preset_id,
+				created_by, hidden, started_at, started_by, creator_kind, creator_id
 			) VALUES ($1,$2,$3,$4,$5,$6,
 				NULLIF($7,'')::uuid, NULLIF($8,'')::uuid, $9, $10, NULLIF($11,'')::uuid,
-				$12, $13::text[]::uuid[], $14, $15, now(), $14, $16, $17)
+				$12, $13::text[]::uuid[], NULLIF($14,'')::uuid, $15,
+				$16, $17, now(), $16, $18, $19)
 			RETURNING id::text`,
 			workspaceID, in.Title, in.Visibility, in.Mode, owner.Kind, owner.ID,
 			in.ProjectID, derefString(groupID), groupName, groupPrompt, firstHandler,
-			groupRules, roster, actorUserID, in.Hidden, authorKind(actor), actor.ID)
+			groupRules, roster, directModelAgentID, directModelPresetID,
+			actorUserID, in.Hidden, authorKind(actor), actor.ID)
 		if err != nil {
 			return txOut{}, v1.NewAPIError(v1.ErrInternal, nil)
 		}
@@ -302,6 +333,9 @@ func (s *Service) Get(ctx context.Context, workspaceID, topicID, viewerID string
 		return Topic{}, err
 	}
 	topic := s.renderTopicRow(item, participants)
+	if err := s.hydrateDirectModel(ctx, s.pool, workspaceID, item, &topic); err != nil {
+		return Topic{}, err
+	}
 	topic.Fields, err = s.fields.Values(ctx, workspaceID, fieldKind(item), topicID)
 	if err != nil {
 		return Topic{}, err

@@ -45,7 +45,7 @@ const (
 func (s *Service) ListVersions(ctx context.Context, workspaceID, agentID, viewerID string,
 	managesAny bool) ([]ConfigVersion, error) {
 
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (s *Service) RestoreVersion(ctx context.Context, workspaceID, actorID, agen
 	if version <= 0 {
 		return RestoreResult{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "version"})
 	}
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return RestoreResult{}, err
 	}

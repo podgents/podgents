@@ -100,7 +100,7 @@ export const SystemNote = memo(function SystemNote({
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               {heading ? <b>{heading}</b> : null}
               {mentionEntries.map((entry) =>
-                entry.kind === "agent" ? (
+                entry.kind === "agent" && !entry.isDirectModel ? (
                   <EntityLink
                     key={entry.id}
                     kind="agent"

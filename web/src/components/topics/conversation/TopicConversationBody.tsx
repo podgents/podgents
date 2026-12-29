@@ -20,7 +20,7 @@ import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
 import type { SearchView } from "@/hooks/useTopicMessageSearch";
 import type { ClientConfig } from "@/lib/api";
 import type { BotTakeover } from "@/lib/bot";
-import type { Agent, Project, WorkGroup } from "@/lib/catalog";
+import type { Agent, DirectModelConfig, Machine, ModelService, Project, WorkGroup } from "@/lib/catalog";
 import type {
   Message,
   MessageAttachment,
@@ -57,6 +57,10 @@ export interface TopicConversationBodyProps {
   canManage: boolean;
   agents: Agent[];
   members: Member[];
+  machines?: Machine[];
+  directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
+  modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
   onTopicCreated?: (created: Topic) => void;
@@ -157,6 +161,10 @@ export function TopicConversationBody({
   canManage,
   agents,
   members,
+  machines,
+  directModels,
+  directModelsLoading,
+  modelService,
   groups,
   projects,
   onTopicCreated,
@@ -259,6 +267,10 @@ export function TopicConversationBody({
           currentUserName={currentUserName}
           agents={agents}
           members={members}
+          machines={machines}
+          directModels={directModels}
+          directModelsLoading={directModelsLoading}
+          modelService={modelService}
           groups={groups}
           projects={projects}
           onCreated={(created) => onTopicCreated?.(created)}

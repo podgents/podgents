@@ -17,6 +17,7 @@ export function AgentMark({
   agentId,
   name,
   avatar,
+  directModelTool,
   size = 32,
   expression = "idle",
   className,
@@ -26,6 +27,7 @@ export function AgentMark({
   agentId: string;
   name: string;
   avatar?: string | null;
+  directModelTool?: AgentTool;
   size?: number;
   expression?: GentExpression;
   className?: string;
@@ -34,6 +36,21 @@ export function AgentMark({
   /** Turn off the native title when the parent already renders a tooltip, to avoid duplicates. */
   showTitle?: boolean;
 }) {
+  if (directModelTool) {
+    const iconClass = size <= 18 ? "size-2.5" : size <= 22 ? "size-3" : "size-3.5";
+    return (
+      <span
+        className={cn(
+          "ava ava-agent is-custom border border-line bg-surface-2 text-ink-2",
+          className,
+        )}
+        style={{ "--s": `${size}px`, ...style } as CSSProperties}
+        title={showTitle ? name : undefined}
+      >
+        <RuntimeLogo tool={directModelTool} className={cn("flex-none", iconClass)} />
+      </span>
+    );
+  }
   const who = agentWho(agentId);
   const fallbackTint = agentTint(agentId);
   const resolved = resolveAgentAvatar(avatar);
@@ -106,7 +123,7 @@ export function AgentAvatarStack({
   size = 24,
   interactive = false,
 }: {
-  agents: { id: string; name: string; avatar?: string | null; running?: boolean }[];
+  agents: { id: string; name: string; avatar?: string | null; directModelTool?: AgentTool; isDirectModel?: boolean; running?: boolean }[];
   size?: number;
   /** When true, each avatar navigates to the corresponding agent detail page. */
   interactive?: boolean;
@@ -114,13 +131,14 @@ export function AgentAvatarStack({
   return (
     <span className="flex items-center">
       {agents.map((agent, index) => {
-        if (!interactive) {
+        if (!interactive || agent.isDirectModel || agent.directModelTool) {
           return (
             <AgentMark
               key={agent.id}
               agentId={agent.id}
               name={agent.name}
               avatar={agent.avatar}
+              directModelTool={agent.directModelTool}
               size={size}
               expression={agent.running ? "working" : "idle"}
               className={cn("-ml-1.5 first:ml-0 ring-2 ring-surface", agent.running && "is-running")}

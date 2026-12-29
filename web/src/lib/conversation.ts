@@ -3,7 +3,7 @@ import {
   patchJson, positiveInt, postJson, readSseBody, requireWorkspace, triggerBlobDownload, withQuery, workspacePath,
   type ClientConfig, type QueryParams,
 } from "./api";
-import type { RoutingRule } from "./catalog";
+import type { DirectModelInfo, DirectModelInput, RoutingRule } from "./catalog";
 import { loadFileBlob } from "./fileCache";
 import type { MessageBlock, MessageInteraction } from "./richBlocks";
 
@@ -27,7 +27,7 @@ type ParticipantRef = { kind: ParticipantKind; id: string };
 
 export interface TopicOwner extends ParticipantRef { name?: string; avatar?: string; }
 export type TopicDecisionActor = TopicOwner;
-export interface TopicParticipant extends TopicOwner { role: "owner" | "member"; is_bot?: boolean; }
+export interface TopicParticipant extends TopicOwner { role: "owner" | "member"; is_bot?: boolean; is_direct_model?: boolean; }
 export interface SubtopicSummary { id: string; title: string; visibility: TopicVisibility; status: TopicStatus; mode: TopicMode; owner: TopicOwner; running_agents?: string[]; started_at?: string; created_at: string; }
 export interface SubtopicProgress { total: number; todo: number; in_progress: number; awaiting_feedback: number; done: number; cancelled: number; }
 export interface TopicFieldValue { field_id: string; key: string; label: string; field_type: "text" | "number" | "date" | "select"; required?: boolean; options?: string[]; value: unknown; definition_removed?: boolean; updated_at?: string; }
@@ -36,7 +36,7 @@ export interface TopicGroupSnapshot { group_id: string; name: string; prompt?: s
 export interface TopicLastMessage { kind: "user" | "agent" | "system"; author_id: string; author_name?: string; body_format: BodyFormat; excerpt: string; attachments: number; sequence: number; created_at: string; }
 export interface Topic {
   id: string; workspace_id: string; parent_topic_id?: string; title: string; visibility: TopicVisibility; status: TopicStatus; mode: TopicMode;
-  owner: TopicOwner; participants: TopicParticipant[]; project_id?: string; group?: TopicGroupSnapshot; background?: string;
+  owner: TopicOwner; participants: TopicParticipant[]; project_id?: string; group?: TopicGroupSnapshot; direct_model?: DirectModelInfo; background?: string;
   subtopics: SubtopicSummary[]; subtopic_progress?: SubtopicProgress; fields?: TopicFieldValue[]; round?: Round; watermark: number;
   pending_work: number; last_message?: TopicLastMessage; running_agents?: string[]; creator?: TopicOwner; started_at?: string;
   started_by?: string; created_by: string; created_at: string; updated_at: string; pinned_at?: string; archived_at?: string; version: number;
@@ -55,7 +55,7 @@ export interface WorkItem {
   input_watermark: number; origin_user_id: string; state: "pending" | "claimed" | "completed" | "cancelled";
   outcome?: "replied" | "no_reply" | "failed"; created_at: string; claimed_at?: string; completed_at?: string;
 }
-export interface TopicUpdate { title?: string; status?: TopicStatus; mode?: TopicMode; visibility?: TopicVisibility; owner?: ParticipantRef; participants?: ParticipantRef[]; project_id?: string; fields?: Record<string, unknown>; pinned?: boolean; archived?: boolean; }
+export interface TopicUpdate { title?: string; status?: TopicStatus; mode?: TopicMode; visibility?: TopicVisibility; owner?: ParticipantRef; participants?: ParticipantRef[]; project_id?: string; direct_model?: DirectModelInput; fields?: Record<string, unknown>; pinned?: boolean; archived?: boolean; }
 export interface SubmitMessageInteractionResult { interaction: MessageInteraction; message: Message; reply_message?: Message; }
 export interface TopicResourceLink { url: string; title?: string; message_id?: string; }
 export interface TopicResource { kind: TopicResourceKind; created_at: string; file?: MessageAttachment; link?: TopicResourceLink; }
@@ -109,7 +109,7 @@ export interface Operation {
 
 // Topic, message, run, operation, and file APIs
 interface MessageWrite { body_format: BodyFormat; body?: string; blocks?: MessageBlock[]; mentions?: string[]; attachment_ids?: string[]; client_message_id?: string; reply_to_message_id?: string; delivery_mode?: MessageDeliveryMode; }
-interface TopicWrite { title?: string; visibility: TopicVisibility; mode: TopicMode; owner?: ParticipantRef; participants?: ParticipantRef[]; project_id?: string; group_id?: string; first_message: Omit<MessageWrite, "blocks" | "delivery_mode">; fields?: Record<string, unknown>; }
+interface TopicWrite { title?: string; visibility: TopicVisibility; mode: TopicMode; owner?: ParticipantRef; participants?: ParticipantRef[]; project_id?: string; group_id?: string; direct_model?: DirectModelInput; first_message: Omit<MessageWrite, "blocks" | "delivery_mode">; fields?: Record<string, unknown>; }
 
 const cfgPath = (c: ClientConfig, suffix: string, q?: QueryParams) => workspacePath(requireWorkspace(c), withQuery(suffix, q));
 const tPath = (c: ClientConfig, id: string, suffix = "", q?: QueryParams) => cfgPath(c, `/topics/${encodeSegment(id)}${suffix}`, q);

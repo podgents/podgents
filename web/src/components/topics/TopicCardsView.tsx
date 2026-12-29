@@ -40,7 +40,7 @@ export type { TopicCardsViewProps };
 export function TopicCardsView(props: TopicCardsViewProps) {
   const {
     topics, loading, failure, hasMore, loadingMore, onLoadMore, onReload, config, stream,
-    currentUserId, agents, members, machines, groups, projects, projectName, canManage,
+    currentUserId, agents, members, machines, directModels = null, directModelsLoading = false, modelService = null, groups, projects, projectName, canManage,
     filters, onFiltersChange, onLayoutChange, onOpenPlaza, highlightedTopicId, creating,
     onOpenNew, onCloseNew, onCreatedTopic, onOpenRun, onSetPinned, onSetArchived,
     onPreviewAttachment, onDownloadAttachment, sizeScope, skipEntrance = false,
@@ -336,6 +336,10 @@ export function TopicCardsView(props: TopicCardsViewProps) {
         currentUserId={currentUserId}
         agents={agents}
         members={members}
+        machines={machines}
+        directModels={directModels}
+        directModelsLoading={directModelsLoading}
+        modelService={modelService}
         groups={groups}
         projects={projects}
         onClose={onCloseNew}

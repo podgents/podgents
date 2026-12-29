@@ -47,7 +47,7 @@ func (s *Service) Enable(ctx context.Context, workspaceID, agentID string, actor
 		if err := tx.QueryRow(ctx, `
 			SELECT name, visibility, created_by::text, enabled, archived_at
 			FROM agents
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+			WHERE workspace_id = $1 AND id = $2 AND kind = 'standard' AND deleted_at IS NULL
 			FOR UPDATE`, workspaceID, agentID).Scan(&agentName, &visibility, &createdBy, &agentEnabled, &archivedAt); err != nil {
 			if sqlkit.IsNotFound(err) {
 				return notFound("agent")
@@ -252,7 +252,7 @@ func (s *Service) UpdateConfig(ctx context.Context, workspaceID, agentID string,
 	err = s.withAPITx(ctx, func(tx pgx.Tx) error {
 		agentVisibility, err := sqlkit.QueryScalar[string](ctx, tx, `
 			SELECT visibility FROM agents
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+			WHERE workspace_id = $1 AND id = $2 AND kind = 'standard' AND deleted_at IS NULL
 			FOR SHARE`, workspaceID, agentID)
 		if err != nil {
 			if sqlkit.IsNotFound(err) {

@@ -113,7 +113,19 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		}
 	}
 
-	if topic.Mode == "free" && !automation {
+	directModelAutoTriggered := false
+	if topic.DirectModelAgentID != "" && !automation && msg.AuthorKind == "user" && !agentMentioned && len(participants) == 1 {
+		if _, ok := agents[topic.DirectModelAgentID]; ok {
+			if canRun, err := usable(topic.DirectModelAgentID); err != nil {
+				return nil, err
+			} else if canRun {
+				addHit(topic.DirectModelAgentID, TriggerDirect)
+				directModelAutoTriggered = true
+			}
+		}
+	}
+
+	if topic.Mode == "free" && !automation && !directModelAutoTriggered {
 		candidateIDs := make([]string, 0, len(participants))
 		for _, p := range participants {
 			if !(msg.AuthorKind == "agent" && msg.AuthorID == p.ID) {

@@ -51,6 +51,9 @@ const (
 	RuntimeKindMachine  = "machine"
 	RuntimeKindOfficial = "official"
 	RuntimeKindLocal    = "local"
+
+	KindStandard    = "standard"
+	KindDirectModel = "direct_model"
 )
 
 // Agent is the externally visible agent configuration. Sensitive variables expose only
@@ -332,6 +335,7 @@ type variableEntry struct {
 type agentRow struct {
 	ID            string
 	WorkspaceID   string
+	Kind          string
 	Name          string
 	Description   string
 	RuntimeKind   string

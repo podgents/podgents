@@ -234,9 +234,12 @@ func participantRoster(participants []promptParticipant, selfName, selfAgentID s
 		}
 		kind := "人"
 		if item.Kind == "agent" {
-			if item.IsBot {
+			switch {
+			case item.IsDirectModel:
+				kind = "模型"
+			case item.IsBot:
 				kind = "Bot"
-			} else {
+			default:
 				kind = "智能体"
 			}
 		}
@@ -278,7 +281,7 @@ func countAgentParticipants(participants []promptParticipant) int {
 
 func respondingGuidelines(mode, trigger string, agentCount int) string {
 	var builder strings.Builder
-	if mode == "directed" {
+	if mode == "directed" || trigger == "direct" {
 		switch trigger {
 		case "group_first":
 			builder.WriteString("- 这个话题的首条消息默认交给你，按工作群约定处理。\n")
@@ -291,7 +294,7 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		case "start":
 			builder.WriteString("- 子话题创建者启动了讨论，先读启动前的内容，再决定如何接手。\n")
 		case "direct":
-			builder.WriteString("- 这项工作明确指派给你，处理它。\n")
+			builder.WriteString("- 对方正在直接与你对话，直接回应即可。\n")
 		default:
 			builder.WriteString("- 上面有人 @ 了你，回答别人问你的问题。\n")
 		}

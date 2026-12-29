@@ -1,5 +1,5 @@
 import type { ClientConfig } from "@/lib/api";
-import type { Agent, Project, WorkGroup } from "@/lib/catalog";
+import type { Agent, DirectModelConfig, ModelService, Project, WorkGroup } from "@/lib/catalog";
 import type { MessageAttachment, SubtopicSummary, Topic } from "@/lib/conversation";
 import type { ApiFailure } from "@/lib/errors";
 import type { Member } from "@/lib/identity";
@@ -30,6 +30,9 @@ export interface TopicCardsViewProps {
   agents: Agent[];
   members: Member[];
   machines: Parameters<typeof describeWorkItems>[3];
+  directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
+  modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
   projectName: (id: string) => string | undefined;

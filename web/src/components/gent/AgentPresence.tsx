@@ -1,6 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
+import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
+import type { AgentTool } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
 import { useReducedMotion } from "@/providers/preferences";
 import { PRESENCE_RULES, type PresenceState } from "@/lib/presence";
@@ -21,6 +23,8 @@ export interface AgentAvatarProps {
   who: GentWho;
   /** Configured agent avatar value; Gent presets animate inline, other sources stay static inside the presence ring. */
   avatar?: string | null;
+  /** Execution tool for direct-model participants; replaces the Gent figure with the runtime brand mark. */
+  directModelTool?: AgentTool;
   size?: number;
   /** Presence state; omitted when there is no run info (avatar only). */
   state?: PresenceState;
@@ -39,6 +43,7 @@ export interface AgentAvatarProps {
 export function AgentAvatar({
   who,
   avatar,
+  directModelTool,
   size = 32,
   state = "idle",
   still = false,
@@ -61,19 +66,29 @@ export function AgentAvatar({
   const tint = resolved.kind === "preset" ? resolved.appearance.tint : AGENT_TINT[who];
 
   const rootStyle: CSSProperties =
-    resolved.kind === "custom"
+    directModelTool || resolved.kind === "custom"
       ? ({ "--s": `${size}px` } as CSSProperties)
       : ({ "--s": `${size}px`, "--tint": tint } as CSSProperties);
 
   return (
     <span
-      className={cn("ava ava-agent", resolved.kind === "custom" && "is-custom", className)}
+      className={cn(
+        "ava ava-agent",
+        (directModelTool || resolved.kind === "custom") && "is-custom",
+        directModelTool && "border border-line bg-surface-2 text-ink-2",
+        className,
+      )}
       style={rootStyle}
       title={`${displayName} · ${t(rule.labelKey)}`}
-      data-avatar-preset={resolved.kind === "preset" ? resolved.preset : undefined}
+      data-avatar-preset={!directModelTool && resolved.kind === "preset" ? resolved.preset : undefined}
     >
       {ring && !motionOff ? <span className={cn("ava-ring", state)} /> : null}
-      {resolved.kind === "custom" ? (
+      {directModelTool ? (
+        <RuntimeLogo
+          tool={directModelTool}
+          className={cn("flex-none", size <= 18 ? "size-2.5" : size <= 22 ? "size-3" : "size-3.5")}
+        />
+      ) : resolved.kind === "custom" ? (
         <EntityAvatar
           value={resolved.value}
           name={displayName}
@@ -112,6 +127,7 @@ export interface AgentPresenceProps {
   who: GentWho;
   /** Configured agent avatar value. */
   avatar?: string | null;
+  directModelTool?: AgentTool;
   state: PresenceState;
   /** Override the avatar name (e.g. show a short id when the event has only agent_id). */
   name?: string;
@@ -130,12 +146,12 @@ export interface AgentPresenceProps {
  * Presence chip (`.pres`).
  * Text comes from the presence-map label_key; thinking also shows typing dots.
  */
-export function AgentPresence({ who, avatar, state, name, detail, onActivate, activateLabel, href, className }: AgentPresenceProps) {
+export function AgentPresence({ who, avatar, directModelTool, state, name, detail, onActivate, activateLabel, href, className }: AgentPresenceProps) {
   const { t } = useI18n();
   const rule = PRESENCE_RULES[state];
   const content = (
     <>
-      <AgentAvatar who={who} avatar={avatar} size={28} state={state} name={name} />
+      <AgentAvatar who={who} avatar={avatar} directModelTool={directModelTool} size={28} state={state} name={name} />
       <span>
         <b>{name ?? FAMILY[who].name}</b>
         <small>

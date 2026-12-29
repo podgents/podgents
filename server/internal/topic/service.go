@@ -60,12 +60,14 @@ type deps struct {
 // Service is the entry point for topics, messages, rounds, and trigger decisions.
 type Service struct {
 	deps
-	fields         *field.Service
-	groups         *GroupService
-	projects       *ProjectService
-	titles         TextGenerator
-	titleTimeout   time.Duration
-	workflowEvents WorkflowEventSink
+	fields             *field.Service
+	groups             *GroupService
+	projects           *ProjectService
+	titles             TextGenerator
+	titleTimeout       time.Duration
+	workflowEvents     WorkflowEventSink
+	directModelCatalog DirectModelCatalog
+	directModels       DirectModelManager
 }
 
 // New builds the topic service.

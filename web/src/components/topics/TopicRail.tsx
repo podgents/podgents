@@ -487,12 +487,17 @@ function TopicRow({
   const running = new Set(topic.running_agents ?? []);
   const agents = topic.participants
     .filter((item) => item.kind === "agent")
-    .map((item) => ({
-      id: item.id,
-      name: item.name ?? "",
-      avatar: item.avatar || agentAvatar?.(item.id),
-      running: running.has(item.id),
-    }))
+    .map((item) => {
+      const isDirectModel = Boolean(item.is_direct_model || topic.direct_model?.agent_id === item.id);
+      return {
+        id: item.id,
+        name: item.name ?? "",
+        avatar: item.avatar || agentAvatar?.(item.id),
+        isDirectModel,
+        directModelTool: isDirectModel ? topic.direct_model?.tool : undefined,
+        running: running.has(item.id),
+      };
+    })
     // Executing agents lead the stack so they are neither covered by nor hidden behind idle ones.
     .sort((a, b) => Number(b.running) - Number(a.running));
   const progress = topic.subtopic_progress;

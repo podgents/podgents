@@ -298,12 +298,13 @@ export const TopicConversationHeader = memo(function TopicConversationHeader({
                   key={participant.id}
                   who={agentWho(participant.id)}
                   avatar={agentEntry.avatar}
+                  directModelTool={agentEntry.directModelTool}
                   name={agentEntry.name}
                   state={entry?.state ?? "idle"}
                   detail={entry?.state === "waiting" ? waitingDetail(participant.id) : undefined}
                   className={participant.id === liveAgentId ? undefined : "is-tight"}
                   onActivate={openRun}
-                  href={openRun ? undefined : (entityHref("agent", participant.id) ?? undefined)}
+                  href={openRun || agentEntry.isDirectModel ? undefined : (entityHref("agent", participant.id) ?? undefined)}
                   activateLabel={t("chat.run.open")}
                 />
               );
