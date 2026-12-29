@@ -100,11 +100,14 @@ func ResolveDirectModel(cfg DirectModelConfig, sel DirectModelSelection) (Resolv
 	}
 
 	thinking := cfg.DefaultThinkingLevel
+	thinkingInherited := thinking != ""
 	if preset != nil && preset.ThinkingLevel != "" {
 		thinking = preset.ThinkingLevel
+		thinkingInherited = false
 	}
 	if sel.ThinkingLevel != nil {
 		thinking = strings.TrimSpace(*sel.ThinkingLevel)
+		thinkingInherited = false
 	}
 	if utf8.RuneCountInString(thinking) > 32 || hasControlChar(thinking) {
 		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
@@ -113,14 +116,18 @@ func ResolveDirectModel(cfg DirectModelConfig, sel DirectModelSelection) (Resolv
 	}
 
 	fastMode := cfg.DefaultFastMode
+	fastInherited := fastMode
 	if preset != nil && preset.FastMode != nil {
 		fastMode = *preset.FastMode
+		fastInherited = false
 	}
 	if sel.FastMode != nil {
 		fastMode = *sel.FastMode
+		fastInherited = false
 	}
 	if runtimeKind == "official" || runtimeKind == "local" {
 		fastMode = false
+		fastInherited = false
 	}
 
 	label := selLabel
@@ -142,14 +149,16 @@ func ResolveDirectModel(cfg DirectModelConfig, sel DirectModelSelection) (Resolv
 	}
 
 	return ResolvedDirectModel{
-		PresetID:      presetID,
-		Label:         label,
-		RuntimeKind:   runtimeKind,
-		MachineID:     machineID,
-		Tool:          tool,
-		Model:         model,
-		ThinkingLevel: thinking,
-		FastMode:      fastMode,
+		PresetID:               presetID,
+		Label:                  label,
+		RuntimeKind:            runtimeKind,
+		MachineID:              machineID,
+		Tool:                   tool,
+		Model:                  model,
+		ThinkingLevel:          thinking,
+		FastMode:               fastMode,
+		ThinkingLevelInherited: thinkingInherited,
+		FastModeInherited:      fastInherited,
 	}, nil
 }
 
@@ -230,9 +239,16 @@ func ResolveDirectModelUpdate(cfg DirectModelConfig, current DirectModelInfo, se
 		})
 	}
 
+	targetChanged := runtimeKind != strings.TrimSpace(current.RuntimeKind) ||
+		machineID != strings.TrimSpace(current.MachineID) ||
+		tool != strings.TrimSpace(current.Tool) ||
+		model != strings.TrimSpace(current.Model)
+
 	thinking := strings.TrimSpace(current.ThinkingLevel)
+	thinkingInherited := targetChanged && thinking != ""
 	if sel.ThinkingLevel != nil {
 		thinking = strings.TrimSpace(*sel.ThinkingLevel)
+		thinkingInherited = false
 	}
 	if utf8.RuneCountInString(thinking) > 32 || hasControlChar(thinking) {
 		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
@@ -241,11 +257,14 @@ func ResolveDirectModelUpdate(cfg DirectModelConfig, current DirectModelInfo, se
 	}
 
 	fastMode := current.FastMode
+	fastInherited := targetChanged && fastMode
 	if sel.FastMode != nil {
 		fastMode = *sel.FastMode
+		fastInherited = false
 	}
 	if runtimeKind == "official" || runtimeKind == "local" {
 		fastMode = false
+		fastInherited = false
 	}
 
 	label := selLabel
@@ -269,13 +288,15 @@ func ResolveDirectModelUpdate(cfg DirectModelConfig, current DirectModelInfo, se
 	}
 
 	return ResolvedDirectModel{
-		PresetID:      current.PresetID,
-		Label:         label,
-		RuntimeKind:   runtimeKind,
-		MachineID:     machineID,
-		Tool:          tool,
-		Model:         model,
-		ThinkingLevel: thinking,
-		FastMode:      fastMode,
+		PresetID:               current.PresetID,
+		Label:                  label,
+		RuntimeKind:            runtimeKind,
+		MachineID:              machineID,
+		Tool:                   tool,
+		Model:                  model,
+		ThinkingLevel:          thinking,
+		FastMode:               fastMode,
+		ThinkingLevelInherited: thinkingInherited,
+		FastModeInherited:      fastInherited,
 	}, nil
 }

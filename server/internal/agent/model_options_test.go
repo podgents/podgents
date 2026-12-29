@@ -6,6 +6,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/machine"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 )
 
 func catalogTool() machine.Tool {
@@ -87,5 +88,45 @@ func TestResolveModelOptionsFollowsCurrentCatalog(t *testing.T) {
 	})
 	if level != "" || tier != "" {
 		t.Fatalf("missing model must fall back: %q/%q", level, tier)
+	}
+}
+
+// TestClampInheritedDirectModelOptions verifies inherited workspace defaults clear unsupported
+// thinking levels and fast mode while preserving supported or explicit options.
+func TestClampInheritedDirectModelOptions(t *testing.T) {
+	tool := catalogTool()
+
+	// Inherited options unsupported by plain-model are cleared.
+	plainSlot := RuntimeSlot{Model: "plain-model", ThinkingLevel: "high", FastMode: true}
+	clampInheritedMachineModelOptions(tool, &plainSlot, true, true)
+	if plainSlot.ThinkingLevel != "" || plainSlot.FastMode {
+		t.Fatalf("unsupported inherited options must be cleared: %+v", plainSlot)
+	}
+
+	// Supported inherited options on gpt-5.6-sol are kept intact.
+	richSlot := RuntimeSlot{Model: "gpt-5.6-sol", ThinkingLevel: "medium", FastMode: true}
+	clampInheritedMachineModelOptions(tool, &richSlot, true, true)
+	if richSlot.ThinkingLevel != "medium" || !richSlot.FastMode {
+		t.Fatalf("supported inherited options must be kept: %+v", richSlot)
+	}
+
+	// Explicit (non-inherited) options are left untouched so validateModelOptions rejects them.
+	explicitSlot := RuntimeSlot{Model: "plain-model", ThinkingLevel: "high", FastMode: true}
+	clampInheritedMachineModelOptions(tool, &explicitSlot, false, false)
+	if explicitSlot.ThinkingLevel != "high" || !explicitSlot.FastMode {
+		t.Fatalf("explicit options must not be silently clamped: %+v", explicitSlot)
+	}
+
+	// Official model thinking support respects reasoning flag and declared levels.
+	nonReasoning := modelcfg.Model{ID: "gpt-4o-mini", Reasoning: false}
+	if officialModelSupportsThinking(nonReasoning, "high") {
+		t.Fatal("non-reasoning model should not support high thinking")
+	}
+	if !officialModelSupportsThinking(nonReasoning, "off") {
+		t.Fatal("non-reasoning model should allow off thinking")
+	}
+	reasoning := modelcfg.Model{ID: "deepseek-r1", Reasoning: true, ThinkingLevels: []string{"low", "high"}}
+	if !officialModelSupportsThinking(reasoning, "high") || officialModelSupportsThinking(reasoning, "xhigh") {
+		t.Fatal("declared thinking_levels mismatch for reasoning model")
 	}
 }

@@ -1,13 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
+import { DirectModelPresetRow } from "@/components/settings/DirectModelPresetRow";
+import { DirectModelToolbarControl } from "@/components/topics/DirectModelToolbarControl";
 import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
 import { buildDirectory } from "@/components/topics/directory";
 import {
+  bundledModelsOf,
   draftFromTopicDirectModel,
+  modelCapabilitiesOf,
+  reconcilePresetPatch,
+  reconcileTopicDraftPatch,
   resolveDirectModelDraft,
+  runtimeCapabilitiesOf,
   slugifyPresetId,
   toDirectModelInput,
 } from "@/components/topics/directModelResolve";
@@ -48,6 +55,10 @@ const MACHINES: Machine[] = [
             thinking_levels: ["low", "medium", "high"],
             default_thinking_level: "medium",
             fast_tier: "fast",
+          },
+          {
+            id: "claude-haiku-3",
+            label: "Claude Haiku 3",
           },
         ],
       },
@@ -191,6 +202,136 @@ describe("directModelResolve", () => {
   it("generates unique preset slugs", () => {
     expect(slugifyPresetId("Claude Opus 4.6", [])).toBe("claude-opus-4-6");
     expect(slugifyPresetId("Claude Opus 4.6", ["claude-opus-4-6"])).toBe("claude-opus-4-6-2");
+  });
+
+  it("derives exact runtime and model capabilities without hardcoded fallbacks", () => {
+    const claudeCaps = runtimeCapabilitiesOf("machine", "m-1", "claude-code", MACHINES, null);
+    expect(claudeCaps.thinkingLevels).toEqual(["low", "medium", "high"]);
+    expect(claudeCaps.supportsFastMode).toBe(true);
+
+    const codexCaps = runtimeCapabilitiesOf("machine", "m-1", "codex", MACHINES, null);
+    expect(codexCaps.thinkingLevels).toEqual(["medium", "high", "xhigh"]);
+    expect(codexCaps.supportsFastMode).toBe(false);
+
+    const haikuCaps = modelCapabilitiesOf("machine", "m-1", "claude-code", "claude-haiku-3", MACHINES, null);
+    expect(haikuCaps.thinkingLevels).toEqual([]);
+    expect(haikuCaps.fastTier).toBe("");
+
+    // Falls back to config.service_models when modelService is unavailable for regular members.
+    const cfgWithService: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      service_models: [
+        { id: "deepseek-r1", name: "DeepSeek R1", reasoning: true, thinking_levels: ["low", "high"] },
+        { id: "gpt-4o-mini", name: "GPT-4o Mini", reasoning: false },
+      ],
+    };
+    expect(bundledModelsOf(cfgWithService, null)).toHaveLength(2);
+    const officialCaps = runtimeCapabilitiesOf("official", "", "pi", MACHINES, null, cfgWithService);
+    expect(officialCaps.thinkingLevels).toEqual(["off", "low", "high"]);
+    expect(officialCaps.supportsFastMode).toBe(false);
+    expect(
+      modelCapabilitiesOf("official", "", "pi", "gpt-4o-mini", MACHINES, null, cfgWithService).thinkingLevels,
+    ).toEqual([]);
+  });
+
+  it("reconciles preset edits when runtime, tool, or model changes", () => {
+    const preset = {
+      id: "opus",
+      label: "Claude Opus 4.6",
+      model: "claude-opus-4-6",
+      thinking_level: "low",
+      fast_mode: true,
+    };
+    // Switching tool to codex clears incompatible model, matching auto-label, thinking, and fast mode.
+    const switchedTool = reconcilePresetPatch(DIRECT_MODELS, preset, { tool: "codex" }, MACHINES, MODEL_SERVICE);
+    expect(switchedTool).toMatchObject({
+      tool: "codex",
+      model: "",
+      label: "",
+      thinking_level: undefined,
+      fast_mode: undefined,
+    });
+
+    // Picking a non-reasoning, non-fast model strips unsupported thinking and fast mode and updates auto-label.
+    const switchedModel = reconcilePresetPatch(
+      DIRECT_MODELS,
+      preset,
+      { model: "claude-haiku-3" },
+      MACHINES,
+      MODEL_SERVICE,
+    );
+    expect(switchedModel).toMatchObject({
+      model: "claude-haiku-3",
+      label: "Claude Haiku 3",
+      thinking_level: undefined,
+      fast_mode: undefined,
+    });
+
+    // Switching runtime to official clears machine, tool, and fast mode.
+    const switchedOfficial = reconcilePresetPatch(
+      DIRECT_MODELS,
+      preset,
+      { runtime_kind: "official" },
+      MACHINES,
+      MODEL_SERVICE,
+    );
+    expect(switchedOfficial).toMatchObject({
+      runtime_kind: "official",
+      machine_id: undefined,
+      tool: undefined,
+      model: "",
+      fast_mode: undefined,
+    });
+  });
+
+  it("reconciles topic runtime overrides and avoids marking clamped defaults as customized", () => {
+    const baseResolved = resolveDirectModelDraft(
+      { ...DIRECT_MODELS, default_fast_mode: true },
+      { preset_id: "opus" },
+      MACHINES,
+      MODEL_SERVICE,
+    )!;
+    // Switching tool to codex auto-picks gpt-5.4, keeps compatible high thinking, and disables fast mode.
+    const patched = reconcileTopicDraftPatch(
+      { ...DIRECT_MODELS, default_fast_mode: true },
+      { preset_id: "opus" },
+      baseResolved,
+      { tool: "codex" },
+      MACHINES,
+      MODEL_SERVICE,
+    );
+    expect(patched).toMatchObject({
+      preset_id: "opus",
+      tool: "codex",
+      model: "gpt-5.4",
+      thinking_level: "high",
+      fast_mode: false,
+    });
+
+    // Clamped inherited default_fast_mode on a non-fast preset does not show as customized.
+    const fastDefaultsConfig: DirectModelConfig = { ...DIRECT_MODELS, default_fast_mode: true };
+    const gptHydrated = draftFromTopicDirectModel(
+      {
+        agent_id: "a-dm-gpt",
+        preset_id: "gpt54",
+        label: "GPT 5.4",
+        runtime_kind: "machine",
+        machine_id: "m-1",
+        tool: "codex",
+        model: "gpt-5.4",
+        thinking_level: "xhigh",
+        fast_mode: false,
+      },
+      fastDefaultsConfig,
+    );
+    const gptResolved = resolveDirectModelDraft(fastDefaultsConfig, gptHydrated, MACHINES, MODEL_SERVICE);
+    expect(gptResolved?.fast_mode).toBe(false);
+    expect(gptResolved?.customized).toBe(false);
+
+    // An invalidated empty model draft resolves in-popover without serializing a mismatched payload.
+    const emptyModelDraft = { runtime_kind: "official" as const, machine_id: "", tool: "pi" as const, model: "" };
+    expect(resolveDirectModelDraft(DIRECT_MODELS, emptyModelDraft, MACHINES, null)?.model).toBe("");
+    expect(toDirectModelInput({ preset_id: "opus", runtime_kind: "official", tool: "pi", model: "" })).toBeUndefined();
   });
 });
 
@@ -457,5 +598,125 @@ describe("Direct model UI flows", () => {
       },
       topic.version,
     );
+  });
+
+  it("renders selectable model pickers and hides unsupported thinking/fast controls in settings rows", () => {
+    const onChange = vi.fn();
+    const view = renderApp(
+      <ul>
+        <DirectModelPresetRow
+          preset={{ id: "opus", label: "Claude Opus 4.6", model: "claude-opus-4-6" }}
+          defaults={DIRECT_MODELS}
+          isDefault
+          expanded
+          machines={MACHINES}
+          modelService={MODEL_SERVICE}
+          officialRuntimeEnabled
+          localRuntimeAvailable={false}
+          onToggleExpand={() => undefined}
+          onSetDefault={() => undefined}
+          onChange={onChange}
+          onRemove={() => undefined}
+        />
+      </ul>,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    // Model field is always a selectable combobox (never a free-text input).
+    const modelCombo = screen.getByRole("combobox", { name: "模型" });
+    expect(modelCombo.textContent).toContain("Claude Opus 4.6");
+    // Both thinking and fast mode appear for claude-opus-4-6 (supports both).
+    expect(screen.getByRole("combobox", { name: "思考等级" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "快速模式" })).toBeTruthy();
+
+    // Re-render with non-reasoning, non-fast claude-haiku-3: both thinking and fast mode hide.
+    view.rerender(
+      <ul>
+        <DirectModelPresetRow
+          preset={{ id: "haiku", label: "Claude Haiku 3", model: "claude-haiku-3" }}
+          defaults={DIRECT_MODELS}
+          isDefault={false}
+          expanded
+          machines={MACHINES}
+          modelService={MODEL_SERVICE}
+          officialRuntimeEnabled
+          localRuntimeAvailable={false}
+          onToggleExpand={() => undefined}
+          onSetDefault={() => undefined}
+          onChange={onChange}
+          onRemove={() => undefined}
+        />
+      </ul>,
+    );
+    expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "快速模式" })).toBeNull();
+
+    // Re-render with codex gpt-5.4: thinking appears, fast mode stays hidden.
+    view.rerender(
+      <ul>
+        <DirectModelPresetRow
+          preset={{ id: "gpt54", label: "GPT 5.4", model: "gpt-5.4", tool: "codex" }}
+          defaults={DIRECT_MODELS}
+          isDefault={false}
+          expanded
+          machines={MACHINES}
+          modelService={MODEL_SERVICE}
+          officialRuntimeEnabled
+          localRuntimeAvailable={false}
+          onToggleExpand={() => undefined}
+          onSetDefault={() => undefined}
+          onChange={onChange}
+          onRemove={() => undefined}
+        />
+      </ul>,
+    );
+    expect(screen.getByRole("combobox", { name: "思考等级" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "快速模式" })).toBeNull();
+  });
+
+  it("links model picker, thinking levels, and fast mode inside DirectModelToolbarControl", async () => {
+    const configWithService: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      models: [
+        ...DIRECT_MODELS.models,
+        { id: "official-plain", label: "GPT-4o Mini", model: "gpt-4o-mini", runtime_kind: "official" },
+      ],
+      service_models: [
+        { id: "official-fast", name: "Official Fast", reasoning: true, thinking_levels: ["low", "high"] },
+        { id: "gpt-4o-mini", name: "GPT-4o Mini", reasoning: false },
+      ],
+    };
+
+    const view = renderApp(
+      <DirectModelToolbarControl
+        config={configWithService}
+        machines={MACHINES}
+        modelService={null}
+        value={{ preset_id: "opus" }}
+        onChange={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "模型运行配置" }));
+    // Model field is a combobox, and Opus displays both thinking and fast mode controls.
+    expect(await screen.findByRole("combobox", { name: "模型" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "思考等级" })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: "快速模式" })).toBeTruthy();
+
+    // Switching to an official non-reasoning preset uses config.service_models even with modelService=null,
+    // and hides both thinking and fast mode.
+    view.rerender(
+      <DirectModelToolbarControl
+        config={configWithService}
+        machines={MACHINES}
+        modelService={null}
+        value={{ preset_id: "official-plain" }}
+        onChange={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("GPT-4o Mini");
+    expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "快速模式" })).toBeNull();
   });
 });

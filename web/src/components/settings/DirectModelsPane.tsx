@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
-import { Monitor, Plus, Save, Server, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Monitor, Plus, RefreshCw, Save, Server, Sparkles } from "lucide-react";
 
 import { TOOL_DEFAULT } from "@/components/agents/ModelPicker";
 import { activeMachines, machineStateKey, usableTools } from "@/components/agents/runtime";
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import {
+  modelCapabilitiesOf,
+  resolvePresetRuntime,
+  runtimeCapabilitiesOf,
   slugifyPresetId,
-  thinkingLevelsForRuntime,
 } from "@/components/topics/directModelResolve";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +21,7 @@ import { useToast } from "@/components/ui/toast";
 import { useMachines, useModelService } from "@/hooks/useCatalog";
 import { useMeta } from "@/hooks/useControlPlane";
 import { MIN_ACTION_MS, useMinimumVisible } from "@/hooks/useMinimumVisible";
+import { useToolProbe } from "@/hooks/useToolProbe";
 import {
   TOOL_META,
   getDirectModels,
@@ -27,7 +30,9 @@ import {
   type AgentTool,
   type DirectModelConfig,
   type DirectModelPreset,
+  type WorkspaceModel,
 } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
 import { localRuntimeBridge } from "@/lib/desktop";
 import { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -59,9 +64,12 @@ export function DirectModelsPane() {
   const [fastMode, setFastMode] = useState(false);
   const [defaultModelId, setDefaultModelId] = useState("");
   const [models, setModels] = useState<DirectModelPreset[]>([]);
+  const [serviceModels, setServiceModels] = useState<WorkspaceModel[] | undefined>(undefined);
+  const [hasSavedConfig, setHasSavedConfig] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
+  const touchedRef = useRef(false);
 
   const savingVisible = useMinimumVisible(saving, MIN_ACTION_MS);
 
@@ -73,11 +81,14 @@ export function DirectModelsPane() {
     setFastMode(Boolean(cfg.default_fast_mode));
     setDefaultModelId(cfg.default_model_id ?? "");
     setModels(cfg.models ?? []);
+    setServiceModels(cfg.service_models);
+    setHasSavedConfig(Boolean(cfg.updated_at));
   };
 
   useEffect(() => {
     if (!workspaceId || !session.config.token) return;
     const controller = new AbortController();
+    touchedRef.current = false;
     setLoading(true);
     setLoadFailure(null);
     getDirectModels(session.config, workspaceId, controller.signal)
@@ -94,15 +105,45 @@ export function DirectModelsPane() {
     return () => controller.abort();
   }, [workspaceId, session.config.token, session.config.baseUrl]);
 
+  // Preselect the first online machine and usable tool on a fresh workspace so models are pickable right away.
+  useEffect(() => {
+    if (loading || hasSavedConfig || touchedRef.current || runtimeKind !== "machine" || machineId) return;
+    const candidate = machines.find((item) => item.daemon_state === "online") ?? machines[0];
+    if (!candidate) return;
+    setMachineId(candidate.id);
+    const firstTool = usableTools(candidate)[0]?.tool ?? "";
+    if (firstTool) setTool(firstTool);
+  }, [loading, hasSavedConfig, runtimeKind, machineId, machines]);
+
   const selectedMachine = machines.find((item) => item.id === machineId);
   const toolOptions = usableTools(selectedMachine);
-  const thinkingOptions = thinkingLevelsForRuntime(
+  const probe = useToolProbe(
+    session.config,
+    runtimeKind === "machine" ? machineId : "",
+    selectedMachine?.tools_probed_at,
+    machinesState.reload,
+  );
+  const defaultCaps = runtimeCapabilitiesOf(
     runtimeKind,
     machineId,
     (tool || undefined) as AgentTool | undefined,
     machines,
     modelServiceState.data,
+    { service_models: serviceModels },
   );
+
+  const reconcileDefaultsForTarget = (nextKind: AgentRuntimeKind, nextMachineId: string, nextTool: AgentTool | "") => {
+    const caps = runtimeCapabilitiesOf(
+      nextKind,
+      nextMachineId,
+      (nextTool || undefined) as AgentTool | undefined,
+      machines,
+      modelServiceState.data,
+      { service_models: serviceModels },
+    );
+    setThinkingLevel((current) => (current && caps.thinkingLevels.includes(current) ? current : ""));
+    if (!caps.supportsFastMode) setFastMode(false);
+  };
 
   const runtimeOptions = [
     ...(localRuntimeAvailable || runtimeKind === "local"
@@ -143,43 +184,59 @@ export function DirectModelsPane() {
   ];
 
   const handleRuntimeKindChange = (next: AgentRuntimeKind) => {
+    touchedRef.current = true;
     setRuntimeKind(next);
     if (next === "official" || next === "local") {
       setMachineId("");
       setTool("pi");
+      reconcileDefaultsForTarget(next, "", "pi");
     } else {
-      const nextMachine = machines.find((item) => item.id === machineId) ?? machines[0];
-      setMachineId(nextMachine?.id ?? "");
+      const nextMachine =
+        machines.find((item) => item.id === machineId) ??
+        machines.find((item) => item.daemon_state === "online") ??
+        machines[0];
+      const nextMachineId = nextMachine?.id ?? "";
       const nextTools = usableTools(nextMachine);
-      setTool((current) =>
-        nextTools.some((item) => item.tool === current) ? current : (nextTools[0]?.tool ?? ""),
-      );
+      const nextTool = nextTools.some((item) => item.tool === tool) ? tool : (nextTools[0]?.tool ?? "");
+      setMachineId(nextMachineId);
+      setTool(nextTool);
+      reconcileDefaultsForTarget(next, nextMachineId, nextTool);
     }
   };
 
   const handleMachineChange = (nextId: string) => {
+    touchedRef.current = true;
     setMachineId(nextId);
     if (runtimeKind !== "machine") return;
     const nextMachine = machines.find((item) => item.id === nextId);
     const nextTools = usableTools(nextMachine);
-    if (!nextTools.some((item) => item.tool === tool)) {
-      setTool(nextTools[0]?.tool ?? "");
-    }
+    const nextTool = nextTools.some((item) => item.tool === tool) ? tool : (nextTools[0]?.tool ?? "");
+    setTool(nextTool);
+    reconcileDefaultsForTarget(runtimeKind, nextId, nextTool);
+  };
+
+  const handleToolChange = (nextTool: AgentTool) => {
+    touchedRef.current = true;
+    setTool(nextTool);
+    reconcileDefaultsForTarget(runtimeKind, machineId, nextTool);
   };
 
   const addModel = () => {
     if (models.length >= MAX_DIRECT_MODELS) return;
+    touchedRef.current = true;
     const id = slugifyPresetId("model", models.map((item) => item.id));
     setModels((current) => [...current, { id, label: "", model: "" }]);
   };
 
   const updatePreset = (index: number, patch: Partial<DirectModelPreset>) => {
+    touchedRef.current = true;
     setModels((current) =>
       current.map((item, pos) => (pos === index ? { ...item, ...patch } : item)),
     );
   };
 
   const removePreset = (index: number) => {
+    touchedRef.current = true;
     setModels((current) => {
       const removed = current[index];
       const next = current.filter((_, pos) => pos !== index);
@@ -188,6 +245,15 @@ export function DirectModelsPane() {
       }
       return next;
     });
+  };
+
+  const defaults = {
+    default_runtime_kind: runtimeKind,
+    default_machine_id: runtimeKind === "machine" ? (machineId || undefined) : undefined,
+    default_tool: runtimeKind === "machine" ? ((tool || undefined) as AgentTool | undefined) : ("pi" as AgentTool),
+    default_thinking_level: defaultCaps.thinkingLevels.includes(thinkingLevel) ? thinkingLevel : undefined,
+    default_fast_mode: defaultCaps.supportsFastMode ? fastMode : false,
+    service_models: serviceModels,
   };
 
   const save = async () => {
@@ -209,20 +275,42 @@ export function DirectModelsPane() {
             : slugifyPresetId(label || model, usedIds);
         usedIds.add(nextId);
         idRemap.set(item.id, nextId);
+
+        const resolved = resolvePresetRuntime(defaults, item);
+        const caps = modelCapabilitiesOf(
+          resolved.runtime_kind,
+          resolved.machine_id,
+          resolved.tool,
+          model,
+          machines,
+          modelServiceState.data,
+          defaults,
+        );
+        const validThinking =
+          item.thinking_level && (!caps.option || caps.thinkingLevels.includes(item.thinking_level))
+            ? item.thinking_level
+            : undefined;
+        const validFast =
+          item.fast_mode !== undefined && resolved.runtime_kind === "machine" && (!caps.option || Boolean(caps.fastTier))
+            ? item.fast_mode
+            : undefined;
+
         cleaned.push({
           ...item,
           id: nextId,
           label,
           model,
+          thinking_level: validThinking,
+          fast_mode: validFast,
         });
       }
       const mappedDefault = idRemap.get(defaultModelId) ?? (usedIds.has(defaultModelId) ? defaultModelId : "");
       const saved = await saveDirectModels(session.config, workspaceId, {
-        default_runtime_kind: runtimeKind,
-        default_machine_id: runtimeKind === "machine" ? (machineId || undefined) : undefined,
-        default_tool: runtimeKind === "machine" ? ((tool || undefined) as AgentTool | undefined) : "pi",
-        default_thinking_level: thinkingLevel || undefined,
-        default_fast_mode: fastMode,
+        default_runtime_kind: defaults.default_runtime_kind,
+        default_machine_id: defaults.default_machine_id,
+        default_tool: defaults.default_tool,
+        default_thinking_level: defaults.default_thinking_level,
+        default_fast_mode: defaults.default_fast_mode,
         default_model_id: mappedDefault || cleaned[0]?.id || undefined,
         models: cleaned,
       });
@@ -239,13 +327,23 @@ export function DirectModelsPane() {
     return <ErrorNotice failure={loadFailure} />;
   }
 
-  const defaults = {
-    default_runtime_kind: runtimeKind,
-    default_machine_id: machineId || undefined,
-    default_tool: (tool || undefined) as AgentTool | undefined,
-    default_thinking_level: thinkingLevel || undefined,
-    default_fast_mode: fastMode,
-  };
+  const refreshModelsBtn =
+    runtimeKind === "machine" && machineId ? (
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-label={t("agent.field.modelRefresh")}
+        title={t("agent.field.modelRefresh")}
+        disabled={loading || probe.probing}
+        onClick={() => void probe.probe()}
+        className="-my-0.5 text-ink-3 hover:text-ink"
+      >
+        <RefreshCw className={cn("ic h-3.5 w-3.5", probe.probing && "animate-spin")} aria-hidden="true" />
+      </Button>
+    ) : undefined;
+
+  const showThinking = defaultCaps.thinkingLevels.length > 0;
+  const showFast = defaultCaps.supportsFastMode;
 
   return (
     <div className="flex flex-col gap-4">
@@ -289,11 +387,11 @@ export function DirectModelsPane() {
                 </Select>
               </FormField>
 
-              <FormField label={t("agent.field.tool")} htmlFor="dm-default-tool">
+              <FormField label={t("agent.field.tool")} htmlFor="dm-default-tool" aside={refreshModelsBtn}>
                 <Select
                   value={tool}
                   disabled={loading || !selectedMachine || toolOptions.length === 0}
-                  onValueChange={(next) => setTool(next as AgentTool)}
+                  onValueChange={(next) => handleToolChange(next as AgentTool)}
                 >
                   <SelectTrigger id="dm-default-tool">
                     <SelectValue placeholder={t("agent.field.toolUnavailable")} />
@@ -313,40 +411,52 @@ export function DirectModelsPane() {
             </div>
           ) : null}
 
-          <div className="grid items-end gap-4 desk:grid-cols-2">
-            <FormField label={t("agent.field.thinking")} htmlFor="dm-default-thinking">
-              <Select
-                value={thinkingLevel || TOOL_DEFAULT}
-                disabled={loading}
-                onValueChange={(next) => setThinkingLevel(next === TOOL_DEFAULT ? "" : next)}
-              >
-                <SelectTrigger id="dm-default-thinking">
-                  <SelectValue placeholder={t("agent.field.thinkingDefault")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={TOOL_DEFAULT}>{t("agent.field.thinkingDefault")}</SelectItem>
-                    {thinkingOptions.map((level) => (
-                      <SelectItem key={level} value={level}>
-                        {level}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </FormField>
+          {showThinking || showFast ? (
+            <div className="grid items-end gap-4 desk:grid-cols-2">
+              {showThinking ? (
+                <FormField label={t("agent.field.thinking")} htmlFor="dm-default-thinking">
+                  <Select
+                    value={thinkingLevel || TOOL_DEFAULT}
+                    disabled={loading}
+                    onValueChange={(next) => {
+                      touchedRef.current = true;
+                      setThinkingLevel(next === TOOL_DEFAULT ? "" : next);
+                    }}
+                  >
+                    <SelectTrigger id="dm-default-thinking">
+                      <SelectValue placeholder={t("agent.field.thinkingDefault")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value={TOOL_DEFAULT}>{t("agent.field.thinkingDefault")}</SelectItem>
+                        {defaultCaps.thinkingLevels.map((level) => (
+                          <SelectItem key={level} value={level}>
+                            {level}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </FormField>
+              ) : null}
 
-            <div className="flex h-9 items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3">
-              <span className="text-small text-ink-2">{t("agent.field.fastMode")}</span>
-              <Switch
-                id="dm-default-fast"
-                checked={fastMode}
-                disabled={loading}
-                aria-label={t("agent.field.fastMode")}
-                onCheckedChange={setFastMode}
-              />
+              {showFast ? (
+                <div className="flex h-9 items-center justify-between gap-3 rounded-[10px] border border-line bg-surface-2 px-3">
+                  <span className="text-small text-ink-2">{t("agent.field.fastMode")}</span>
+                  <Switch
+                    id="dm-default-fast"
+                    checked={fastMode}
+                    disabled={loading}
+                    aria-label={t("agent.field.fastMode")}
+                    onCheckedChange={(checked) => {
+                      touchedRef.current = true;
+                      setFastMode(checked);
+                    }}
+                  />
+                </div>
+              ) : null}
             </div>
-          </div>
+          ) : null}
         </CardContent>
       </Card>
 
@@ -371,11 +481,11 @@ export function DirectModelsPane() {
             <div className="flex flex-col gap-2 desk:gap-1">
               <div
                 aria-hidden="true"
-                className="hidden grid-cols-[2rem_minmax(0,1fr)_minmax(0,1.25fr)_minmax(8.5rem,11rem)_1.75rem] items-center gap-2.5 px-1 pb-1 text-tiny text-ink-3 desk:grid"
+                className="hidden grid-cols-[2rem_minmax(0,1.25fr)_minmax(0,1fr)_minmax(8.5rem,11rem)_1.75rem] items-center gap-2.5 px-1 pb-1 text-tiny text-ink-3 desk:grid"
               >
                 <span className="text-center">{t("settings.directModels.defaultBadge")}</span>
-                <span>{t("settings.directModels.label")}</span>
                 <span>{t("settings.directModels.model")}</span>
+                <span>{t("settings.directModels.label")}</span>
                 <span>{t("settings.directModels.runtime")}</span>
                 <span />
               </div>

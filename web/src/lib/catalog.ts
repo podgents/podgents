@@ -52,8 +52,8 @@ export interface ModelServiceSummary { configured: boolean; api?: ModelServiceAP
 export interface ModelService { base_url: string; api: ModelServiceAPI; models: WorkspaceModel[]; default_model: string; api_key_configured: boolean; updated_at?: string; }
 export interface ModelServiceWrite extends Pick<ModelService, "base_url" | "api" | "models"> { default_model?: string; api_key?: string; }
 export interface DirectModelPreset { id: string; label: string; model: string; runtime_kind?: AgentRuntimeKind; machine_id?: string; tool?: AgentTool; thinking_level?: string; fast_mode?: boolean; }
-export interface DirectModelConfig { default_runtime_kind: AgentRuntimeKind; default_machine_id?: string; default_tool?: AgentTool; default_thinking_level?: string; default_fast_mode: boolean; default_model_id?: string; models: DirectModelPreset[]; updated_at?: string; }
-export type DirectModelConfigWrite = Omit<DirectModelConfig, "updated_at">;
+export interface DirectModelConfig { default_runtime_kind: AgentRuntimeKind; default_machine_id?: string; default_tool?: AgentTool; default_thinking_level?: string; default_fast_mode: boolean; default_model_id?: string; models: DirectModelPreset[]; service_models?: WorkspaceModel[]; updated_at?: string; }
+export type DirectModelConfigWrite = Omit<DirectModelConfig, "updated_at" | "service_models">;
 export interface DirectModelInput { preset_id?: string; runtime_kind?: AgentRuntimeKind; machine_id?: string; tool?: AgentTool; model?: string; thinking_level?: string; fast_mode?: boolean; }
 export interface DirectModelInfo { agent_id: string; preset_id?: string; label: string; runtime_kind: AgentRuntimeKind; machine_id?: string; tool: AgentTool; model: string; thinking_level?: string; fast_mode: boolean; }
 export interface ModelQuotaOverride { user_id: string; token_limit: number; }

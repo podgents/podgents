@@ -25,6 +25,8 @@ export function ModelPicker({
   id,
   className,
   ariaLabel,
+  allowDefault = true,
+  placeholder,
 }: {
   models: ModelOption[];
   value: string;
@@ -33,12 +35,17 @@ export function ModelPicker({
   id?: string;
   className?: string;
   ariaLabel?: string;
+  /** When false, hides the empty "tool default" choice and requires selecting a reported model. */
+  allowDefault?: boolean;
+  placeholder?: string;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const selected = models.find((model) => model.id === value);
   const label = selected ? (selected.label ?? selected.id) : value;
   const stale = Boolean(value) && !selected;
+  const emptyDisabled = !allowDefault && models.length === 0 && !stale;
+  const fallbackLabel = allowDefault ? t("agent.field.modelDefault") : (placeholder ?? t("agent.field.modelEmpty"));
 
   const select = (next: string) => {
     onChange(next === TOOL_DEFAULT ? "" : next);
@@ -54,7 +61,7 @@ export function ModelPicker({
           role="combobox"
           aria-expanded={open}
           aria-label={ariaLabel}
-          disabled={disabled}
+          disabled={disabled || emptyDisabled}
           className={cn(
             "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-[10px] border border-line-2 bg-surface px-3",
             "text-left text-base text-ink outline-none transition-[border-color,box-shadow] duration-150",
@@ -64,7 +71,7 @@ export function ModelPicker({
             className,
           )}
         >
-          <span className={cn("truncate", stale && "font-mono text-mini")}>{label || t("agent.field.modelDefault")}</span>
+          <span className={cn("truncate", stale && "font-mono text-mini")}>{label || fallbackLabel}</span>
           <ChevronDown className="ic flex-none text-ink-3" aria-hidden="true" />
         </button>
       </PopoverTrigger>
@@ -79,10 +86,12 @@ export function ModelPicker({
           <CommandList className="max-h-[280px] overflow-y-auto overscroll-contain p-1">
             <CommandEmpty>{t("agent.field.modelEmpty")}</CommandEmpty>
             <CommandGroup>
-              <CommandItem value={TOOL_DEFAULT} onSelect={() => select(TOOL_DEFAULT)} className="justify-between">
-                <span>{t("agent.field.modelDefault")}</span>
-                {!value ? <Check className="ic h-3.5 w-3.5 text-brand-500" aria-hidden="true" /> : null}
-              </CommandItem>
+              {allowDefault ? (
+                <CommandItem value={TOOL_DEFAULT} onSelect={() => select(TOOL_DEFAULT)} className="justify-between">
+                  <span>{t("agent.field.modelDefault")}</span>
+                  {!value ? <Check className="ic h-3.5 w-3.5 text-brand-500" aria-hidden="true" /> : null}
+                </CommandItem>
+              ) : null}
               {stale ? (
                 <CommandItem value={value} onSelect={() => select(value)} className="justify-between font-mono text-mini">
                   <span className="truncate">{value}</span>

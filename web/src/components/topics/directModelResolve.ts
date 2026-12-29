@@ -1,5 +1,6 @@
 import {
   bundledThinkingLevelsOf,
+  compatibleThinkingLevel,
   modelOptionOf,
   modelOptionsOf,
 } from "@/components/agents/modelOptions";
@@ -15,10 +16,8 @@ import {
   type Machine,
   type ModelOption,
   type ModelService,
+  type WorkspaceModel,
 } from "@/lib/catalog";
-
-/** Standard thinking levels offered as a fallback when no model catalog reports explicit options. */
-export const FALLBACK_THINKING_LEVELS = ["low", "medium", "high", "xhigh"];
 
 export interface DirectModelDraft {
   preset_id?: string;
@@ -28,6 +27,19 @@ export interface DirectModelDraft {
   model?: string;
   thinking_level?: string;
   fast_mode?: boolean;
+}
+
+export interface ModelCapabilities {
+  option?: ModelOption;
+  thinkingLevels: string[];
+  defaultThinkingLevel: string;
+  fastTier: string;
+}
+
+export interface RuntimeCapabilities {
+  models: ModelOption[];
+  thinkingLevels: string[];
+  supportsFastMode: boolean;
 }
 
 export interface ResolvedDirectModelView {
@@ -46,16 +58,26 @@ export interface ResolvedDirectModelView {
   customized: boolean;
 }
 
-/** Returns selectable models for a given runtime target. */
+/** Returns bundled-Pi workspace models from either full modelService or direct-models response. */
+export function bundledModelsOf(
+  config: Pick<DirectModelConfig, "service_models"> | null | undefined,
+  modelService: ModelService | null | undefined,
+): WorkspaceModel[] {
+  if (modelService?.models?.length) return modelService.models;
+  return config?.service_models ?? [];
+}
+
+/** Returns selectable models reported by a given runtime target. */
 export function modelsForRuntime(
   runtimeKind: AgentRuntimeKind,
   machineId: string,
   tool: AgentTool | undefined,
   machines: Machine[] | null | undefined,
   modelService: ModelService | null | undefined,
+  config?: Pick<DirectModelConfig, "service_models"> | null,
 ): ModelOption[] {
   if (runtimeKind === "official" || runtimeKind === "local") {
-    return (modelService?.models ?? []).map((item) => ({
+    return bundledModelsOf(config, modelService).map((item) => ({
       id: item.id,
       label: item.name || item.id,
       thinking_levels: bundledThinkingLevelsOf(item),
@@ -66,47 +88,62 @@ export function modelsForRuntime(
   return modelOptionsOf(machine.tools.find((entry) => entry.tool === tool));
 }
 
-/** Returns valid thinking levels for a specific model on the given runtime target. */
-export function thinkingLevelsForModel(
+/** Returns exact thinking levels and fast-tier support for a specific model on a runtime target. */
+export function modelCapabilitiesOf(
   runtimeKind: AgentRuntimeKind,
   machineId: string,
   tool: AgentTool | undefined,
   modelId: string,
   machines: Machine[] | null | undefined,
   modelService: ModelService | null | undefined,
-): { levels: string[]; fastTier: string } {
+  config?: Pick<DirectModelConfig, "service_models"> | null,
+): ModelCapabilities {
   if (runtimeKind === "official" || runtimeKind === "local") {
-    const wsModel = modelService?.models.find((item) => item.id === modelId);
+    const wsModels = bundledModelsOf(config, modelService);
+    const wsModel = wsModels.find((item) => item.id === modelId);
+    const levels = bundledThinkingLevelsOf(wsModel);
     return {
-      levels: bundledThinkingLevelsOf(wsModel),
+      option: wsModel ? { id: wsModel.id, label: wsModel.name || wsModel.id, thinking_levels: levels } : undefined,
+      thinkingLevels: levels,
+      defaultThinkingLevel: "",
       fastTier: "",
     };
   }
-  const models = modelsForRuntime(runtimeKind, machineId, tool, machines, modelService);
+  const models = modelsForRuntime(runtimeKind, machineId, tool, machines, modelService, config);
   const selected = modelOptionOf(models, modelId);
   return {
-    levels: selected?.thinking_levels ?? [],
+    option: selected,
+    thinkingLevels: selected?.thinking_levels ?? [],
+    defaultThinkingLevel: selected?.default_thinking_level ?? "",
     fastTier: selected?.fast_tier ?? "",
   };
 }
 
-/** Collects thinking level choices for a runtime target when no single model is locked yet. */
-export function thinkingLevelsForRuntime(
+/** Collects models, thinking levels, and fast-mode availability for a runtime target. */
+export function runtimeCapabilitiesOf(
   runtimeKind: AgentRuntimeKind,
   machineId: string,
   tool: AgentTool | undefined,
   machines: Machine[] | null | undefined,
   modelService: ModelService | null | undefined,
-): string[] {
-  const models = modelsForRuntime(runtimeKind, machineId, tool, machines, modelService);
+  config?: Pick<DirectModelConfig, "service_models"> | null,
+): RuntimeCapabilities {
+  const models = modelsForRuntime(runtimeKind, machineId, tool, machines, modelService, config);
   const seen = new Set<string>();
+  let supportsFastMode = false;
   for (const model of models) {
     for (const level of model.thinking_levels ?? []) {
       if (level) seen.add(level);
     }
+    if (runtimeKind === "machine" && model.fast_tier) {
+      supportsFastMode = true;
+    }
   }
-  if (seen.size > 0) return Array.from(seen);
-  return FALLBACK_THINKING_LEVELS;
+  return {
+    models,
+    thinkingLevels: Array.from(seen),
+    supportsFastMode,
+  };
 }
 
 /** Resolves effective runtime settings for a preset row inside workspace settings. */
@@ -123,8 +160,211 @@ export function resolvePresetRuntime(
   const tool: AgentTool =
     runtime_kind === "machine" ? (preset.tool || config.default_tool || "claude-code") : "pi";
   const thinking_level = preset.thinking_level ?? config.default_thinking_level ?? "";
-  const fast_mode = preset.fast_mode !== undefined ? preset.fast_mode : config.default_fast_mode;
+  const fast_mode =
+    runtime_kind === "machine"
+      ? (preset.fast_mode !== undefined ? preset.fast_mode : config.default_fast_mode)
+      : false;
   return { runtime_kind, machine_id, tool, thinking_level, fast_mode };
+}
+
+/** Reconciles cascading preset edits in workspace settings so model, thinking, and fast mode stay valid. */
+export function reconcilePresetPatch(
+  defaults: Pick<
+    DirectModelConfig,
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
+  >,
+  preset: DirectModelPreset,
+  patch: Partial<DirectModelPreset>,
+  machines: Machine[] | null | undefined,
+  modelService: ModelService | null | undefined,
+): Partial<DirectModelPreset> {
+  const prevResolved = resolvePresetRuntime(defaults, preset);
+  const prevModels = modelsForRuntime(
+    prevResolved.runtime_kind,
+    prevResolved.machine_id,
+    prevResolved.tool,
+    machines,
+    modelService,
+    defaults,
+  );
+  const prevOption = modelOptionOf(prevModels, preset.model);
+  const labelMatchedPrevModel =
+    !preset.label.trim() ||
+    preset.label.trim() === preset.model ||
+    Boolean(prevOption?.label && preset.label.trim() === prevOption.label);
+
+  const next: DirectModelPreset = { ...preset, ...patch };
+  const targetChanged =
+    "runtime_kind" in patch || "machine_id" in patch || "tool" in patch;
+
+  const nextKind: AgentRuntimeKind = next.runtime_kind || defaults.default_runtime_kind || "machine";
+  if (nextKind !== "machine") {
+    next.machine_id = undefined;
+    next.tool = undefined;
+    next.fast_mode = undefined;
+  } else if ("machine_id" in patch || "runtime_kind" in patch) {
+    const effMachineId = next.machine_id ?? defaults.default_machine_id ?? "";
+    const effMachine = activeMachines(machines).find((item) => item.id === effMachineId);
+    const nextTools = usableTools(effMachine);
+    const effTool = next.tool || defaults.default_tool || "";
+    if (effMachine && nextTools.length > 0 && !nextTools.some((item) => item.tool === effTool)) {
+      next.tool = nextTools[0]?.tool;
+    }
+  }
+
+  const nextResolved = resolvePresetRuntime(defaults, next);
+  const nextModels = modelsForRuntime(
+    nextResolved.runtime_kind,
+    nextResolved.machine_id,
+    nextResolved.tool,
+    machines,
+    modelService,
+    defaults,
+  );
+
+  if (targetChanged && next.model && !nextModels.some((item) => item.id === next.model)) {
+    next.model = "";
+    if (labelMatchedPrevModel) next.label = "";
+    next.thinking_level = undefined;
+    next.fast_mode = undefined;
+  }
+
+  const nextCaps = modelCapabilitiesOf(
+    nextResolved.runtime_kind,
+    nextResolved.machine_id,
+    nextResolved.tool,
+    next.model,
+    machines,
+    modelService,
+    defaults,
+  );
+
+  if ("model" in patch && next.model && labelMatchedPrevModel) {
+    next.label = nextCaps.option?.label || next.model;
+  }
+
+  if (next.model) {
+    if (next.thinking_level && !nextCaps.thinkingLevels.includes(next.thinking_level)) {
+      next.thinking_level = undefined;
+    }
+    if (nextResolved.runtime_kind !== "machine" || !nextCaps.fastTier) {
+      next.fast_mode = undefined;
+    }
+  } else {
+    const rtCaps = runtimeCapabilitiesOf(
+      nextResolved.runtime_kind,
+      nextResolved.machine_id,
+      nextResolved.tool,
+      machines,
+      modelService,
+      defaults,
+    );
+    if (next.thinking_level && !rtCaps.thinkingLevels.includes(next.thinking_level)) {
+      next.thinking_level = undefined;
+    }
+    if (!rtCaps.supportsFastMode) {
+      next.fast_mode = undefined;
+    }
+  }
+
+  return {
+    label: next.label,
+    model: next.model,
+    runtime_kind: next.runtime_kind,
+    machine_id: next.machine_id,
+    tool: next.tool,
+    thinking_level: next.thinking_level,
+    fast_mode: next.fast_mode,
+  };
+}
+
+/** Reconciles cascading overrides in the composer or active-topic runtime popover. */
+export function reconcileTopicDraftPatch(
+  config: DirectModelConfig | null | undefined,
+  currentDraft: DirectModelDraft | null | undefined,
+  currentResolved: ResolvedDirectModelView,
+  patch: Partial<DirectModelDraft>,
+  machines: Machine[] | null | undefined,
+  modelService: ModelService | null | undefined,
+  currentUserId?: string | null,
+): DirectModelDraft {
+  const activeList = activeMachines(machines);
+  const desktopList = activeList.filter(
+    (item) => item.kind === "desktop" && (!currentUserId || !item.owner_user_id || item.owner_user_id === currentUserId),
+  );
+
+  let nextKind: AgentRuntimeKind = patch.runtime_kind ?? currentResolved.runtime_kind;
+  let nextMachineId: string = patch.machine_id !== undefined ? patch.machine_id : currentResolved.machine_id;
+  let nextTool: AgentTool = patch.tool ?? currentResolved.tool;
+  let nextModel: string = patch.model !== undefined ? patch.model : currentResolved.model;
+  let nextThinking: string = patch.thinking_level !== undefined ? patch.thinking_level : currentResolved.thinking_level;
+  let nextFast: boolean = patch.fast_mode !== undefined ? patch.fast_mode : currentResolved.fast_mode;
+
+  if (patch.runtime_kind && patch.runtime_kind !== currentResolved.runtime_kind) {
+    nextKind = patch.runtime_kind;
+    if (nextKind === "official") {
+      nextMachineId = "";
+      nextTool = "pi";
+    } else if (nextKind === "local") {
+      nextMachineId = desktopList[0]?.id ?? "";
+      nextTool = "pi";
+    } else {
+      const m = activeList.find((item) => item.id === nextMachineId) ?? activeList[0];
+      nextMachineId = m?.id ?? "";
+      nextTool = usableTools(m)[0]?.tool ?? nextTool;
+    }
+  }
+
+  if (patch.machine_id !== undefined && nextKind === "machine") {
+    const m = activeList.find((item) => item.id === nextMachineId);
+    const tools = usableTools(m);
+    if (tools.length > 0 && !tools.some((item) => item.tool === nextTool)) {
+      nextTool = tools[0]!.tool;
+    }
+  }
+
+  const nextModels = modelsForRuntime(nextKind, nextMachineId, nextTool, machines, modelService, config);
+  const targetChanged =
+    Boolean(patch.runtime_kind && patch.runtime_kind !== currentResolved.runtime_kind) ||
+    patch.machine_id !== undefined ||
+    Boolean(patch.tool && patch.tool !== currentResolved.tool);
+
+  if (targetChanged && !nextModels.some((item) => item.id === nextModel)) {
+    nextModel = nextModels[0]?.id ?? "";
+  }
+
+  const nextCaps = modelCapabilitiesOf(nextKind, nextMachineId, nextTool, nextModel, machines, modelService, config);
+  if (targetChanged || patch.model !== undefined) {
+    nextThinking = compatibleThinkingLevel(nextCaps.option, nextThinking);
+    if (!nextThinking && nextCaps.defaultThinkingLevel && patch.model !== undefined) {
+      nextThinking = nextCaps.defaultThinkingLevel;
+    }
+    if (nextKind !== "machine" || !nextCaps.fastTier) {
+      nextFast = false;
+    }
+  } else {
+    if (nextThinking && nextCaps.thinkingLevels.length > 0 && !nextCaps.thinkingLevels.includes(nextThinking)) {
+      nextThinking = "";
+    }
+    if (nextKind !== "machine" || !nextCaps.fastTier) {
+      nextFast = false;
+    }
+  }
+
+  const out: DirectModelDraft = { ...(currentDraft ?? {}) };
+  if (patch.runtime_kind !== undefined) out.runtime_kind = nextKind;
+  if (patch.runtime_kind !== undefined || patch.machine_id !== undefined) out.machine_id = nextMachineId;
+  if (patch.runtime_kind !== undefined || patch.machine_id !== undefined || patch.tool !== undefined) {
+    out.tool = nextTool;
+  }
+  if (targetChanged || patch.model !== undefined) out.model = nextModel;
+  if (targetChanged || patch.model !== undefined || patch.thinking_level !== undefined) {
+    out.thinking_level = nextThinking;
+  }
+  if (targetChanged || patch.model !== undefined || patch.fast_mode !== undefined) {
+    out.fast_mode = nextFast;
+  }
+  return out;
 }
 
 /** Resolves a composer or topic direct-model draft against workspace defaults, machines, and model service. */
@@ -138,7 +378,7 @@ export function resolveDirectModelDraft(
   const preset = draft.preset_id
     ? config?.models.find((item) => item.id === draft.preset_id)
     : undefined;
-  if (!preset && !draft.model) return null;
+  if (!preset && !draft.model && !draft.runtime_kind) return null;
 
   const baseKind: AgentRuntimeKind =
     preset?.runtime_kind || config?.default_runtime_kind || "machine";
@@ -167,34 +407,47 @@ export function resolveDirectModelDraft(
   const baseModel = preset?.model || "";
   const model = draft.model !== undefined ? draft.model : baseModel;
 
-  const baseThinking = preset?.thinking_level ?? config?.default_thinking_level ?? "";
-  const thinking_level = draft.thinking_level !== undefined ? draft.thinking_level : baseThinking;
+  const baseCaps = modelCapabilitiesOf(baseKind, baseMachine, baseTool, baseModel, machines, modelService, config);
+  const rawBaseThinking = preset?.thinking_level ?? config?.default_thinking_level ?? "";
+  const baseThinking =
+    baseCaps.option && rawBaseThinking && !baseCaps.thinkingLevels.includes(rawBaseThinking)
+      ? ""
+      : rawBaseThinking;
+  let thinking_level = draft.thinking_level !== undefined ? draft.thinking_level : baseThinking;
 
-  const baseFast = preset?.fast_mode !== undefined ? preset.fast_mode : Boolean(config?.default_fast_mode);
-  const fast_mode = draft.fast_mode !== undefined ? draft.fast_mode : baseFast;
+  const rawBaseFast = preset?.fast_mode !== undefined ? preset.fast_mode : Boolean(config?.default_fast_mode);
+  const baseFast =
+    baseKind !== "machine" || (baseCaps.option && !baseCaps.fastTier)
+      ? false
+      : rawBaseFast;
+  let fast_mode = draft.fast_mode !== undefined ? draft.fast_mode : baseFast;
 
-  const availableModels = modelsForRuntime(runtime_kind, machine_id, tool, machines, modelService);
-  const { levels, fastTier } = thinkingLevelsForModel(
-    runtime_kind,
-    machine_id,
-    tool,
-    model,
-    machines,
-    modelService,
-  );
-  const matchedOption = modelOptionOf(availableModels, model);
+  const availableModels = modelsForRuntime(runtime_kind, machine_id, tool, machines, modelService, config);
+  const caps = modelCapabilitiesOf(runtime_kind, machine_id, tool, model, machines, modelService, config);
+  if (caps.option) {
+    if (thinking_level && !caps.thinkingLevels.includes(thinking_level)) {
+      thinking_level = "";
+    }
+    if (runtime_kind !== "machine" || !caps.fastTier) {
+      fast_mode = false;
+    }
+  } else if (runtime_kind !== "machine") {
+    fast_mode = false;
+  }
+
   const label =
     draft.model && draft.model !== baseModel
-      ? (matchedOption?.label || draft.model)
-      : (preset?.label || matchedOption?.label || model);
+      ? (caps.option?.label || draft.model)
+      : (preset?.label || caps.option?.label || model);
 
   const customized = Boolean(
-    (draft.runtime_kind && draft.runtime_kind !== baseKind) ||
-      (draft.machine_id !== undefined && draft.machine_id !== baseMachine) ||
-      (draft.tool && draft.tool !== baseTool) ||
-      (draft.model !== undefined && draft.model !== baseModel) ||
-      (draft.thinking_level !== undefined && draft.thinking_level !== baseThinking) ||
-      (draft.fast_mode !== undefined && draft.fast_mode !== baseFast),
+    preset &&
+      (runtime_kind !== baseKind ||
+        machine_id !== baseMachine ||
+        tool !== baseTool ||
+        model !== baseModel ||
+        thinking_level !== baseThinking ||
+        fast_mode !== baseFast),
   );
 
   return {
@@ -208,8 +461,8 @@ export function resolveDirectModelDraft(
     fast_mode,
     machine: machines?.find((item) => item.id === machine_id),
     availableModels,
-    thinkingLevels: levels,
-    fastTier,
+    thinkingLevels: caps.thinkingLevels,
+    fastTier: caps.fastTier,
     customized,
   };
 }
@@ -217,12 +470,13 @@ export function resolveDirectModelDraft(
 /** Converts a UI draft into the minimal DirectModelInput expected by POST/PATCH /topics. */
 export function toDirectModelInput(draft: DirectModelDraft | null | undefined): DirectModelInput | undefined {
   if (!draft) return undefined;
+  if (draft.model !== undefined && !draft.model.trim()) return undefined;
   const input: DirectModelInput = {};
   if (draft.preset_id) input.preset_id = draft.preset_id;
   if (draft.runtime_kind) input.runtime_kind = draft.runtime_kind;
   if (draft.machine_id !== undefined) input.machine_id = draft.machine_id;
   if (draft.tool) input.tool = draft.tool;
-  if (draft.model !== undefined && draft.model.trim()) input.model = draft.model.trim();
+  if (draft.model !== undefined) input.model = draft.model.trim();
   if (draft.thinking_level !== undefined) input.thinking_level = draft.thinking_level;
   if (draft.fast_mode !== undefined) input.fast_mode = draft.fast_mode;
   if (!input.preset_id && !input.model) return undefined;

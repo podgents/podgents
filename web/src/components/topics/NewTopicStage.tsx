@@ -338,7 +338,9 @@ export function NewTopicStage({
     () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
     [directModels, directModel, machines, modelService],
   );
-  const unresolvedDirectModel = Boolean(!group && directModel?.preset_id && !resolvedDirectModel);
+  const unresolvedDirectModel = Boolean(
+    !group && directModel && (!resolvedDirectModel || !resolvedDirectModel.model),
+  );
   const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
 
   const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");

@@ -233,4 +233,65 @@ func TestResolveDirectModelUpdate(t *testing.T) {
 			t.Fatalf("expected explicit fast_mode:false in JSON, got %s", raw)
 		}
 	})
+
+	t.Run("DirectModelConfig marshals service_models only when populated", func(t *testing.T) {
+		emptyRaw, err := json.Marshal(DirectModelConfig{DefaultRuntimeKind: "machine", Models: []DirectModelPreset{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(emptyRaw), `"service_models"`) {
+			t.Fatalf("empty service_models should be omitted: %s", emptyRaw)
+		}
+		populatedRaw, err := json.Marshal(DirectModelConfig{
+			DefaultRuntimeKind: "official",
+			Models:             []DirectModelPreset{},
+			ServiceModels:      []Model{{ID: "deepseek-r1", Name: "DeepSeek R1", Reasoning: true, ThinkingLevels: []string{"low", "high"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(populatedRaw), `"service_models"`) || !strings.Contains(string(populatedRaw), `"deepseek-r1"`) {
+			t.Fatalf("expected service_models in JSON: %s", populatedRaw)
+		}
+	})
+
+	t.Run("tracks inherited vs explicit thinking and fast_mode flags", func(t *testing.T) {
+		inherited, err := ResolveDirectModel(cfg, DirectModelSelection{PresetID: "opus"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !inherited.ThinkingLevelInherited || !inherited.FastModeInherited {
+			t.Fatalf("expected inherited flags true for workspace defaults, got %+v", inherited)
+		}
+
+		explicitPreset, err := ResolveDirectModel(cfg, DirectModelSelection{PresetID: "gpt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if explicitPreset.ThinkingLevelInherited || explicitPreset.FastModeInherited {
+			t.Fatalf("expected explicit preset overrides not inherited, got %+v", explicitPreset)
+		}
+
+		targetChange, err := ResolveDirectModelUpdate(cfg, DirectModelInfo{
+			AgentID: "a-1", PresetID: "opus", Label: "Claude Opus 4.6",
+			RuntimeKind: "machine", MachineID: cfg.DefaultMachineID, Tool: "claude-code",
+			Model: "claude-opus-4-6", ThinkingLevel: "high", FastMode: true,
+		}, DirectModelSelection{Tool: "codex", Model: "gpt-5.4"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !targetChange.ThinkingLevelInherited || !targetChange.FastModeInherited {
+			t.Fatalf("expected carried-over options marked inherited on target switch, got %+v", targetChange)
+		}
+
+		explicitUpdate, err := ResolveDirectModelUpdate(cfg, current, DirectModelSelection{
+			Tool: "codex", Model: "gpt-5.4", FastMode: boolPtr(true), ThinkingLevel: strPtr("xhigh"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if explicitUpdate.ThinkingLevelInherited || explicitUpdate.FastModeInherited {
+			t.Fatalf("expected explicit update overrides not inherited, got %+v", explicitUpdate)
+		}
+	})
 }

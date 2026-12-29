@@ -4,11 +4,12 @@ import { ModelPicker } from "@/components/agents/ModelPicker";
 import { activeMachines, machineStateKey, usableTools } from "@/components/agents/runtime";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import {
+  modelCapabilitiesOf,
   modelsForRuntime,
   presetOverrideSummary,
+  reconcilePresetPatch,
   resolvePresetRuntime,
-  thinkingLevelsForModel,
-  thinkingLevelsForRuntime,
+  runtimeCapabilitiesOf,
 } from "@/components/topics/directModelResolve";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -31,7 +32,7 @@ export interface DirectModelPresetRowProps {
   preset: DirectModelPreset;
   defaults: Pick<
     DirectModelConfig,
-    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode"
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
   >;
   isDefault: boolean;
   expanded: boolean;
@@ -46,7 +47,7 @@ export interface DirectModelPresetRowProps {
   onRemove: () => void;
 }
 
-/** Single model preset row in workspace direct-model settings with inline collapsible runtime overrides. */
+/** Single model preset row in workspace direct-model settings with runtime-linked pickers and overrides. */
 export function DirectModelPresetRow({
   preset,
   defaults,
@@ -73,25 +74,29 @@ export function DirectModelPresetRow({
     resolved.tool,
     machines,
     modelService,
+    defaults,
   );
-  const modelMeta = thinkingLevelsForModel(
+  const modelCaps = modelCapabilitiesOf(
     resolved.runtime_kind,
     resolved.machine_id,
     resolved.tool,
     preset.model,
     machines,
     modelService,
+    defaults,
   );
-  const thinkingOptions =
-    modelMeta.levels.length > 0
-      ? modelMeta.levels
-      : thinkingLevelsForRuntime(
-          resolved.runtime_kind,
-          resolved.machine_id,
-          resolved.tool,
-          machines,
-          modelService,
-        );
+  const runtimeCaps = runtimeCapabilitiesOf(
+    resolved.runtime_kind,
+    resolved.machine_id,
+    resolved.tool,
+    machines,
+    modelService,
+    defaults,
+  );
+  const thinkingOptions = preset.model ? modelCaps.thinkingLevels : runtimeCaps.thinkingLevels;
+  const supportsFastMode =
+    resolved.runtime_kind === "machine" &&
+    (preset.model ? Boolean(modelCaps.fastTier) : runtimeCaps.supportsFastMode);
 
   const hasOverride = Boolean(
     preset.runtime_kind ||
@@ -107,17 +112,12 @@ export function DirectModelPresetRow({
     local: t("agent.runtime.local"),
   });
 
-  const handleModelChange = (nextModel: string) => {
-    const matched = availableModels.find((item) => item.id === nextModel);
-    const patch: Partial<DirectModelPreset> = { model: nextModel };
-    if (!preset.label.trim() && nextModel) {
-      patch.label = matched?.label || nextModel;
-    }
-    onChange(patch);
+  const applyLinked = (patch: Partial<DirectModelPreset>) => {
+    onChange(reconcilePresetPatch(defaults, preset, patch, machines, modelService));
   };
 
   const resetOverrides = () => {
-    onChange({
+    applyLinked({
       runtime_kind: undefined,
       machine_id: undefined,
       tool: undefined,
@@ -128,7 +128,7 @@ export function DirectModelPresetRow({
 
   return (
     <li className="flex flex-col gap-2 rounded-lg border border-line bg-surface-2/40 p-2.5 transition-colors duration-150 desk:rounded-md desk:border-0 desk:bg-transparent desk:p-0">
-      <div className="flex flex-col gap-2 desk:grid desk:grid-cols-[2rem_minmax(0,1fr)_minmax(0,1.25fr)_minmax(8.5rem,11rem)_1.75rem] desk:items-center desk:gap-2.5 desk:rounded-md desk:px-1 desk:py-1 desk:hover:bg-surface-2/70">
+      <div className="flex flex-col gap-2 desk:grid desk:grid-cols-[2rem_minmax(0,1.25fr)_minmax(0,1fr)_minmax(8.5rem,11rem)_1.75rem] desk:items-center desk:gap-2.5 desk:rounded-md desk:px-1 desk:py-1 desk:hover:bg-surface-2/70">
         <button
           type="button"
           disabled={disabled}
@@ -144,6 +144,21 @@ export function DirectModelPresetRow({
           <Star className={cn("size-3.5", isDefault && "fill-current")} aria-hidden="true" />
         </button>
 
+        <ModelPicker
+          models={availableModels}
+          value={preset.model}
+          disabled={disabled}
+          allowDefault={false}
+          placeholder={
+            availableModels.length > 0
+              ? t("settings.directModels.selectModel")
+              : t("settings.directModels.noModelsForRuntime")
+          }
+          ariaLabel={t("settings.directModels.model")}
+          className="h-9 text-mini desk:h-8"
+          onChange={(nextModel) => applyLinked({ model: nextModel })}
+        />
+
         <Input
           value={preset.label}
           maxLength={80}
@@ -153,27 +168,6 @@ export function DirectModelPresetRow({
           className="h-9 min-w-0 text-mini desk:h-8"
           onChange={(event) => onChange({ label: event.target.value })}
         />
-
-        {availableModels.length > 0 ? (
-          <ModelPicker
-            models={availableModels}
-            value={preset.model}
-            disabled={disabled}
-            ariaLabel={t("settings.directModels.model")}
-            className="h-9 text-mini desk:h-8"
-            onChange={handleModelChange}
-          />
-        ) : (
-          <Input
-            value={preset.model}
-            maxLength={120}
-            disabled={disabled}
-            placeholder={t("settings.directModels.modelPlaceholder")}
-            aria-label={t("settings.directModels.model")}
-            className="h-9 min-w-0 font-mono text-mini desk:h-8"
-            onChange={(event) => handleModelChange(event.target.value)}
-          />
-        )}
 
         <div className="flex items-center gap-1.5 desk:contents">
           <button
@@ -213,20 +207,17 @@ export function DirectModelPresetRow({
 
       {expanded ? (
         <div className="flex flex-col gap-2.5 rounded-lg border border-line-soft bg-surface-2/60 p-3 desk:ml-9">
-          <div className="grid grid-cols-2 gap-2.5 desk:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2.5 desk:grid-cols-[repeat(auto-fit,minmax(130px,1fr))]">
             <label className="flex min-w-0 flex-col gap-1">
               <span className="text-micro text-ink-3">{t("agent.field.runtime")}</span>
               <Select
                 value={preset.runtime_kind || INHERIT}
                 disabled={disabled}
-                onValueChange={(next) => {
-                  const kind = next === INHERIT ? undefined : (next as AgentRuntimeKind);
-                  onChange({
-                    runtime_kind: kind,
-                    machine_id: kind && kind !== "machine" ? undefined : preset.machine_id,
-                    tool: kind && kind !== "machine" ? undefined : preset.tool,
-                  });
-                }}
+                onValueChange={(next) =>
+                  applyLinked({
+                    runtime_kind: next === INHERIT ? undefined : (next as AgentRuntimeKind),
+                  })
+                }
               >
                 <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.runtime")}>
                   <SelectValue />
@@ -253,7 +244,7 @@ export function DirectModelPresetRow({
                   value={preset.machine_id || INHERIT}
                   disabled={disabled || machineList.length === 0}
                   onValueChange={(next) =>
-                    onChange({ machine_id: next === INHERIT ? undefined : next })
+                    applyLinked({ machine_id: next === INHERIT ? undefined : next })
                   }
                 >
                   <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.machine")}>
@@ -280,7 +271,7 @@ export function DirectModelPresetRow({
                   value={preset.tool || INHERIT}
                   disabled={disabled || toolOptions.length === 0}
                   onValueChange={(next) =>
-                    onChange({ tool: next === INHERIT ? undefined : (next as AgentTool) })
+                    applyLinked({ tool: next === INHERIT ? undefined : (next as AgentTool) })
                   }
                 >
                   <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.tool")}>
@@ -300,54 +291,58 @@ export function DirectModelPresetRow({
               </label>
             ) : null}
 
-            <label className="flex min-w-0 flex-col gap-1">
-              <span className="text-micro text-ink-3">{t("agent.field.thinking")}</span>
-              <Select
-                value={preset.thinking_level || INHERIT}
-                disabled={disabled}
-                onValueChange={(next) =>
-                  onChange({ thinking_level: next === INHERIT ? undefined : next })
-                }
-              >
-                <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.thinking")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={INHERIT}>{t("settings.directModels.inheritDefault")}</SelectItem>
-                    {thinkingOptions.map((level) => (
-                      <SelectItem key={level} value={level}>
-                        {level}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </label>
+            {thinkingOptions.length > 0 ? (
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="text-micro text-ink-3">{t("agent.field.thinking")}</span>
+                <Select
+                  value={preset.thinking_level || INHERIT}
+                  disabled={disabled}
+                  onValueChange={(next) =>
+                    onChange({ thinking_level: next === INHERIT ? undefined : next })
+                  }
+                >
+                  <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.thinking")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={INHERIT}>{t("settings.directModels.inheritDefault")}</SelectItem>
+                      {thinkingOptions.map((level) => (
+                        <SelectItem key={level} value={level}>
+                          {level}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </label>
+            ) : null}
 
-            <label className="flex min-w-0 flex-col gap-1">
-              <span className="text-micro text-ink-3">{t("agent.field.fastMode")}</span>
-              <Select
-                value={preset.fast_mode === undefined ? INHERIT : preset.fast_mode ? "on" : "off"}
-                disabled={disabled}
-                onValueChange={(next) =>
-                  onChange({
-                    fast_mode: next === INHERIT ? undefined : next === "on",
-                  })
-                }
-              >
-                <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.fastMode")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    <SelectItem value={INHERIT}>{t("settings.directModels.inheritDefault")}</SelectItem>
-                    <SelectItem value="on">{t("settings.directModels.fastOn")}</SelectItem>
-                    <SelectItem value="off">{t("settings.directModels.fastOff")}</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </label>
+            {supportsFastMode ? (
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="text-micro text-ink-3">{t("agent.field.fastMode")}</span>
+                <Select
+                  value={preset.fast_mode === undefined ? INHERIT : preset.fast_mode ? "on" : "off"}
+                  disabled={disabled}
+                  onValueChange={(next) =>
+                    onChange({
+                      fast_mode: next === INHERIT ? undefined : next === "on",
+                    })
+                  }
+                >
+                  <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.fastMode")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectItem value={INHERIT}>{t("settings.directModels.inheritDefault")}</SelectItem>
+                      <SelectItem value="on">{t("settings.directModels.fastOn")}</SelectItem>
+                      <SelectItem value="off">{t("settings.directModels.fastOff")}</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </label>
+            ) : null}
           </div>
 
           {hasOverride ? (
