@@ -306,7 +306,7 @@ export const normalizeBaseUrl = (v: string) => v.trim().replace(/\/+$/, "");
 export const saveRuntimeConfig = (o: ConnectionOverride) => lsSet(OVERRIDE_KEY, JSON.stringify(o));
 export const clearRuntimeConfig = () => lsSet(OVERRIDE_KEY, null);
 export const isSameOriginTarget = (url: string, origin = window.location.origin) => { try { return new URL(url || origin, origin).origin === origin; } catch { return false; } };
-export function useMeta(config: ClientConfig) { const s = useResource<Meta>(`meta|${config.baseUrl}`, (sig) => fetchMeta(config, sig), true, { minVisible: false, networkAware: true }); return { meta: s.failure ? null : s.data, loading: s.loading, failure: s.failure, reload: s.reload }; }
+export function useMeta(config: ClientConfig, enabled = true) { const s = useResource<Meta>(`meta|${config.baseUrl}`, (sig) => fetchMeta(config, sig), enabled, { minVisible: false, networkAware: true }); return { meta: s.failure ? null : s.data, loading: s.loading, failure: s.failure, reload: s.reload }; }
 
 export function useEventStream(config: ClientConfig, enabled = true, options: { stallTimeoutMs?: number | null; trackHeartbeat?: boolean } = {}) {
   const channelKey = enabled ? streamChannelKey(config) : null;

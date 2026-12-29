@@ -10273,6 +10273,9 @@ components:
         models:
           type: array
           items: { $ref: "#/components/schemas/DirectModelPreset" }
+        service_models:
+          type: array
+          items: { $ref: "#/components/schemas/WorkspaceModel" }
         updated_at: { type: string, format: date-time }
     DirectModelConfigWrite:
       type: object

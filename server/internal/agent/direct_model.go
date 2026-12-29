@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/machine"
 	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -258,6 +261,9 @@ func (s *Service) validateDirectModelSlotTx(ctx context.Context, tx pgx.Tx, work
 			return RuntimeSlot{}, RuntimePool{}, err
 		}
 	}
+	if spec.ThinkingLevelInherited || spec.FastModeInherited {
+		s.clampInheritedDirectModelOptionsTx(ctx, tx, workspaceID, &slot, spec.ThinkingLevelInherited, spec.FastModeInherited)
+	}
 	seenIDs := map[string]bool{}
 	normalized, _, err := s.validatePoolSlot(ctx, tx, workspaceID, ownerID, visibility, 0, slot, true, seenIDs, previous)
 	if err != nil {
@@ -269,4 +275,113 @@ func (s *Service) validateDirectModelSlotTx(ctx context.Context, tx pgx.Tx, work
 		Slots:          []RuntimeSlot{normalized},
 	}
 	return normalized, pool, nil
+}
+
+// clampInheritedDirectModelOptionsTx clears workspace-default thinking level or fast mode when
+// inherited by a preset or target model whose runtime catalog does not support them.
+func (s *Service) clampInheritedDirectModelOptionsTx(ctx context.Context, tx pgx.Tx, workspaceID string,
+	slot *RuntimeSlot, thinkingInherited, fastInherited bool) {
+
+	if slot.RuntimeKind == RuntimeKindOfficial || slot.RuntimeKind == RuntimeKindLocal {
+		if fastInherited {
+			slot.FastMode = false
+		}
+		if thinkingInherited && slot.ThinkingLevel != "" && s.models != nil {
+			service, err := s.models.Get(ctx, workspaceID)
+			if err != nil || !service.APIKeyConfigured || len(service.Models) == 0 {
+				return
+			}
+			modelID := slot.Model
+			if modelID == "" {
+				modelID = service.DefaultModel
+			}
+			selected, ok := findModel(service.Models, modelID)
+			if !ok {
+				return
+			}
+			if !officialModelSupportsThinking(selected, slot.ThinkingLevel) {
+				slot.ThinkingLevel = ""
+			}
+		}
+		return
+	}
+
+	if _, err := uuid.Parse(slot.MachineID); err != nil || slot.Tool == "" {
+		return
+	}
+	if legacyBundled, err := s.legacyDesktopPiRun(ctx, tx, workspaceID, slot.MachineID, slot.Tool); err == nil && legacyBundled {
+		if fastInherited {
+			slot.FastMode = false
+		}
+		if thinkingInherited && slot.ThinkingLevel != "" && s.models != nil {
+			service, err := s.models.Get(ctx, workspaceID)
+			if err == nil && service.APIKeyConfigured && len(service.Models) > 0 {
+				modelID := slot.Model
+				if modelID == "" {
+					modelID = service.DefaultModel
+				}
+				if selected, ok := findModel(service.Models, modelID); ok && !officialModelSupportsThinking(selected, slot.ThinkingLevel) {
+					slot.ThinkingLevel = ""
+				}
+			}
+		}
+		return
+	}
+
+	machineTools, err := s.machineTools(ctx, tx, workspaceID, slot.MachineID)
+	if err != nil {
+		return
+	}
+	reported, ok := findTool(machineTools, slot.Tool)
+	if !ok {
+		return
+	}
+	clampInheritedMachineModelOptions(reported, slot, thinkingInherited, fastInherited)
+}
+
+func officialModelSupportsThinking(selected modelcfg.Model, level string) bool {
+	if level == "" {
+		return true
+	}
+	if level != "off" && !selected.Reasoning {
+		return false
+	}
+	if len(selected.ThinkingLevels) > 0 {
+		return level == "off" || slices.Contains(selected.ThinkingLevels, level)
+	}
+	return officialThinkingLevels[level]
+}
+
+func clampInheritedMachineModelOptions(tool machine.Tool, slot *RuntimeSlot, thinkingInherited, fastInherited bool) {
+	if slot.Model == "" {
+		if thinkingInherited {
+			slot.ThinkingLevel = ""
+		}
+		if fastInherited {
+			slot.FastMode = false
+		}
+		return
+	}
+	var option *machine.ModelOption
+	for index := range tool.Models {
+		if tool.Models[index].ID == slot.Model {
+			option = &tool.Models[index]
+			break
+		}
+	}
+	if option == nil {
+		if thinkingInherited {
+			slot.ThinkingLevel = ""
+		}
+		if fastInherited {
+			slot.FastMode = false
+		}
+		return
+	}
+	if thinkingInherited && slot.ThinkingLevel != "" && !slices.Contains(option.ThinkingLevels, slot.ThinkingLevel) {
+		slot.ThinkingLevel = ""
+	}
+	if fastInherited && slot.FastMode && option.FastTier == "" {
+		slot.FastMode = false
+	}
 }

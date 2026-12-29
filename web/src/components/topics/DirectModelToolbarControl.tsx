@@ -7,10 +7,10 @@ import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useMeta } from "@/hooks/useControlPlane";
 import {
   TOOL_META,
   type AgentRuntimeKind,
@@ -20,9 +20,12 @@ import {
   type ModelService,
 } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { localRuntimeBridge } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
+import { useOptionalSession } from "@/lib/session";
 import {
-  FALLBACK_THINKING_LEVELS,
+  bundledModelsOf,
+  reconcileTopicDraftPatch,
   resolveDirectModelDraft,
   resolvePresetRuntime,
   type DirectModelDraft,
@@ -39,6 +42,8 @@ export interface DirectModelToolbarControlProps {
   /** Optional commit callback used for mid-topic updates (PATCH /topics/{id}). */
   onCommit?: (next: DirectModelDraft) => void | Promise<void>;
   allowClear?: boolean;
+  /** Whether the local desktop runtime can be selected (requires a private topic in detail mode). */
+  allowLocalRuntime?: boolean;
   variant?: "toolbar" | "detail";
   disabled?: boolean;
   officialRuntimeEnabled?: boolean;
@@ -59,12 +64,26 @@ export function DirectModelToolbarControl({
   onChange,
   onCommit,
   allowClear = true,
+  allowLocalRuntime = true,
   variant = "toolbar",
   disabled = false,
-  officialRuntimeEnabled = true,
-  localRuntimeAvailable = false,
+  officialRuntimeEnabled,
+  localRuntimeAvailable,
 }: DirectModelToolbarControlProps) {
   const { t } = useI18n();
+  const session = useOptionalSession();
+  const metaState = useMeta(
+    session?.config ?? { baseUrl: "" },
+    Boolean(session) && officialRuntimeEnabled === undefined,
+  );
+  const effectiveOfficialEnabled =
+    officialRuntimeEnabled !== undefined
+      ? officialRuntimeEnabled
+      : metaState.meta?.features.official_runtime !== false;
+  const effectiveLocalAvailable =
+    localRuntimeAvailable !== undefined
+      ? localRuntimeAvailable
+      : Boolean(localRuntimeBridge()) && Boolean(session?.can("infra.runtime.local"));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [staged, setStaged] = useState<DirectModelDraft | null>(value);
@@ -113,8 +132,7 @@ export function DirectModelToolbarControl({
   );
   const effectiveMachineList = resolved?.runtime_kind === "local" ? desktopMachinesList : activeMachinesList;
   const effectiveToolList = usableTools(resolved?.machine);
-  const thinkingOptions =
-    resolved && resolved.thinkingLevels.length > 0 ? resolved.thinkingLevels : FALLBACK_THINKING_LEVELS;
+  const hasBundledModels = bundledModelsOf(config, modelService).length > 0;
 
   const applyDraft = (next: DirectModelDraft | null) => {
     if (onCommit && configOpen) {
@@ -144,8 +162,11 @@ export function DirectModelToolbarControl({
   };
 
   const patchOverrides = (patch: Partial<DirectModelDraft>) => {
-    const base = activeDraft ?? {};
-    applyDraft({ ...base, ...patch });
+    if (!resolved) return;
+    if (!allowLocalRuntime && patch.runtime_kind === "local" && resolved.runtime_kind !== "local") return;
+    applyDraft(
+      reconcileTopicDraftPatch(config, activeDraft, resolved, patch, machines, modelService, currentUserId),
+    );
   };
 
   const resetOverrides = () => {
@@ -154,7 +175,7 @@ export function DirectModelToolbarControl({
   };
 
   const commitStaged = async () => {
-    if (!onCommit || !staged || committing) return;
+    if (!onCommit || !staged || !resolved?.model || committing) return;
     setCommitting(true);
     try {
       await onCommit(staged);
@@ -223,24 +244,42 @@ export function DirectModelToolbarControl({
                   </CommandItem>
                 ) : null}
                 {presets.map((preset) => {
-                  const presetMeta = resolvePresetRuntime(
+                  const presetResolved = resolveDirectModelDraft(
+                    config,
+                    { preset_id: preset.id },
+                    machines,
+                    modelService,
+                  );
+                  const fallbackMeta = resolvePresetRuntime(
                     config ?? { default_runtime_kind: "machine", default_fast_mode: false },
                     preset,
                   );
+                  const presetRuntimeKind = presetResolved?.runtime_kind ?? fallbackMeta.runtime_kind;
+                  const presetTool = presetResolved?.tool ?? fallbackMeta.tool;
+                  const presetThinking = presetResolved?.thinking_level ?? "";
                   const active = value?.preset_id === preset.id;
+                  const blockedLocal = !allowLocalRuntime && presetRuntimeKind === "local" && !active;
                   return (
                     <CommandItem
                       key={preset.id}
                       value={preset.id}
-                      keywords={[preset.label, preset.model, presetMeta.tool]}
-                      onSelect={() => void selectPreset(preset.id)}
+                      disabled={blockedLocal}
+                      title={blockedLocal ? t("topic.directModel.localPrivate") : undefined}
+                      keywords={[preset.label, preset.model, presetTool]}
+                      onSelect={() => {
+                        if (!blockedLocal) void selectPreset(preset.id);
+                      }}
                       className="gap-2"
                     >
-                      <RuntimeLogo tool={presetMeta.tool} className="size-3.5 flex-none" />
+                      <RuntimeLogo tool={presetTool} className="size-3.5 flex-none" />
                       <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                      {presetMeta.thinking_level ? (
+                      {blockedLocal ? (
+                        <span className="flex-none text-micro text-ink-4">
+                          {t("topic.directModel.privateOnly")}
+                        </span>
+                      ) : presetThinking ? (
                         <span className="flex-none font-mono text-micro text-ink-4">
-                          {presetMeta.thinking_level}
+                          {presetThinking}
                         </span>
                       ) : null}
                       {active ? <Check className="size-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
@@ -301,25 +340,7 @@ export function DirectModelToolbarControl({
                   <Select
                     value={resolved.runtime_kind}
                     disabled={busy}
-                    onValueChange={(next) => {
-                      const kind = next as AgentRuntimeKind;
-                      const nextMachineId =
-                        kind === "official"
-                          ? ""
-                          : kind === "local"
-                            ? (desktopMachinesList[0]?.id ?? "")
-                            : (activeMachinesList[0]?.id ?? "");
-                      const nextTool: AgentTool =
-                        kind === "machine"
-                          ? (usableTools(activeMachinesList.find((item) => item.id === nextMachineId))[0]?.tool ??
-                            resolved.tool)
-                          : "pi";
-                      patchOverrides({
-                        runtime_kind: kind,
-                        machine_id: nextMachineId,
-                        tool: nextTool,
-                      });
-                    }}
+                    onValueChange={(next) => patchOverrides({ runtime_kind: next as AgentRuntimeKind })}
                   >
                     <SelectTrigger className="h-8 text-mini" aria-label={t("agent.field.runtime")}>
                       <SelectValue />
@@ -327,11 +348,19 @@ export function DirectModelToolbarControl({
                     <SelectContent>
                       <SelectGroup>
                         <SelectItem value="machine">{t("agent.runtime.machine")}</SelectItem>
-                        {officialRuntimeEnabled || resolved.runtime_kind === "official" ? (
+                        {(effectiveOfficialEnabled && hasBundledModels) || resolved.runtime_kind === "official" ? (
                           <SelectItem value="official">{t("agent.runtime.official")}</SelectItem>
                         ) : null}
-                        {localRuntimeAvailable || resolved.runtime_kind === "local" ? (
-                          <SelectItem value="local">{t("agent.runtime.local")}</SelectItem>
+                        {(effectiveLocalAvailable && hasBundledModels) || resolved.runtime_kind === "local" ? (
+                          <SelectItem
+                            value="local"
+                            disabled={!allowLocalRuntime && resolved.runtime_kind !== "local"}
+                            title={!allowLocalRuntime ? t("topic.directModel.localPrivate") : undefined}
+                          >
+                            {!allowLocalRuntime && resolved.runtime_kind !== "local"
+                              ? `${t("agent.runtime.local")} · ${t("topic.directModel.privateOnly")}`
+                              : t("agent.runtime.local")}
+                          </SelectItem>
                         ) : null}
                       </SelectGroup>
                     </SelectContent>
@@ -344,17 +373,7 @@ export function DirectModelToolbarControl({
                     <Select
                       value={resolved.machine_id}
                       disabled={busy || effectiveMachineList.length === 0}
-                      onValueChange={(nextId) => {
-                        const nextMachine = activeMachinesList.find((item) => item.id === nextId);
-                        const nextTools = usableTools(nextMachine);
-                        const keepTool = nextTools.some((item) => item.tool === resolved.tool);
-                        patchOverrides({
-                          machine_id: nextId,
-                          ...(resolved.runtime_kind === "machine" && !keepTool && nextTools[0]
-                            ? { tool: nextTools[0].tool }
-                            : {}),
-                        });
-                      }}
+                      onValueChange={(nextId) => patchOverrides({ machine_id: nextId })}
                     >
                       <SelectTrigger className="h-8 text-mini" aria-label={t("agent.field.machine")}>
                         <SelectValue
@@ -404,55 +423,53 @@ export function DirectModelToolbarControl({
 
                 <div className="grid grid-cols-[60px_minmax(0,1fr)] items-center gap-2">
                   <span className="truncate text-tiny text-ink-3">{t("agent.field.model")}</span>
-                  {resolved.availableModels.length > 0 ? (
-                    <ModelPicker
-                      models={resolved.availableModels}
-                      value={resolved.model}
-                      disabled={busy}
-                      ariaLabel={t("agent.field.model")}
-                      className="h-8 text-mini"
-                      onChange={(nextModel) => {
-                        if (nextModel) patchOverrides({ model: nextModel });
-                      }}
-                    />
-                  ) : (
-                    <Input
-                      value={resolved.model}
-                      maxLength={120}
-                      disabled={busy}
-                      aria-label={t("agent.field.model")}
-                      className="h-8 font-mono text-mini"
-                      onChange={(event) => patchOverrides({ model: event.target.value })}
-                    />
-                  )}
-                </div>
-
-                <div className="grid grid-cols-[60px_minmax(0,1fr)] items-center gap-2">
-                  <span className="truncate text-tiny text-ink-3">{t("agent.field.thinking")}</span>
-                  <Select
-                    value={resolved.thinking_level || TOOL_DEFAULT}
+                  <ModelPicker
+                    models={resolved.availableModels}
+                    value={resolved.model}
                     disabled={busy}
-                    onValueChange={(next) =>
-                      patchOverrides({ thinking_level: next === TOOL_DEFAULT ? "" : next })
+                    allowDefault={false}
+                    allowStale={false}
+                    placeholder={
+                      resolved.availableModels.length > 0
+                        ? t("settings.directModels.selectModel")
+                        : t("settings.directModels.noModelsForRuntime")
                     }
-                  >
-                    <SelectTrigger className="h-8 text-mini" aria-label={t("agent.field.thinking")}>
-                      <SelectValue placeholder={t("agent.field.thinkingDefault")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value={TOOL_DEFAULT}>{t("agent.field.thinkingDefault")}</SelectItem>
-                        {thinkingOptions.map((level) => (
-                          <SelectItem key={level} value={level}>
-                            {level}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
+                    ariaLabel={t("agent.field.model")}
+                    className="h-8 text-mini"
+                    onChange={(nextModel) => {
+                      if (nextModel) patchOverrides({ model: nextModel });
+                    }}
+                  />
                 </div>
 
-                {resolved.fastTier || resolved.fast_mode ? (
+                {resolved.thinkingLevels.length > 0 ? (
+                  <div className="grid grid-cols-[60px_minmax(0,1fr)] items-center gap-2">
+                    <span className="truncate text-tiny text-ink-3">{t("agent.field.thinking")}</span>
+                    <Select
+                      value={resolved.thinking_level || TOOL_DEFAULT}
+                      disabled={busy}
+                      onValueChange={(next) =>
+                        patchOverrides({ thinking_level: next === TOOL_DEFAULT ? "" : next })
+                      }
+                    >
+                      <SelectTrigger className="h-8 text-mini" aria-label={t("agent.field.thinking")}>
+                        <SelectValue placeholder={t("agent.field.thinkingDefault")} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value={TOOL_DEFAULT}>{t("agent.field.thinkingDefault")}</SelectItem>
+                          {resolved.thinkingLevels.map((level) => (
+                            <SelectItem key={level} value={level}>
+                              {level}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                ) : null}
+
+                {resolved.runtime_kind === "machine" && resolved.fastTier ? (
                   <div className="grid grid-cols-[60px_minmax(0,1fr)] items-center gap-2 pt-0.5">
                     <span className="truncate text-tiny text-ink-3">{t("agent.field.fastMode")}</span>
                     <div className="flex justify-end">
@@ -471,7 +488,7 @@ export function DirectModelToolbarControl({
                     type="button"
                     size="sm"
                     variant="primary"
-                    disabled={busy}
+                    disabled={busy || !resolved.model}
                     className="w-full"
                     onClick={() => void commitStaged()}
                   >

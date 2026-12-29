@@ -54,6 +54,7 @@ type DirectModelConfig struct {
 	DefaultFastMode      bool                `json:"default_fast_mode"`
 	DefaultModelID       string              `json:"default_model_id"`
 	Models               []DirectModelPreset `json:"models"`
+	ServiceModels        []Model             `json:"service_models,omitempty"`
 	UpdatedAt            *string             `json:"updated_at,omitempty"`
 }
 
@@ -82,14 +83,16 @@ type DirectModelSelection struct {
 
 // ResolvedDirectModel is the effective execution configuration for a direct-model topic.
 type ResolvedDirectModel struct {
-	PresetID      string
-	Label         string
-	RuntimeKind   string
-	MachineID     string
-	Tool          string
-	Model         string
-	ThinkingLevel string
-	FastMode      bool
+	PresetID               string
+	Label                  string
+	RuntimeKind            string
+	MachineID              string
+	Tool                   string
+	Model                  string
+	ThinkingLevel          string
+	FastMode               bool
+	ThinkingLevelInherited bool
+	FastModeInherited      bool
 }
 
 // DirectModelInfo is the externally visible execution config attached to a direct-model topic.
@@ -123,18 +126,21 @@ func (s *Service) GetDirectModels(ctx context.Context, workspaceID string) (Dire
 		&modelsRaw, &updatedAt,
 	)
 	if sqlkit.IsNotFound(err) {
-		return DirectModelConfig{
+		cfg = DirectModelConfig{
 			DefaultRuntimeKind: "machine",
 			Models:             []DirectModelPreset{},
-		}, nil
-	}
-	if err != nil {
+		}
+	} else if err != nil {
 		return DirectModelConfig{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	} else {
+		cfg.Models = decodeDirectModels(modelsRaw)
+		if updatedAt != nil {
+			formatted := updatedAt.UTC().Format(time.RFC3339)
+			cfg.UpdatedAt = &formatted
+		}
 	}
-	cfg.Models = decodeDirectModels(modelsRaw)
-	if updatedAt != nil {
-		formatted := updatedAt.UTC().Format(time.RFC3339)
-		cfg.UpdatedAt = &formatted
+	if view, svcErr := s.Get(ctx, workspaceID); svcErr == nil && view.APIKeyConfigured && len(view.Models) > 0 {
+		cfg.ServiceModels = view.Models
 	}
 	return cfg, nil
 }

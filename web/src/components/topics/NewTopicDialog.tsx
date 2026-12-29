@@ -263,7 +263,9 @@ export function NewTopicDialog({
     () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
     [directModels, directModel, machines, modelService],
   );
-  const unresolvedDirectModel = Boolean(!groupId && directModel?.preset_id && !resolvedDirectModel);
+  const unresolvedDirectModel = Boolean(
+    !groupId && directModel && (!resolvedDirectModel || !resolvedDirectModel.model),
+  );
   const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
 
   useEffect(() => {
