@@ -318,6 +318,86 @@ describe("Direct model UI flows", () => {
     expect(convMocks.createTopic.mock.calls[0]?.[1]?.direct_model).toBeUndefined();
   });
 
+  it("holds submit while a restored preset is loading and lets user cancel when config fails", async () => {
+    writeNewTopicDefaults(TEST_CONFIG.workspaceId, {
+      visibility: "public",
+      mode: "free",
+      participants: [],
+      direct_model_preset_id: "opus",
+    });
+    convMocks.createTopic.mockResolvedValue(makeTopic({ id: "t-dm-loaded" }));
+
+    const view = renderApp(
+      <NewTopicStage
+        config={TEST_CONFIG}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        machines={MACHINES}
+        directModels={null}
+        directModelsLoading
+        modelService={MODEL_SERVICE}
+        groups={[]}
+        projects={[]}
+        onCreated={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    setEditorText(screen.getByRole("textbox", { name: "首条内容" }), "等预设加载完再发");
+    const submitBtn = screen.getByRole("button", { name: "创建并发送" }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Once workspace presets finish loading, submit unlocks and sends the restored preset.
+    view.rerender(
+      <NewTopicStage
+        config={TEST_CONFIG}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        machines={MACHINES}
+        directModels={DIRECT_MODELS}
+        directModelsLoading={false}
+        modelService={MODEL_SERVICE}
+        groups={[]}
+        projects={[]}
+        onCreated={() => undefined}
+      />,
+    );
+    await waitFor(() => expect((screen.getByRole("button", { name: "创建并发送" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "创建并发送" }));
+    await waitFor(() => expect(convMocks.createTopic).toHaveBeenCalledTimes(1));
+    expect(convMocks.createTopic.mock.calls[0]?.[1]?.direct_model).toEqual({ preset_id: "opus" });
+    view.unmount();
+
+    // If direct-models fails to load (loading=false, data=null), user can explicitly cancel direct chat.
+    convMocks.createTopic.mockReset();
+    convMocks.createTopic.mockResolvedValue(makeTopic({ id: "t-plain-after-cancel" }));
+    renderApp(
+      <NewTopicStage
+        config={TEST_CONFIG}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        machines={MACHINES}
+        directModels={null}
+        directModelsLoading={false}
+        modelService={MODEL_SERVICE}
+        groups={[]}
+        projects={[]}
+        onCreated={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+    setEditorText(screen.getByRole("textbox", { name: "首条内容" }), "取消直聊后发送");
+    expect((screen.getByRole("button", { name: "创建并发送" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "不选模型" }));
+    await waitFor(() => expect((screen.getByRole("button", { name: "创建并发送" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "创建并发送" }));
+    await waitFor(() => expect(convMocks.createTopic).toHaveBeenCalledTimes(1));
+    expect(convMocks.createTopic.mock.calls[0]?.[1]?.direct_model).toBeUndefined();
+  });
+
   it("marks direct-model participants in buildDirectory and preserves them in ParticipantDialog", async () => {
     const stdAgent = makeAgent({ id: "a-std", name: "Reviewer" });
     const topic = makeTopic({

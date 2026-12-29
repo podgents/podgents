@@ -333,6 +333,7 @@ export function ConversationPage({
           members={members}
           machines={machinesState.data ?? []}
           directModels={directModelsState.data ?? null}
+          directModelsLoading={directModelsState.loading}
           modelService={modelServiceState.data ?? null}
           groups={groupsState.data ?? []}
           projects={projectsState.data ?? []}
@@ -404,6 +405,7 @@ export function ConversationPage({
         members={members}
         machines={machinesState.data ?? []}
         directModels={directModelsState.data ?? null}
+        directModelsLoading={directModelsState.loading}
         modelService={modelServiceState.data ?? null}
         groups={groupsState.data ?? []}
         projects={projectsState.data ?? []}

@@ -25,6 +25,7 @@ export interface TopicConversationPaneProps {
   members: Member[];
   machines: Machine[];
   directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
   modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];

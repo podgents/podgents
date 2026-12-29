@@ -48,6 +48,7 @@ export interface NewTopicDialogProps {
   members: Member[];
   machines?: Machine[];
   directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
   modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
@@ -81,6 +82,7 @@ export function NewTopicDialog({
   members,
   machines = [],
   directModels = null,
+  directModelsLoading = false,
   modelService = null,
   groups,
   projects,
@@ -261,6 +263,7 @@ export function NewTopicDialog({
     () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
     [directModels, directModel, machines, modelService],
   );
+  const unresolvedDirectModel = Boolean(!groupId && directModel?.preset_id && !resolvedDirectModel);
   const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
 
   useEffect(() => {
@@ -409,7 +412,12 @@ export function NewTopicDialog({
   const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");
   const uploadingAttachment = effectiveAttachments.some((item) => item.status === "uploading");
   const hasFailedAttachment = effectiveAttachments.some((item) => item.status === "failed");
-  const canSubmit = (activeFirst.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
+  const canSubmit =
+    (activeFirst.trim().length > 0 || readyAttachments.length > 0) &&
+    !uploadingAttachment &&
+    !hasFailedAttachment &&
+    !unresolvedDirectModel &&
+    !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -780,6 +788,7 @@ export function NewTopicDialog({
 
               <DirectModelToolbarControl
                 config={directModels}
+                loading={directModelsLoading}
                 machines={machines}
                 modelService={modelService}
                 currentUserId={currentUserId}

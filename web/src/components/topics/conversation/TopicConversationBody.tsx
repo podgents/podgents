@@ -59,6 +59,7 @@ export interface TopicConversationBodyProps {
   members: Member[];
   machines?: Machine[];
   directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
   modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
@@ -162,6 +163,7 @@ export function TopicConversationBody({
   members,
   machines,
   directModels,
+  directModelsLoading,
   modelService,
   groups,
   projects,
@@ -267,6 +269,7 @@ export function TopicConversationBody({
           members={members}
           machines={machines}
           directModels={directModels}
+          directModelsLoading={directModelsLoading}
           modelService={modelService}
           groups={groups}
           projects={projects}

@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Cpu, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Check, ChevronDown, Cpu, RotateCcw, SlidersHorizontal, X } from "lucide-react";
 
 import { ModelPicker, TOOL_DEFAULT } from "@/components/agents/ModelPicker";
 import { activeMachines, machineStateKey, usableTools } from "@/components/agents/runtime";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
+import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
@@ -29,6 +30,7 @@ import {
 
 export interface DirectModelToolbarControlProps {
   config: DirectModelConfig | null | undefined;
+  loading?: boolean;
   machines?: Machine[] | null;
   modelService?: ModelService | null;
   currentUserId?: string | null;
@@ -49,6 +51,7 @@ export interface DirectModelToolbarControlProps {
  */
 export function DirectModelToolbarControl({
   config,
+  loading = false,
   machines = [],
   modelService = null,
   currentUserId = null,
@@ -71,12 +74,38 @@ export function DirectModelToolbarControl({
   const activeDraft = onCommit && configOpen ? staged : value;
   const resolved = resolveDirectModelDraft(config, activeDraft, machines, modelService);
   const committedResolved = resolveDirectModelDraft(config, value, machines, modelService);
+  const unresolvedPresetId = !committedResolved && value?.preset_id ? value.preset_id : "";
 
   useEffect(() => {
     if (configOpen) setStaged(value);
   }, [configOpen, value]);
 
-  if (presets.length === 0 && !committedResolved) return null;
+  if (presets.length === 0 && !committedResolved && !unresolvedPresetId) return null;
+
+  const isDetail = variant === "detail";
+  if (unresolvedPresetId && !isDetail) {
+    return (
+      <span className="inline-flex h-8 max-w-[200px] flex-none items-center gap-1.5 rounded-full bg-surface-3 pl-2.5 pr-1 text-mini font-medium text-ink-2">
+        {loading ? (
+          <MosaicSpinner size={12} />
+        ) : (
+          <Cpu className="size-3.5 flex-none text-ink-3" aria-hidden="true" />
+        )}
+        <span className="truncate">{unresolvedPresetId}</span>
+        {allowClear ? (
+          <button
+            type="button"
+            aria-label={t("topic.directModel.none")}
+            title={t("topic.directModel.none")}
+            onClick={() => onChange?.(null)}
+            className="grid size-6 flex-none place-items-center rounded-full text-ink-4 transition-colors duration-150 hover:bg-surface-2 hover:text-ink"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </button>
+        ) : null}
+      </span>
+    );
+  }
 
   const activeMachinesList = activeMachines(machines);
   const desktopMachinesList = activeMachinesList.filter(
@@ -135,7 +164,6 @@ export function DirectModelToolbarControl({
     }
   };
 
-  const isDetail = variant === "detail";
   const busy = disabled || committing;
 
   return (

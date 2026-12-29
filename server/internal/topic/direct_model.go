@@ -70,6 +70,67 @@ func (s *Service) resolveDirectModelUpdate(ctx context.Context, q sqlkit.Querier
 	return modelcfg.ResolveDirectModel(cfg, in)
 }
 
+// prepareDirectModelUpdate validates topic visibility, manage access, version, and direct-model
+// resolution before provisioning external workspace runtime prerequisites outside the write tx.
+func (s *Service) prepareDirectModelUpdate(ctx context.Context, workspaceID, topicID string,
+	actor Actor, actorUserID string, in UpdateInput) (modelcfg.DirectModelConfig, error) {
+
+	return s.prepareDirectModelUpdateWith(
+		ctx, workspaceID, in,
+		func() (topicRow, error) { return s.loadTopic(ctx, s.pool, workspaceID, topicID, false) },
+		func(item topicRow) error { return s.authorizeActorVisible(ctx, s.pool, item, actor, actorUserID) },
+		func(item topicRow) (bool, error) { return s.canManage(ctx, s.pool, item, actor) },
+		func(item topicRow, cfg modelcfg.DirectModelConfig) (modelcfg.ResolvedDirectModel, error) {
+			return s.resolveDirectModelUpdate(ctx, s.pool, workspaceID, item, cfg, *in.DirectModel)
+		},
+	)
+}
+
+func (s *Service) prepareDirectModelUpdateWith(
+	ctx context.Context,
+	workspaceID string,
+	in UpdateInput,
+	loadTopic func() (topicRow, error),
+	checkVisible func(topicRow) error,
+	checkManage func(topicRow) (bool, error),
+	resolveSpec func(topicRow, modelcfg.DirectModelConfig) (modelcfg.ResolvedDirectModel, error),
+) (modelcfg.DirectModelConfig, error) {
+	cfg, err := s.loadDirectModelConfig(ctx, workspaceID)
+	if err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	item, err := loadTopic()
+	if err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	if err := checkVisible(item); err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	manage, err := checkManage(item)
+	if err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	if !manage {
+		return modelcfg.DirectModelConfig{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_participant"})
+	}
+	if in.IfMatch != nil && *in.IfMatch != item.Version {
+		return modelcfg.DirectModelConfig{}, v1.NewAPIError(v1.ErrPrecondition, map[string]any{
+			"expected": *in.IfMatch, "actual": item.Version,
+		})
+	}
+	if item.GroupID != "" {
+		return modelcfg.DirectModelConfig{}, invalid("direct_model", "conflicts_with_group")
+	}
+	spec, err := resolveSpec(item, cfg)
+	if err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	if err := s.directModels.PrepareDirectModel(ctx, workspaceID, spec); err != nil {
+		return modelcfg.DirectModelConfig{}, err
+	}
+	return cfg, nil
+}
+
 func (s *Service) hydrateDirectModel(ctx context.Context, q sqlkit.Querier, workspaceID string, item topicRow, out *Topic) error {
 	if item.DirectModelAgentID == "" || s.directModels == nil {
 		return nil

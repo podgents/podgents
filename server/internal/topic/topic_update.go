@@ -24,22 +24,9 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 
 	var directModelCfg modelcfg.DirectModelConfig
 	if in.DirectModel != nil {
-		directModelCfg, err = s.loadDirectModelConfig(ctx, workspaceID)
+		directModelCfg, err = s.prepareDirectModelUpdate(ctx, workspaceID, topicID, actor, actorUserID, in)
 		if err != nil {
 			return Topic{}, err
-		}
-		// Pre-resolve against the current topic to provision official runtime outside the tx when needed.
-		preItem, preErr := s.loadTopic(ctx, s.pool, workspaceID, topicID, false)
-		if preErr == nil {
-			if preSpec, specErr := s.resolveDirectModelUpdate(ctx, s.pool, workspaceID, preItem, directModelCfg, *in.DirectModel); specErr == nil {
-				if err := s.directModels.PrepareDirectModel(ctx, workspaceID, preSpec); err != nil {
-					return Topic{}, err
-				}
-			}
-		} else if preSpec, specErr := modelcfg.ResolveDirectModel(directModelCfg, *in.DirectModel); specErr == nil {
-			if err := s.directModels.PrepareDirectModel(ctx, workspaceID, preSpec); err != nil {
-				return Topic{}, err
-			}
 		}
 	}
 

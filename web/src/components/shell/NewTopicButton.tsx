@@ -119,6 +119,7 @@ export function NewTopicEntry({
         members={members}
         machines={machines.data ?? []}
         directModels={directModels.data ?? null}
+        directModelsLoading={directModels.loading}
         modelService={modelService.data ?? null}
         groups={groups.data ?? []}
         projects={manageableProjects}

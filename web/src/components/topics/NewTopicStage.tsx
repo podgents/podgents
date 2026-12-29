@@ -44,6 +44,7 @@ export interface NewTopicStageProps {
   members: Member[];
   machines?: Machine[];
   directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
   modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
@@ -69,6 +70,7 @@ export function NewTopicStage({
   members,
   machines = [],
   directModels = null,
+  directModelsLoading = false,
   modelService = null,
   groups,
   projects,
@@ -332,10 +334,22 @@ export function NewTopicStage({
       ? t("common.you")
       : (selectedPeople.find((item) => personKey(item) === owner)?.name ?? t("common.you"));
 
+  const resolvedDirectModel = useMemo(
+    () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
+    [directModels, directModel, machines, modelService],
+  );
+  const unresolvedDirectModel = Boolean(!group && directModel?.preset_id && !resolvedDirectModel);
+  const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
+
   const readyAttachments = effectiveAttachments.filter((item) => item.status === "ready");
   const uploadingAttachment = effectiveAttachments.some((item) => item.status === "uploading");
   const hasFailedAttachment = effectiveAttachments.some((item) => item.status === "failed");
-  const canSubmit = (activeFirst.trim().length > 0 || readyAttachments.length > 0) && !uploadingAttachment && !hasFailedAttachment && !submitting;
+  const canSubmit =
+    (activeFirst.trim().length > 0 || readyAttachments.length > 0) &&
+    !uploadingAttachment &&
+    !hasFailedAttachment &&
+    !unresolvedDirectModel &&
+    !submitting;
 
   const togglePerson = (person: Participant) => {
     const key = personKey(person);
@@ -359,12 +373,6 @@ export function NewTopicStage({
       }
     }
   }, [config.workspaceId, directModels, directModel, directModelTouched, groupId, selectedKeys.length]);
-
-  const resolvedDirectModel = useMemo(
-    () => resolveDirectModelDraft(directModels, directModel, machines, modelService),
-    [directModels, directModel, machines, modelService],
-  );
-  const localDirectModel = resolvedDirectModel?.runtime_kind === "local";
 
   useEffect(() => {
     if (localDirectModel && visibility !== "private") setVisibility("private");
@@ -719,6 +727,7 @@ export function NewTopicStage({
 
               <DirectModelToolbarControl
                 config={directModels}
+                loading={directModelsLoading}
                 machines={machines}
                 modelService={modelService}
                 currentUserId={currentUserId}

@@ -242,6 +242,7 @@ function TopicDrawerContent({
         members={members}
         machines={machines}
         directModels={directModelsState.data ?? null}
+        directModelsLoading={directModelsState.loading}
         modelService={modelServiceState.data ?? null}
         groups={groups}
         projects={projects}

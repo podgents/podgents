@@ -31,6 +31,7 @@ export interface TopicCardsViewProps {
   members: Member[];
   machines: Parameters<typeof describeWorkItems>[3];
   directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
   modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
