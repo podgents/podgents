@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { DirectModelPresetRow } from "@/components/settings/DirectModelPresetRow";
+import { DirectModelsPane } from "@/components/settings/DirectModelsPane";
+import { ModelPicker } from "@/components/agents/ModelPicker";
 import { DirectModelToolbarControl } from "@/components/topics/DirectModelToolbarControl";
 import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
@@ -10,8 +12,10 @@ import { buildDirectory } from "@/components/topics/directory";
 import {
   bundledModelsOf,
   draftFromTopicDirectModel,
+  isPresetModelInvalid,
   modelCapabilitiesOf,
   reconcilePresetPatch,
+  reconcilePresetsForDefaultChange,
   reconcileTopicDraftPatch,
   resolveDirectModelDraft,
   runtimeCapabilitiesOf,
@@ -20,6 +24,7 @@ import {
 } from "@/components/topics/directModelResolve";
 import type { DirectModelConfig, Machine, ModelService } from "@/lib/catalog";
 import { writeNewTopicDefaults } from "@/lib/newTopicDefaults";
+import { resetSharedReads } from "@/lib/resourceCache";
 import { setEditorText } from "./editor";
 import { makeAgent, makeTopic, TEST_CONFIG } from "./fixtures";
 import { renderApp } from "./harness";
@@ -29,10 +34,45 @@ const convMocks = vi.hoisted(() => ({
   updateTopic: vi.fn(),
 }));
 
+const catalogMocks = vi.hoisted(() => ({
+  getDirectModels: vi.fn(),
+  saveDirectModels: vi.fn(),
+  listMachines: vi.fn(),
+  getModelService: vi.fn(),
+}));
+
+const desktopMocks = vi.hoisted(() => ({
+  bridge: null as { status: () => Promise<unknown>; enable: () => Promise<unknown> } | null,
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  fetchMeta: vi.fn(),
+  getSession: vi.fn(),
+}));
+
 vi.mock("@/lib/conversation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/conversation")>()),
   createTopic: (...args: unknown[]) => convMocks.createTopic(...args),
   updateTopic: (...args: unknown[]) => convMocks.updateTopic(...args),
+}));
+
+vi.mock("@/lib/catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog")>()),
+  getDirectModels: (...args: unknown[]) => catalogMocks.getDirectModels(...args),
+  saveDirectModels: (...args: unknown[]) => catalogMocks.saveDirectModels(...args),
+  listMachines: (...args: unknown[]) => catalogMocks.listMachines(...args),
+  getModelService: (...args: unknown[]) => catalogMocks.getModelService(...args),
+}));
+
+vi.mock("@/lib/desktop", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/desktop")>()),
+  localRuntimeBridge: () => desktopMocks.bridge,
+}));
+
+vi.mock("@/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api")>()),
+  fetchMeta: (...args: unknown[]) => apiMocks.fetchMeta(...args),
+  getSession: (...args: unknown[]) => apiMocks.getSession(...args),
 }));
 
 const MACHINES: Machine[] = [
@@ -333,12 +373,44 @@ describe("directModelResolve", () => {
     expect(resolveDirectModelDraft(DIRECT_MODELS, emptyModelDraft, MACHINES, null)?.model).toBe("");
     expect(toDirectModelInput({ preset_id: "opus", runtime_kind: "official", tool: "pi", model: "" })).toBeUndefined();
   });
+
+  it("reconciles inheriting presets on default tool change and flags stale or empty preset models", () => {
+    const nextDefaults: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      default_tool: "codex",
+      default_fast_mode: false,
+    };
+    const reconciled = reconcilePresetsForDefaultChange(
+      DIRECT_MODELS,
+      nextDefaults,
+      DIRECT_MODELS.models,
+      MACHINES,
+      MODEL_SERVICE,
+    );
+    // Inheriting Opus preset is cleared for reselection under codex, while explicit presets stay intact.
+    expect(reconciled[0]).toMatchObject({ id: "opus", model: "", label: "" });
+    expect(reconciled[1]).toMatchObject({ id: "gpt54", model: "gpt-5.4", tool: "codex" });
+    expect(reconciled[2]).toMatchObject({ id: "local-pi", model: "official-fast", runtime_kind: "local" });
+
+    expect(isPresetModelInvalid(nextDefaults, reconciled[0]!, MACHINES, MODEL_SERVICE)).toBe(true);
+    expect(isPresetModelInvalid(nextDefaults, { id: "stale", label: "Opus", model: "claude-opus-4-6" }, MACHINES, MODEL_SERVICE)).toBe(true);
+    // When machines catalog is unavailable, a saved non-empty preset is not falsely flagged invalid.
+    expect(isPresetModelInvalid(DIRECT_MODELS, DIRECT_MODELS.models[0]!, [], null)).toBe(false);
+  });
 });
 
 describe("Direct model UI flows", () => {
   afterEach(() => {
     convMocks.createTopic.mockReset();
     convMocks.updateTopic.mockReset();
+    catalogMocks.getDirectModels.mockReset();
+    catalogMocks.saveDirectModels.mockReset();
+    catalogMocks.listMachines.mockReset();
+    catalogMocks.getModelService.mockReset();
+    apiMocks.fetchMeta.mockReset();
+    apiMocks.getSession.mockReset();
+    desktopMocks.bridge = null;
+    resetSharedReads();
     localStorage.clear();
   });
 
@@ -718,5 +790,193 @@ describe("Direct model UI flows", () => {
     expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("GPT-4o Mini");
     expect(screen.queryByRole("combobox", { name: "思考等级" })).toBeNull();
     expect(screen.queryByRole("switch", { name: "快速模式" })).toBeNull();
+  });
+
+  it("hides stale model options when allowStale is false", async () => {
+    renderApp(
+      <ModelPicker
+        models={[{ id: "gpt-5.4", label: "GPT 5.4" }]}
+        value="claude-opus-4-6"
+        allowDefault={false}
+        allowStale={false}
+        invalid
+        ariaLabel="模型"
+        onChange={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+    const trigger = screen.getByRole("combobox", { name: "模型" });
+    expect(trigger.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("option", { name: "GPT 5.4" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "claude-opus-4-6" })).toBeNull();
+  });
+
+  it("blocks saving invalid presets without dropping them and preserves defaults when machines fail to load", async () => {
+    localStorage.setItem("podgents.sessionToken", "tok-test");
+    localStorage.setItem("podgents.workspaceId", "ws-1");
+    apiMocks.getSession.mockResolvedValue({
+      user: { id: "u1", email: "a@b.test", display_name: "Owner", locale: "zh-CN", timezone: "UTC" },
+      workspaces: [{ id: "ws-1", name: "WS", role: "superadmin", role_name: "Superadmin", permissions: ["workspace.settings.update"] }],
+    });
+    apiMocks.fetchMeta.mockResolvedValue({
+      api_version: "v1",
+      server_version: "0.1.0",
+      instance_mode: "hosted",
+      locales: ["zh-CN", "en"],
+      default_locale: "zh-CN",
+      features: { official_runtime: true },
+      limits: {},
+    });
+    const savedCfg: DirectModelConfig = {
+      default_runtime_kind: "machine",
+      default_machine_id: "m-1",
+      default_tool: "claude-code",
+      default_thinking_level: "high",
+      default_fast_mode: true,
+      default_model_id: "opus",
+      models: [{ id: "opus", label: "Claude Opus 4.6", model: "claude-opus-4-6" }],
+      updated_at: "2026-12-29T00:00:00Z",
+    };
+    catalogMocks.getDirectModels.mockResolvedValue(savedCfg);
+    catalogMocks.listMachines.mockRejectedValue(new Error("network down"));
+    catalogMocks.getModelService.mockRejectedValue(new Error("network down"));
+    catalogMocks.saveDirectModels.mockImplementation(async (_cfg, _ws, payload) => ({
+      ...payload,
+      updated_at: "2026-12-29T01:00:00Z",
+    }));
+
+    renderApp(<DirectModelsPane />, { locale: "zh-CN", withSession: true });
+
+    // Wait for config to load even though machines failed.
+    const labelInput = await screen.findByRole("textbox", { name: "名称" });
+    fireEvent.change(labelInput, { target: { value: "Opus Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(catalogMocks.saveDirectModels).toHaveBeenCalledTimes(1));
+    // Existing default thinking level and fast mode are preserved when machine capabilities are unknown.
+    expect(catalogMocks.saveDirectModels.mock.calls[0]?.[2]).toMatchObject({
+      default_thinking_level: "high",
+      default_fast_mode: true,
+      models: [expect.objectContaining({ id: "opus", label: "Opus Renamed", model: "claude-opus-4-6" })],
+    });
+
+    // Adding an empty row and clicking Save blocks submission and keeps the row instead of dropping it.
+    catalogMocks.saveDirectModels.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "添加模型" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.getAllByRole("textbox", { name: "名称" })).toHaveLength(2));
+    expect(catalogMocks.saveDirectModels).not.toHaveBeenCalled();
+    expect(document.getElementById("dm-preset-model-1")?.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("clears inheriting preset model and blocks saving when default tool changes in DirectModelsPane", async () => {
+    localStorage.setItem("podgents.sessionToken", "tok-test");
+    localStorage.setItem("podgents.workspaceId", "ws-1");
+    apiMocks.getSession.mockResolvedValue({
+      user: { id: "u1", email: "a@b.test", display_name: "Owner", locale: "zh-CN", timezone: "UTC" },
+      workspaces: [{ id: "ws-1", name: "WS", role: "superadmin", role_name: "Superadmin", permissions: ["workspace.settings.update"] }],
+    });
+    apiMocks.fetchMeta.mockResolvedValue({
+      api_version: "v1",
+      server_version: "0.1.0",
+      instance_mode: "hosted",
+      locales: ["zh-CN", "en"],
+      default_locale: "zh-CN",
+      features: { official_runtime: true },
+      limits: {},
+    });
+    catalogMocks.getDirectModels.mockResolvedValue({
+      ...DIRECT_MODELS,
+      models: [
+        { id: "opus", label: "Claude Opus 4.6", model: "claude-opus-4-6" },
+        { id: "gpt54", label: "GPT 5.4", model: "gpt-5.4", tool: "codex" },
+      ],
+      updated_at: "2026-12-29T00:00:00Z",
+    });
+    catalogMocks.listMachines.mockResolvedValue(MACHINES);
+    catalogMocks.getModelService.mockResolvedValue(MODEL_SERVICE);
+    catalogMocks.saveDirectModels.mockImplementation(async (_cfg, _ws, payload) => payload);
+
+    renderApp(<DirectModelsPane />, { locale: "zh-CN", withSession: true });
+
+    const defaultTool = await screen.findByRole("combobox", { name: "执行工具" });
+    await waitFor(() => expect(defaultTool.textContent).toContain("Claude Code"));
+
+    // Switching workspace default tool to Codex invalidates inheriting Opus row without dropping it.
+    fireEvent.click(defaultTool);
+    fireEvent.click(await screen.findByRole("option", { name: /Codex/ }));
+
+    await waitFor(() => expect(document.getElementById("dm-preset-model-0")?.getAttribute("aria-invalid")).toBe("true"));
+    expect(document.getElementById("dm-preset-model-0")?.textContent).toContain("选择模型");
+    expect(document.getElementById("dm-preset-model-1")?.textContent).toContain("GPT 5.4");
+
+    // Save is blocked while row 0 needs reselection.
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(catalogMocks.saveDirectModels).not.toHaveBeenCalled();
+
+    // Selecting a valid Codex model unlocks saving with both presets intact.
+    fireEvent.click(document.getElementById("dm-preset-model-0")!);
+    fireEvent.click(await screen.findByRole("option", { name: "GPT 5.4" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(catalogMocks.saveDirectModels).toHaveBeenCalledTimes(1));
+    expect(catalogMocks.saveDirectModels.mock.calls[0]?.[2]?.models).toHaveLength(2);
+    expect(catalogMocks.saveDirectModels.mock.calls[0]?.[2]?.models[0]?.model).toBe("gpt-5.4");
+  });
+
+  it("reuses session runtime availability and clamps thinking badges in preset list", async () => {
+    localStorage.setItem("podgents.sessionToken", "tok-test");
+    localStorage.setItem("podgents.workspaceId", "ws-1");
+    desktopMocks.bridge = { status: async () => ({}), enable: async () => ({}) };
+    apiMocks.getSession.mockResolvedValue({
+      user: { id: "u1", email: "a@b.test", display_name: "Owner", locale: "zh-CN", timezone: "UTC" },
+      workspaces: [{ id: "ws-1", name: "WS", role: "member", role_name: "Member", permissions: ["infra.runtime.local"] }],
+    });
+    apiMocks.fetchMeta.mockResolvedValue({
+      api_version: "v1",
+      server_version: "0.1.0",
+      instance_mode: "hosted",
+      locales: ["zh-CN", "en"],
+      default_locale: "zh-CN",
+      features: { official_runtime: false },
+      limits: {},
+    });
+
+    const cfg: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      default_thinking_level: "high",
+      models: [
+        { id: "opus", label: "Claude Opus 4.6", model: "claude-opus-4-6" },
+        { id: "haiku", label: "Claude Haiku 3", model: "claude-haiku-3" },
+      ],
+      service_models: [{ id: "official-fast", name: "Official Fast", reasoning: true, thinking_levels: ["low", "high"] }],
+    };
+
+    renderApp(
+      <DirectModelToolbarControl
+        config={cfg}
+        machines={MACHINES}
+        modelService={null}
+        value={{ preset_id: "opus" }}
+        onChange={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: true },
+    );
+
+    // Preset picker shows clamped thinking level: Opus displays "high", non-reasoning Haiku displays none.
+    fireEvent.click(screen.getByRole("button", { name: /模型 Claude Opus 4\.6/ }));
+    const opusOpt = await screen.findByRole("option", { name: /Claude Opus 4\.6/ });
+    const haikuOpt = screen.getByRole("option", { name: /Claude Haiku 3/ });
+    expect(opusOpt.textContent).toContain("high");
+    expect(haikuOpt.textContent).not.toContain("high");
+    fireEvent.keyDown(opusOpt, { key: "Escape" });
+
+    // Runtime selector respects meta.features.official_runtime=false and desktop localRuntimeBridge.
+    fireEvent.click(screen.getByRole("button", { name: "模型运行配置" }));
+    const runtimeTrigger = await screen.findByRole("combobox", { name: "运行时" });
+    await waitFor(() => expect(apiMocks.fetchMeta).toHaveBeenCalled());
+    fireEvent.click(runtimeTrigger);
+    expect(await screen.findByRole("option", { name: "本地运行时" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "官方运行时" })).toBeNull();
   });
 });

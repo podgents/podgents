@@ -222,7 +222,15 @@ export function reconcilePresetPatch(
     defaults,
   );
 
-  if (targetChanged && next.model && !nextModels.some((item) => item.id === next.model)) {
+  const runtimeOrToolChanged =
+    prevResolved.runtime_kind !== nextResolved.runtime_kind ||
+    prevResolved.tool !== nextResolved.tool;
+  const modelIncompatible =
+    targetChanged &&
+    Boolean(next.model) &&
+    (nextModels.length > 0 ? !nextModels.some((item) => item.id === next.model) : runtimeOrToolChanged);
+
+  if (modelIncompatible) {
     next.model = "";
     if (labelMatchedPrevModel) next.label = "";
     next.thinking_level = undefined;
@@ -244,10 +252,10 @@ export function reconcilePresetPatch(
   }
 
   if (next.model) {
-    if (next.thinking_level && !nextCaps.thinkingLevels.includes(next.thinking_level)) {
+    if (nextCaps.option && next.thinking_level && !nextCaps.thinkingLevels.includes(next.thinking_level)) {
       next.thinking_level = undefined;
     }
-    if (nextResolved.runtime_kind !== "machine" || !nextCaps.fastTier) {
+    if (nextResolved.runtime_kind !== "machine" || (nextCaps.option && !nextCaps.fastTier)) {
       next.fast_mode = undefined;
     }
   } else {
@@ -259,10 +267,10 @@ export function reconcilePresetPatch(
       modelService,
       defaults,
     );
-    if (next.thinking_level && !rtCaps.thinkingLevels.includes(next.thinking_level)) {
+    if (rtCaps.models.length > 0 && next.thinking_level && !rtCaps.thinkingLevels.includes(next.thinking_level)) {
       next.thinking_level = undefined;
     }
-    if (!rtCaps.supportsFastMode) {
+    if (nextResolved.runtime_kind !== "machine" || (rtCaps.models.length > 0 && !rtCaps.supportsFastMode)) {
       next.fast_mode = undefined;
     }
   }
@@ -276,6 +284,119 @@ export function reconcilePresetPatch(
     thinking_level: next.thinking_level,
     fast_mode: next.fast_mode,
   };
+}
+
+/**
+ * Reconciles presets inheriting workspace defaults after default runtime, machine, or tool changes.
+ * Clears models no longer offered by the new target so the user explicitly reselects a valid model.
+ */
+export function reconcilePresetsForDefaultChange(
+  prevDefaults: Pick<
+    DirectModelConfig,
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
+  >,
+  nextDefaults: Pick<
+    DirectModelConfig,
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
+  >,
+  presets: DirectModelPreset[],
+  machines: Machine[] | null | undefined,
+  modelService: ModelService | null | undefined,
+): DirectModelPreset[] {
+  return presets.map((preset) => {
+    const prevResolved = resolvePresetRuntime(prevDefaults, preset);
+    const nextResolved = resolvePresetRuntime(nextDefaults, preset);
+    const targetChanged =
+      prevResolved.runtime_kind !== nextResolved.runtime_kind ||
+      prevResolved.machine_id !== nextResolved.machine_id ||
+      prevResolved.tool !== nextResolved.tool;
+    if (!targetChanged) return preset;
+
+    const prevModels = modelsForRuntime(
+      prevResolved.runtime_kind,
+      prevResolved.machine_id,
+      prevResolved.tool,
+      machines,
+      modelService,
+      prevDefaults,
+    );
+    const prevOption = modelOptionOf(prevModels, preset.model);
+    const labelMatchedPrevModel =
+      !preset.label.trim() ||
+      preset.label.trim() === preset.model ||
+      Boolean(prevOption?.label && preset.label.trim() === prevOption.label);
+
+    const nextModels = modelsForRuntime(
+      nextResolved.runtime_kind,
+      nextResolved.machine_id,
+      nextResolved.tool,
+      machines,
+      modelService,
+      nextDefaults,
+    );
+    const runtimeOrToolChanged =
+      prevResolved.runtime_kind !== nextResolved.runtime_kind ||
+      prevResolved.tool !== nextResolved.tool;
+
+    const next: DirectModelPreset = { ...preset };
+    if (nextResolved.runtime_kind !== "machine") {
+      next.fast_mode = undefined;
+    }
+
+    const modelIncompatible =
+      Boolean(next.model) &&
+      (nextModels.length > 0 ? !nextModels.some((item) => item.id === next.model) : runtimeOrToolChanged);
+    if (modelIncompatible) {
+      next.model = "";
+      if (labelMatchedPrevModel) next.label = "";
+      next.thinking_level = undefined;
+      next.fast_mode = undefined;
+      return next;
+    }
+
+    if (next.model) {
+      const caps = modelCapabilitiesOf(
+        nextResolved.runtime_kind,
+        nextResolved.machine_id,
+        nextResolved.tool,
+        next.model,
+        machines,
+        modelService,
+        nextDefaults,
+      );
+      if (caps.option && next.thinking_level && !caps.thinkingLevels.includes(next.thinking_level)) {
+        next.thinking_level = undefined;
+      }
+      if (nextResolved.runtime_kind !== "machine" || (caps.option && !caps.fastTier)) {
+        next.fast_mode = undefined;
+      }
+    }
+    return next;
+  });
+}
+
+/** Returns true when a preset has no model selected or references a model absent from a loaded catalog. */
+export function isPresetModelInvalid(
+  defaults: Pick<
+    DirectModelConfig,
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
+  >,
+  preset: DirectModelPreset,
+  machines: Machine[] | null | undefined,
+  modelService: ModelService | null | undefined,
+): boolean {
+  const model = preset.model.trim();
+  if (!model) return true;
+  const resolved = resolvePresetRuntime(defaults, preset);
+  const available = modelsForRuntime(
+    resolved.runtime_kind,
+    resolved.machine_id,
+    resolved.tool,
+    machines,
+    modelService,
+    defaults,
+  );
+  return available.length > 0 && !available.some((item) => item.id === model);
 }
 
 /** Reconciles cascading overrides in the composer or active-topic runtime popover. */

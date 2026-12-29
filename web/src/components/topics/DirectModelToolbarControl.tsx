@@ -10,6 +10,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useMeta } from "@/hooks/useControlPlane";
 import {
   TOOL_META,
   type AgentRuntimeKind,
@@ -19,7 +20,9 @@ import {
   type ModelService,
 } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { localRuntimeBridge } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
+import { useOptionalSession } from "@/lib/session";
 import {
   bundledModelsOf,
   reconcileTopicDraftPatch,
@@ -61,10 +64,23 @@ export function DirectModelToolbarControl({
   allowClear = true,
   variant = "toolbar",
   disabled = false,
-  officialRuntimeEnabled = true,
-  localRuntimeAvailable = false,
+  officialRuntimeEnabled,
+  localRuntimeAvailable,
 }: DirectModelToolbarControlProps) {
   const { t } = useI18n();
+  const session = useOptionalSession();
+  const metaState = useMeta(
+    session?.config ?? { baseUrl: "" },
+    Boolean(session) && officialRuntimeEnabled === undefined,
+  );
+  const effectiveOfficialEnabled =
+    officialRuntimeEnabled !== undefined
+      ? officialRuntimeEnabled
+      : metaState.meta?.features.official_runtime !== false;
+  const effectiveLocalAvailable =
+    localRuntimeAvailable !== undefined
+      ? localRuntimeAvailable
+      : Boolean(localRuntimeBridge()) && Boolean(session?.can("infra.runtime.local"));
   const [pickerOpen, setPickerOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [staged, setStaged] = useState<DirectModelDraft | null>(value);
@@ -224,24 +240,33 @@ export function DirectModelToolbarControl({
                   </CommandItem>
                 ) : null}
                 {presets.map((preset) => {
-                  const presetMeta = resolvePresetRuntime(
-                    config ?? { default_runtime_kind: "machine", default_fast_mode: false },
-                    preset,
+                  const presetResolved = resolveDirectModelDraft(
+                    config,
+                    { preset_id: preset.id },
+                    machines,
+                    modelService,
                   );
+                  const presetTool =
+                    presetResolved?.tool ??
+                    resolvePresetRuntime(
+                      config ?? { default_runtime_kind: "machine", default_fast_mode: false },
+                      preset,
+                    ).tool;
+                  const presetThinking = presetResolved?.thinking_level ?? "";
                   const active = value?.preset_id === preset.id;
                   return (
                     <CommandItem
                       key={preset.id}
                       value={preset.id}
-                      keywords={[preset.label, preset.model, presetMeta.tool]}
+                      keywords={[preset.label, preset.model, presetTool]}
                       onSelect={() => void selectPreset(preset.id)}
                       className="gap-2"
                     >
-                      <RuntimeLogo tool={presetMeta.tool} className="size-3.5 flex-none" />
+                      <RuntimeLogo tool={presetTool} className="size-3.5 flex-none" />
                       <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                      {presetMeta.thinking_level ? (
+                      {presetThinking ? (
                         <span className="flex-none font-mono text-micro text-ink-4">
-                          {presetMeta.thinking_level}
+                          {presetThinking}
                         </span>
                       ) : null}
                       {active ? <Check className="size-3.5 flex-none text-brand-500" aria-hidden="true" /> : null}
@@ -310,10 +335,10 @@ export function DirectModelToolbarControl({
                     <SelectContent>
                       <SelectGroup>
                         <SelectItem value="machine">{t("agent.runtime.machine")}</SelectItem>
-                        {(officialRuntimeEnabled && hasBundledModels) || resolved.runtime_kind === "official" ? (
+                        {(effectiveOfficialEnabled && hasBundledModels) || resolved.runtime_kind === "official" ? (
                           <SelectItem value="official">{t("agent.runtime.official")}</SelectItem>
                         ) : null}
-                        {(localRuntimeAvailable && hasBundledModels) || resolved.runtime_kind === "local" ? (
+                        {(effectiveLocalAvailable && hasBundledModels) || resolved.runtime_kind === "local" ? (
                           <SelectItem value="local">{t("agent.runtime.local")}</SelectItem>
                         ) : null}
                       </SelectGroup>
@@ -382,6 +407,7 @@ export function DirectModelToolbarControl({
                     value={resolved.model}
                     disabled={busy}
                     allowDefault={false}
+                    allowStale={false}
                     placeholder={
                       resolved.availableModels.length > 0
                         ? t("settings.directModels.selectModel")

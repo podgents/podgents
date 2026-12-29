@@ -91,6 +91,7 @@ export const settingsAgents = {
   "settings.directModels.model": ["Model", "模型"],
   "settings.directModels.selectModel": ["Select model", "选择模型"],
   "settings.directModels.noModelsForRuntime": ["No models available", "当前运行时暂无可选模型"],
+  "settings.directModels.modelRequired": ["Select a valid model for every row before saving", "请先为所有项选择有效模型"],
   "settings.directModels.runtime": ["Runtime", "运行配置"],
   "settings.directModels.inheritDefault": ["Default", "跟随默认"],
   "settings.directModels.fastOn": ["On", "开启"],

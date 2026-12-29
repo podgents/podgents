@@ -6,7 +6,9 @@ import { activeMachines, machineStateKey, usableTools } from "@/components/agent
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import {
+  isPresetModelInvalid,
   modelCapabilitiesOf,
+  reconcilePresetsForDefaultChange,
   resolvePresetRuntime,
   runtimeCapabilitiesOf,
   slugifyPresetId,
@@ -67,6 +69,7 @@ export function DirectModelsPane() {
   const [serviceModels, setServiceModels] = useState<WorkspaceModel[] | undefined>(undefined);
   const [hasSavedConfig, setHasSavedConfig] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [showValidation, setShowValidation] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<ApiFailure | null>(null);
   const touchedRef = useRef(false);
@@ -83,6 +86,7 @@ export function DirectModelsPane() {
     setModels(cfg.models ?? []);
     setServiceModels(cfg.service_models);
     setHasSavedConfig(Boolean(cfg.updated_at));
+    setShowValidation(false);
   };
 
   useEffect(() => {
@@ -132,7 +136,29 @@ export function DirectModelsPane() {
     { service_models: serviceModels },
   );
 
-  const reconcileDefaultsForTarget = (nextKind: AgentRuntimeKind, nextMachineId: string, nextTool: AgentTool | "") => {
+  const defaultCapabilitiesKnown = defaultCaps.models.length > 0;
+  const effectiveDefaultThinking = !thinkingLevel
+    ? undefined
+    : defaultCapabilitiesKnown
+      ? (defaultCaps.thinkingLevels.includes(thinkingLevel) ? thinkingLevel : undefined)
+      : thinkingLevel;
+  const effectiveDefaultFast =
+    runtimeKind !== "machine"
+      ? false
+      : defaultCapabilitiesKnown
+        ? (defaultCaps.supportsFastMode ? fastMode : false)
+        : fastMode;
+
+  const defaults = {
+    default_runtime_kind: runtimeKind,
+    default_machine_id: runtimeKind === "machine" ? (machineId || undefined) : undefined,
+    default_tool: runtimeKind === "machine" ? ((tool || undefined) as AgentTool | undefined) : ("pi" as AgentTool),
+    default_thinking_level: effectiveDefaultThinking,
+    default_fast_mode: effectiveDefaultFast,
+    service_models: serviceModels,
+  };
+
+  const applyDefaultTargetChange = (nextKind: AgentRuntimeKind, nextMachineId: string, nextTool: AgentTool | "") => {
     const caps = runtimeCapabilitiesOf(
       nextKind,
       nextMachineId,
@@ -141,8 +167,39 @@ export function DirectModelsPane() {
       modelServiceState.data,
       { service_models: serviceModels },
     );
-    setThinkingLevel((current) => (current && caps.thinkingLevels.includes(current) ? current : ""));
-    if (!caps.supportsFastMode) setFastMode(false);
+    const nextThinking =
+      caps.models.length > 0
+        ? (thinkingLevel && caps.thinkingLevels.includes(thinkingLevel) ? thinkingLevel : "")
+        : thinkingLevel;
+    const nextFast =
+      nextKind !== "machine"
+        ? false
+        : caps.models.length > 0
+          ? (caps.supportsFastMode ? fastMode : false)
+          : fastMode;
+
+    setThinkingLevel(nextThinking);
+    setFastMode(nextFast);
+
+    const nextDefaults = {
+      default_runtime_kind: nextKind,
+      default_machine_id: nextKind === "machine" ? (nextMachineId || undefined) : undefined,
+      default_tool: nextKind === "machine" ? ((nextTool || undefined) as AgentTool | undefined) : ("pi" as AgentTool),
+      default_thinking_level: nextThinking || undefined,
+      default_fast_mode: nextFast,
+      service_models: serviceModels,
+    };
+    const reconciled = reconcilePresetsForDefaultChange(
+      defaults,
+      nextDefaults,
+      models,
+      machines,
+      modelServiceState.data,
+    );
+    setModels(reconciled);
+    if (reconciled.some((item, pos) => models[pos]?.model && !item.model)) {
+      setShowValidation(true);
+    }
   };
 
   const runtimeOptions = [
@@ -189,7 +246,7 @@ export function DirectModelsPane() {
     if (next === "official" || next === "local") {
       setMachineId("");
       setTool("pi");
-      reconcileDefaultsForTarget(next, "", "pi");
+      applyDefaultTargetChange(next, "", "pi");
     } else {
       const nextMachine =
         machines.find((item) => item.id === machineId) ??
@@ -200,7 +257,7 @@ export function DirectModelsPane() {
       const nextTool = nextTools.some((item) => item.tool === tool) ? tool : (nextTools[0]?.tool ?? "");
       setMachineId(nextMachineId);
       setTool(nextTool);
-      reconcileDefaultsForTarget(next, nextMachineId, nextTool);
+      applyDefaultTargetChange(next, nextMachineId, nextTool);
     }
   };
 
@@ -212,13 +269,13 @@ export function DirectModelsPane() {
     const nextTools = usableTools(nextMachine);
     const nextTool = nextTools.some((item) => item.tool === tool) ? tool : (nextTools[0]?.tool ?? "");
     setTool(nextTool);
-    reconcileDefaultsForTarget(runtimeKind, nextId, nextTool);
+    applyDefaultTargetChange(runtimeKind, nextId, nextTool);
   };
 
   const handleToolChange = (nextTool: AgentTool) => {
     touchedRef.current = true;
     setTool(nextTool);
-    reconcileDefaultsForTarget(runtimeKind, machineId, nextTool);
+    applyDefaultTargetChange(runtimeKind, machineId, nextTool);
   };
 
   const addModel = () => {
@@ -230,6 +287,9 @@ export function DirectModelsPane() {
 
   const updatePreset = (index: number, patch: Partial<DirectModelPreset>) => {
     touchedRef.current = true;
+    if (models[index]?.model && patch.model === "") {
+      setShowValidation(true);
+    }
     setModels((current) =>
       current.map((item, pos) => (pos === index ? { ...item, ...patch } : item)),
     );
@@ -247,17 +307,20 @@ export function DirectModelsPane() {
     });
   };
 
-  const defaults = {
-    default_runtime_kind: runtimeKind,
-    default_machine_id: runtimeKind === "machine" ? (machineId || undefined) : undefined,
-    default_tool: runtimeKind === "machine" ? ((tool || undefined) as AgentTool | undefined) : ("pi" as AgentTool),
-    default_thinking_level: defaultCaps.thinkingLevels.includes(thinkingLevel) ? thinkingLevel : undefined,
-    default_fast_mode: defaultCaps.supportsFastMode ? fastMode : false,
-    service_models: serviceModels,
-  };
-
   const save = async () => {
     if (saving || !workspaceId) return;
+    const invalidIndex = models.findIndex((item) =>
+      isPresetModelInvalid(defaults, item, machines, modelServiceState.data),
+    );
+    if (invalidIndex !== -1) {
+      setShowValidation(true);
+      toast({ message: t("settings.directModels.modelRequired"), tone: "error" });
+      const picker = document.getElementById(`dm-preset-model-${invalidIndex}`);
+      picker?.scrollIntoView?.({ block: "nearest" });
+      picker?.focus();
+      return;
+    }
+
     setSaving(true);
     setFailure(null);
     try {
@@ -266,7 +329,6 @@ export function DirectModelsPane() {
       const cleaned: DirectModelPreset[] = [];
       for (const item of models) {
         const model = item.model.trim();
-        if (!model) continue;
         const label = item.label.trim() || model;
         const rawId = item.id.trim();
         const nextId =
@@ -493,10 +555,12 @@ export function DirectModelsPane() {
                 {models.map((preset, index) => (
                   <DirectModelPresetRow
                     key={`${preset.id}-${index}`}
+                    pickerId={`dm-preset-model-${index}`}
                     preset={preset}
                     defaults={defaults}
                     isDefault={Boolean(preset.id && preset.id === (defaultModelId || models[0]?.id))}
                     expanded={Boolean(expandedKeys[preset.id])}
+                    showValidation={showValidation}
                     disabled={loading}
                     machines={machines}
                     modelService={modelServiceState.data ?? null}

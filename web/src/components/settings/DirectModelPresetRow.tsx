@@ -29,6 +29,7 @@ import { useI18n } from "@/lib/i18n";
 const INHERIT = "__inherit__";
 
 export interface DirectModelPresetRowProps {
+  pickerId?: string;
   preset: DirectModelPreset;
   defaults: Pick<
     DirectModelConfig,
@@ -36,6 +37,7 @@ export interface DirectModelPresetRowProps {
   >;
   isDefault: boolean;
   expanded: boolean;
+  showValidation?: boolean;
   disabled?: boolean;
   machines: Machine[];
   modelService: ModelService | null;
@@ -49,10 +51,12 @@ export interface DirectModelPresetRowProps {
 
 /** Single model preset row in workspace direct-model settings with runtime-linked pickers and overrides. */
 export function DirectModelPresetRow({
+  pickerId,
   preset,
   defaults,
   isDefault,
   expanded,
+  showValidation = false,
   disabled = false,
   machines,
   modelService,
@@ -97,6 +101,11 @@ export function DirectModelPresetRow({
   const supportsFastMode =
     resolved.runtime_kind === "machine" &&
     (preset.model ? Boolean(modelCaps.fastTier) : runtimeCaps.supportsFastMode);
+  const modelStale =
+    Boolean(preset.model.trim()) &&
+    availableModels.length > 0 &&
+    !availableModels.some((item) => item.id === preset.model);
+  const modelInvalid = modelStale || (showValidation && !preset.model.trim());
 
   const hasOverride = Boolean(
     preset.runtime_kind ||
@@ -145,10 +154,13 @@ export function DirectModelPresetRow({
         </button>
 
         <ModelPicker
+          id={pickerId}
           models={availableModels}
           value={preset.model}
           disabled={disabled}
           allowDefault={false}
+          allowStale={false}
+          invalid={modelInvalid}
           placeholder={
             availableModels.length > 0
               ? t("settings.directModels.selectModel")
