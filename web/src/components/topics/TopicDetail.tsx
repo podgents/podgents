@@ -273,6 +273,7 @@ export function TopicDetail({
               <DirectModelToolbarControl
                 variant="detail"
                 allowClear={false}
+                allowLocalRuntime={topic.visibility === "private"}
                 config={directModels}
                 machines={machines}
                 modelService={modelService}

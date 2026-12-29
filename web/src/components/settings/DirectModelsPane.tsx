@@ -7,6 +7,7 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import {
   isPresetModelInvalid,
+  isPresetToolUnsupported,
   modelCapabilitiesOf,
   reconcilePresetsForDefaultChange,
   resolvePresetRuntime,
@@ -197,7 +198,15 @@ export function DirectModelsPane() {
       modelServiceState.data,
     );
     setModels(reconciled);
-    if (reconciled.some((item, pos) => models[pos]?.model && !item.model)) {
+    const unsupportedRows = reconciled.filter((item) => isPresetToolUnsupported(nextDefaults, item, machines));
+    if (unsupportedRows.length > 0) {
+      setShowValidation(true);
+      setExpandedKeys((current) => {
+        const next = { ...current };
+        for (const item of unsupportedRows) next[item.id] = true;
+        return next;
+      });
+    } else if (reconciled.some((item, pos) => models[pos]?.model && !item.model)) {
       setShowValidation(true);
     }
   };
@@ -309,6 +318,23 @@ export function DirectModelsPane() {
 
   const save = async () => {
     if (saving || !workspaceId) return;
+    const unsupportedIndex = models.findIndex((item) =>
+      isPresetToolUnsupported(defaults, item, machines),
+    );
+    if (unsupportedIndex !== -1) {
+      const targetRow = models[unsupportedIndex]!;
+      setShowValidation(true);
+      setExpandedKeys((current) => ({ ...current, [targetRow.id]: true }));
+      toast({ message: t("settings.directModels.toolUnsupported"), tone: "error" });
+      const focusTool = () => {
+        const toolEl = document.getElementById(`dm-preset-tool-${unsupportedIndex}`);
+        toolEl?.scrollIntoView?.({ block: "nearest" });
+        toolEl?.focus();
+      };
+      if (expandedKeys[targetRow.id]) focusTool();
+      else requestAnimationFrame(focusTool);
+      return;
+    }
     const invalidIndex = models.findIndex((item) =>
       isPresetModelInvalid(defaults, item, machines, modelServiceState.data),
     );
@@ -556,6 +582,7 @@ export function DirectModelsPane() {
                   <DirectModelPresetRow
                     key={`${preset.id}-${index}`}
                     pickerId={`dm-preset-model-${index}`}
+                    toolId={`dm-preset-tool-${index}`}
                     preset={preset}
                     defaults={defaults}
                     isDefault={Boolean(preset.id && preset.id === (defaultModelId || models[0]?.id))}

@@ -80,6 +80,7 @@ export const topics = {
   "topic.directModel.reset": ["Reset", "恢复默认"],
   "topic.directModel.apply": ["Apply", "应用"],
   "topic.directModel.localPrivate": ["Local runtime requires a private topic", "本地运行时仅支持私有话题"],
+  "topic.directModel.privateOnly": ["Private only", "仅私密"],
   "topic.rename": ["Rename topic", "重命名话题"],
   "topic.renameFailed": ["Title not updated. Try again.", "标题未更新，请重试"],
   "elev.title": ["{agent} requests one-time elevation", "{agent} 申请单次提权"],

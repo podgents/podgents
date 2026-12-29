@@ -4,6 +4,7 @@ import { ModelPicker } from "@/components/agents/ModelPicker";
 import { activeMachines, machineStateKey, usableTools } from "@/components/agents/runtime";
 import { RuntimeLogo } from "@/components/brand/RuntimeLogo";
 import {
+  isPresetToolUnsupported,
   modelCapabilitiesOf,
   modelsForRuntime,
   presetOverrideSummary,
@@ -30,6 +31,7 @@ const INHERIT = "__inherit__";
 
 export interface DirectModelPresetRowProps {
   pickerId?: string;
+  toolId?: string;
   preset: DirectModelPreset;
   defaults: Pick<
     DirectModelConfig,
@@ -52,6 +54,7 @@ export interface DirectModelPresetRowProps {
 /** Single model preset row in workspace direct-model settings with runtime-linked pickers and overrides. */
 export function DirectModelPresetRow({
   pickerId,
+  toolId,
   preset,
   defaults,
   isDefault,
@@ -101,6 +104,7 @@ export function DirectModelPresetRow({
   const supportsFastMode =
     resolved.runtime_kind === "machine" &&
     (preset.model ? Boolean(modelCaps.fastTier) : runtimeCaps.supportsFastMode);
+  const toolUnsupported = isPresetToolUnsupported(defaults, preset, machines);
   const modelStale =
     Boolean(preset.model.trim()) &&
     availableModels.length > 0 &&
@@ -189,9 +193,11 @@ export function DirectModelPresetRow({
             onClick={onToggleExpand}
             className={cn(
               "inline-flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border px-2 text-left text-tiny transition-colors duration-150 desk:w-full",
-              hasOverride || expanded
-                ? "border-line-2 bg-surface text-ink"
-                : "border-transparent bg-surface-2/80 text-ink-3 hover:border-line hover:text-ink",
+              toolUnsupported
+                ? "border-err bg-surface text-err"
+                : hasOverride || expanded
+                  ? "border-line-2 bg-surface text-ink"
+                  : "border-transparent bg-surface-2/80 text-ink-3 hover:border-line hover:text-ink",
             )}
           >
             <RuntimeLogo tool={resolved.tool} className="size-3.5 flex-none" />
@@ -286,8 +292,19 @@ export function DirectModelPresetRow({
                     applyLinked({ tool: next === INHERIT ? undefined : (next as AgentTool) })
                   }
                 >
-                  <SelectTrigger className="h-8 w-full text-tiny" aria-label={t("agent.field.tool")}>
-                    <SelectValue />
+                  <SelectTrigger
+                    id={toolId}
+                    aria-invalid={toolUnsupported || undefined}
+                    className={cn("h-8 w-full text-tiny", toolUnsupported && "border-err focus-visible:border-err")}
+                    aria-label={t("agent.field.tool")}
+                  >
+                    <SelectValue
+                      placeholder={
+                        toolUnsupported
+                          ? (TOOL_META[resolved.tool]?.name ?? resolved.tool)
+                          : t("agent.field.toolUnavailable")
+                      }
+                    />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectGroup>

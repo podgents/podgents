@@ -375,6 +375,25 @@ export function reconcilePresetsForDefaultChange(
   });
 }
 
+/**
+ * Returns true when a machine-backed preset targets a known machine that does not offer
+ * the resolved tool. Returns false when machines have not loaded yet.
+ */
+export function isPresetToolUnsupported(
+  defaults: Pick<
+    DirectModelConfig,
+    "default_runtime_kind" | "default_machine_id" | "default_tool" | "default_thinking_level" | "default_fast_mode" | "service_models"
+  >,
+  preset: DirectModelPreset,
+  machines: Machine[] | null | undefined,
+): boolean {
+  const resolved = resolvePresetRuntime(defaults, preset);
+  if (resolved.runtime_kind !== "machine" || !resolved.machine_id || !resolved.tool) return false;
+  const machine = machines?.find((item) => item.id === resolved.machine_id);
+  if (!machine) return false;
+  return !usableTools(machine).some((item) => item.tool === resolved.tool);
+}
+
 /** Returns true when a preset has no model selected or references a model absent from a loaded catalog. */
 export function isPresetModelInvalid(
   defaults: Pick<

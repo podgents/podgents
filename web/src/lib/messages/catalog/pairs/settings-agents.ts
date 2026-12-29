@@ -92,6 +92,7 @@ export const settingsAgents = {
   "settings.directModels.selectModel": ["Select model", "选择模型"],
   "settings.directModels.noModelsForRuntime": ["No models available", "当前运行时暂无可选模型"],
   "settings.directModels.modelRequired": ["Select a valid model for every row before saving", "请先为所有项选择有效模型"],
+  "settings.directModels.toolUnsupported": ["Selected machine does not support this tool; choose another tool or machine", "所选机器未安装该工具，请重选工具或机器"],
   "settings.directModels.runtime": ["Runtime", "运行配置"],
   "settings.directModels.inheritDefault": ["Default", "跟随默认"],
   "settings.directModels.fastOn": ["On", "开启"],

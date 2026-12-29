@@ -13,6 +13,7 @@ import {
   bundledModelsOf,
   draftFromTopicDirectModel,
   isPresetModelInvalid,
+  isPresetToolUnsupported,
   modelCapabilitiesOf,
   reconcilePresetPatch,
   reconcilePresetsForDefaultChange,
@@ -396,6 +397,21 @@ describe("directModelResolve", () => {
     expect(isPresetModelInvalid(nextDefaults, { id: "stale", label: "Opus", model: "claude-opus-4-6" }, MACHINES, MODEL_SERVICE)).toBe(true);
     // When machines catalog is unavailable, a saved non-empty preset is not falsely flagged invalid.
     expect(isPresetModelInvalid(DIRECT_MODELS, DIRECT_MODELS.models[0]!, [], null)).toBe(false);
+    expect(isPresetToolUnsupported(DIRECT_MODELS, DIRECT_MODELS.models[1]!, [])).toBe(false);
+
+    // Dual-machine check: switching default machine to one without codex flags explicit codex presets.
+    const claudeOnlyMachine: Machine = {
+      ...MACHINES[0]!,
+      id: "m-claude-only",
+      name: "claude-box",
+      tools: [MACHINES[0]!.tools[0]!],
+    };
+    const switchedMachineDefaults: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      default_machine_id: "m-claude-only",
+    };
+    expect(isPresetToolUnsupported(switchedMachineDefaults, DIRECT_MODELS.models[1]!, [MACHINES[0]!, claudeOnlyMachine])).toBe(true);
+    expect(isPresetToolUnsupported(switchedMachineDefaults, DIRECT_MODELS.models[0]!, [MACHINES[0]!, claudeOnlyMachine])).toBe(false);
   });
 });
 
@@ -978,5 +994,107 @@ describe("Direct model UI flows", () => {
     fireEvent.click(runtimeTrigger);
     expect(await screen.findByRole("option", { name: "本地运行时" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "官方运行时" })).toBeNull();
+  });
+
+  it("blocks saving when switching default machine leaves a preset on an uninstalled tool (dual-machine)", async () => {
+    localStorage.setItem("podgents.sessionToken", "tok-test");
+    localStorage.setItem("podgents.workspaceId", "ws-1");
+    apiMocks.getSession.mockResolvedValue({
+      user: { id: "u1", email: "a@b.test", display_name: "Owner", locale: "zh-CN", timezone: "UTC" },
+      workspaces: [{ id: "ws-1", name: "WS", role: "superadmin", role_name: "Superadmin", permissions: ["workspace.settings.update"] }],
+    });
+    apiMocks.fetchMeta.mockResolvedValue({
+      api_version: "v1",
+      server_version: "0.1.0",
+      instance_mode: "hosted",
+      locales: ["zh-CN", "en"],
+      default_locale: "zh-CN",
+      features: { official_runtime: true },
+      limits: {},
+    });
+    const claudeOnlyMachine: Machine = {
+      ...MACHINES[0]!,
+      id: "m-2",
+      name: "claude-only-box",
+      tools: [MACHINES[0]!.tools[0]!],
+    };
+    catalogMocks.getDirectModels.mockResolvedValue({
+      ...DIRECT_MODELS,
+      models: [
+        { id: "opus", label: "Claude Opus 4.6", model: "claude-opus-4-6" },
+        { id: "gpt54", label: "GPT 5.4", model: "gpt-5.4", tool: "codex" },
+      ],
+      updated_at: "2026-12-29T00:00:00Z",
+    });
+    catalogMocks.listMachines.mockResolvedValue([MACHINES[0]!, claudeOnlyMachine]);
+    catalogMocks.getModelService.mockResolvedValue(MODEL_SERVICE);
+    catalogMocks.saveDirectModels.mockImplementation(async (_cfg, _ws, payload) => payload);
+
+    renderApp(<DirectModelsPane />, { locale: "zh-CN", withSession: true });
+
+    const defaultMachine = await screen.findByRole("combobox", { name: "执行机器" });
+    await waitFor(() => expect(defaultMachine.textContent).toContain("studio-box"));
+
+    // Switch default machine from studio-box (claude-code + codex) to claude-only-box (claude-code only).
+    fireEvent.click(defaultMachine);
+    fireEvent.click(await screen.findByRole("option", { name: /claude-only-box/ }));
+
+    // Row 1 (codex) auto-expands with invalid tool marker, and saving is blocked.
+    await waitFor(() => expect(document.getElementById("dm-preset-tool-1")?.getAttribute("aria-invalid")).toBe("true"));
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(catalogMocks.saveDirectModels).not.toHaveBeenCalled();
+
+    // Pinning row 1's machine back to studio-box clears the unsupported-tool state and allows saving.
+    const machinePickers = screen.getAllByRole("combobox", { name: "执行机器" });
+    fireEvent.click(machinePickers[1]!);
+    fireEvent.click(await screen.findByRole("option", { name: /studio-box/ }));
+    await waitFor(() => expect(document.getElementById("dm-preset-tool-1")?.getAttribute("aria-invalid")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(catalogMocks.saveDirectModels).toHaveBeenCalledTimes(1));
+    expect(catalogMocks.saveDirectModels.mock.calls[0]?.[2]?.models[1]).toMatchObject({
+      id: "gpt54",
+      machine_id: "m-1",
+      tool: "codex",
+      model: "gpt-5.4",
+    });
+  });
+
+  it("disables local presets and local runtime option on public topic detail", async () => {
+    const onCommit = vi.fn();
+    const cfg: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      service_models: [{ id: "official-fast", name: "Official Fast", reasoning: true, thinking_levels: ["low", "high"] }],
+    };
+
+    renderApp(
+      <DirectModelToolbarControl
+        variant="detail"
+        allowClear={false}
+        allowLocalRuntime={false}
+        officialRuntimeEnabled
+        localRuntimeAvailable
+        config={cfg}
+        machines={MACHINES}
+        modelService={null}
+        value={{ preset_id: "opus" }}
+        onCommit={onCommit}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    // Local preset is marked disabled in the preset picker on a public topic.
+    fireEvent.click(screen.getByRole("button", { name: /模型 Claude Opus 4\.6/ }));
+    const localPresetOpt = await screen.findByRole("option", { name: /Local Pi/ });
+    expect(localPresetOpt.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(localPresetOpt);
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.keyDown(localPresetOpt, { key: "Escape" });
+
+    // Local runtime option is disabled inside the runtime popover on a public topic.
+    fireEvent.click(screen.getByRole("button", { name: "模型运行配置" }));
+    fireEvent.click(await screen.findByRole("combobox", { name: "运行时" }));
+    const localRuntimeOpt = await screen.findByRole("option", { name: /本地运行时/ });
+    expect(localRuntimeOpt.getAttribute("aria-disabled")).toBe("true");
   });
 });

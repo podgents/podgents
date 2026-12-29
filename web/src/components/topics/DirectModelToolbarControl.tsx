@@ -42,6 +42,8 @@ export interface DirectModelToolbarControlProps {
   /** Optional commit callback used for mid-topic updates (PATCH /topics/{id}). */
   onCommit?: (next: DirectModelDraft) => void | Promise<void>;
   allowClear?: boolean;
+  /** Whether the local desktop runtime can be selected (requires a private topic in detail mode). */
+  allowLocalRuntime?: boolean;
   variant?: "toolbar" | "detail";
   disabled?: boolean;
   officialRuntimeEnabled?: boolean;
@@ -62,6 +64,7 @@ export function DirectModelToolbarControl({
   onChange,
   onCommit,
   allowClear = true,
+  allowLocalRuntime = true,
   variant = "toolbar",
   disabled = false,
   officialRuntimeEnabled,
@@ -160,6 +163,7 @@ export function DirectModelToolbarControl({
 
   const patchOverrides = (patch: Partial<DirectModelDraft>) => {
     if (!resolved) return;
+    if (!allowLocalRuntime && patch.runtime_kind === "local" && resolved.runtime_kind !== "local") return;
     applyDraft(
       reconcileTopicDraftPatch(config, activeDraft, resolved, patch, machines, modelService, currentUserId),
     );
@@ -246,25 +250,34 @@ export function DirectModelToolbarControl({
                     machines,
                     modelService,
                   );
-                  const presetTool =
-                    presetResolved?.tool ??
-                    resolvePresetRuntime(
-                      config ?? { default_runtime_kind: "machine", default_fast_mode: false },
-                      preset,
-                    ).tool;
+                  const fallbackMeta = resolvePresetRuntime(
+                    config ?? { default_runtime_kind: "machine", default_fast_mode: false },
+                    preset,
+                  );
+                  const presetRuntimeKind = presetResolved?.runtime_kind ?? fallbackMeta.runtime_kind;
+                  const presetTool = presetResolved?.tool ?? fallbackMeta.tool;
                   const presetThinking = presetResolved?.thinking_level ?? "";
                   const active = value?.preset_id === preset.id;
+                  const blockedLocal = !allowLocalRuntime && presetRuntimeKind === "local" && !active;
                   return (
                     <CommandItem
                       key={preset.id}
                       value={preset.id}
+                      disabled={blockedLocal}
+                      title={blockedLocal ? t("topic.directModel.localPrivate") : undefined}
                       keywords={[preset.label, preset.model, presetTool]}
-                      onSelect={() => void selectPreset(preset.id)}
+                      onSelect={() => {
+                        if (!blockedLocal) void selectPreset(preset.id);
+                      }}
                       className="gap-2"
                     >
                       <RuntimeLogo tool={presetTool} className="size-3.5 flex-none" />
                       <span className="min-w-0 flex-1 truncate">{preset.label}</span>
-                      {presetThinking ? (
+                      {blockedLocal ? (
+                        <span className="flex-none text-micro text-ink-4">
+                          {t("topic.directModel.privateOnly")}
+                        </span>
+                      ) : presetThinking ? (
                         <span className="flex-none font-mono text-micro text-ink-4">
                           {presetThinking}
                         </span>
@@ -339,7 +352,15 @@ export function DirectModelToolbarControl({
                           <SelectItem value="official">{t("agent.runtime.official")}</SelectItem>
                         ) : null}
                         {(effectiveLocalAvailable && hasBundledModels) || resolved.runtime_kind === "local" ? (
-                          <SelectItem value="local">{t("agent.runtime.local")}</SelectItem>
+                          <SelectItem
+                            value="local"
+                            disabled={!allowLocalRuntime && resolved.runtime_kind !== "local"}
+                            title={!allowLocalRuntime ? t("topic.directModel.localPrivate") : undefined}
+                          >
+                            {!allowLocalRuntime && resolved.runtime_kind !== "local"
+                              ? `${t("agent.runtime.local")} · ${t("topic.directModel.privateOnly")}`
+                              : t("agent.runtime.local")}
+                          </SelectItem>
                         ) : null}
                       </SelectGroup>
                     </SelectContent>
