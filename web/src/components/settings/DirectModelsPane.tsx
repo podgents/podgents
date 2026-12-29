@@ -47,7 +47,6 @@ export function DirectModelsPane() {
   const metaState = useMeta(session.config);
 
   const machines = useMemo(() => activeMachines(machinesState.data), [machinesState.data]);
-  const desktopMachines = useMemo(() => machines.filter((item) => item.kind === "desktop"), [machines]);
   const officialRuntimeEnabled = metaState.meta?.features.official_runtime !== false;
   const localRuntimeAvailable = Boolean(localRuntimeBridge()) && session.can("infra.runtime.local");
 
@@ -145,13 +144,8 @@ export function DirectModelsPane() {
 
   const handleRuntimeKindChange = (next: AgentRuntimeKind) => {
     setRuntimeKind(next);
-    if (next === "official") {
+    if (next === "official" || next === "local") {
       setMachineId("");
-      setTool("pi");
-    } else if (next === "local") {
-      setMachineId((current) =>
-        desktopMachines.some((item) => item.id === current) ? current : (desktopMachines[0]?.id ?? ""),
-      );
       setTool("pi");
     } else {
       const nextMachine = machines.find((item) => item.id === machineId) ?? machines[0];
@@ -225,7 +219,7 @@ export function DirectModelsPane() {
       const mappedDefault = idRemap.get(defaultModelId) ?? (usedIds.has(defaultModelId) ? defaultModelId : "");
       const saved = await saveDirectModels(session.config, workspaceId, {
         default_runtime_kind: runtimeKind,
-        default_machine_id: runtimeKind === "official" ? undefined : (machineId || undefined),
+        default_machine_id: runtimeKind === "machine" ? (machineId || undefined) : undefined,
         default_tool: runtimeKind === "machine" ? ((tool || undefined) as AgentTool | undefined) : "pi",
         default_thinking_level: thinkingLevel || undefined,
         default_fast_mode: fastMode,
@@ -317,27 +311,6 @@ export function DirectModelsPane() {
                 </Select>
               </FormField>
             </div>
-          ) : runtimeKind === "local" ? (
-            <FormField label={t("agent.field.localDevice")} htmlFor="dm-default-local">
-              <Select
-                value={machineId}
-                disabled={loading || desktopMachines.length === 0}
-                onValueChange={handleMachineChange}
-              >
-                <SelectTrigger id="dm-default-local">
-                  <SelectValue placeholder={t("agent.field.localDeviceEmpty")} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {desktopMachines.map((item) => (
-                      <SelectItem key={item.id} value={item.id}>
-                        {item.name} · {t(machineStateKey(item.daemon_state))}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </FormField>
           ) : null}
 
           <div className="grid items-end gap-4 desk:grid-cols-2">

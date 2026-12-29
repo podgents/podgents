@@ -102,7 +102,7 @@ type DirectModelInfo struct {
 	Tool          string `json:"tool"`
 	Model         string `json:"model"`
 	ThinkingLevel string `json:"thinking_level,omitempty"`
-	FastMode      bool   `json:"fast_mode,omitempty"`
+	FastMode      bool   `json:"fast_mode"`
 }
 
 // GetDirectModels returns the workspace direct-model configuration with an initialized model list.
@@ -197,145 +197,6 @@ func (s *Service) SaveDirectModels(ctx context.Context, workspaceID, actorID str
 	return s.GetDirectModels(ctx, workspaceID)
 }
 
-// ResolveDirectModel merges workspace defaults, an optional preset, and per-topic overrides.
-func ResolveDirectModel(cfg DirectModelConfig, sel DirectModelSelection) (ResolvedDirectModel, error) {
-	presetID := strings.TrimSpace(sel.PresetID)
-	selRuntime := strings.TrimSpace(sel.RuntimeKind)
-	selMachine := strings.TrimSpace(sel.MachineID)
-	selTool := strings.TrimSpace(sel.Tool)
-	selModel := strings.TrimSpace(sel.Model)
-	selLabel := strings.TrimSpace(sel.Label)
-
-	if presetID == "" && selModel == "" && selTool == "" && selRuntime == "" && selMachine == "" && cfg.DefaultModelID != "" {
-		presetID = cfg.DefaultModelID
-	}
-
-	var preset *DirectModelPreset
-	if presetID != "" {
-		for i := range cfg.Models {
-			if cfg.Models[i].ID == presetID {
-				p := cfg.Models[i]
-				preset = &p
-				break
-			}
-		}
-		if preset == nil {
-			return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-				"field": "direct_model.preset_id", "reason": "preset_not_found",
-			})
-		}
-	}
-
-	defaultKind := strings.TrimSpace(cfg.DefaultRuntimeKind)
-	if defaultKind == "" {
-		defaultKind = "machine"
-	}
-	presetKind := defaultKind
-	if preset != nil && preset.RuntimeKind != "" {
-		presetKind = preset.RuntimeKind
-	}
-	runtimeKind := presetKind
-	if selRuntime != "" {
-		runtimeKind = selRuntime
-	}
-	if !allowedDirectRuntimeSet[runtimeKind] {
-		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "direct_model.runtime_kind",
-		})
-	}
-
-	var machineID string
-	if runtimeKind != "official" {
-		if selMachine != "" {
-			machineID = selMachine
-		} else if preset != nil && preset.MachineID != "" && presetKind == runtimeKind {
-			machineID = preset.MachineID
-		} else if defaultKind == runtimeKind {
-			machineID = cfg.DefaultMachineID
-		}
-	}
-
-	var tool string
-	if runtimeKind == "official" || runtimeKind == "local" {
-		if selTool != "" && selTool != "pi" {
-			tool = selTool
-		} else {
-			tool = "pi"
-		}
-	} else {
-		if selTool != "" {
-			tool = selTool
-		} else if preset != nil && preset.Tool != "" && presetKind == runtimeKind {
-			tool = preset.Tool
-		} else if defaultKind == runtimeKind {
-			tool = cfg.DefaultTool
-		}
-	}
-
-	model := selModel
-	if model == "" && preset != nil {
-		model = preset.Model
-	}
-	if model != "" && !directModelIDPattern.MatchString(model) {
-		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "direct_model.model",
-		})
-	}
-
-	thinking := cfg.DefaultThinkingLevel
-	if preset != nil && preset.ThinkingLevel != "" {
-		thinking = preset.ThinkingLevel
-	}
-	if sel.ThinkingLevel != nil {
-		thinking = strings.TrimSpace(*sel.ThinkingLevel)
-	}
-	if utf8.RuneCountInString(thinking) > 32 || hasControlChar(thinking) {
-		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "direct_model.thinking_level",
-		})
-	}
-
-	fastMode := cfg.DefaultFastMode
-	if preset != nil && preset.FastMode != nil {
-		fastMode = *preset.FastMode
-	}
-	if sel.FastMode != nil {
-		fastMode = *sel.FastMode
-	}
-	if runtimeKind == "official" || runtimeKind == "local" {
-		fastMode = false
-	}
-
-	label := selLabel
-	if label == "" {
-		if preset != nil && (selModel == "" || selModel == preset.Model) && preset.Label != "" {
-			label = preset.Label
-		} else if model != "" {
-			label = model
-		} else if tool != "" {
-			label = tool
-		} else {
-			label = "Model"
-		}
-	}
-	if utf8.RuneCountInString(label) > 80 {
-		return ResolvedDirectModel{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
-			"field": "direct_model.label",
-		})
-	}
-
-	return ResolvedDirectModel{
-		PresetID:      presetID,
-		Label:         label,
-		RuntimeKind:   runtimeKind,
-		MachineID:     machineID,
-		Tool:          tool,
-		Model:         model,
-		ThinkingLevel: thinking,
-		FastMode:      fastMode,
-	}, nil
-}
-
 func normalizeDirectModelConfig(in DirectModelConfigWrite) (DirectModelConfigWrite, error) {
 	kind := strings.TrimSpace(in.DefaultRuntimeKind)
 	if kind == "" {
@@ -345,7 +206,8 @@ func normalizeDirectModelConfig(in DirectModelConfigWrite) (DirectModelConfigWri
 		return DirectModelConfigWrite{}, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{"field": "default_runtime_kind"})
 	}
 	machineID := strings.TrimSpace(in.DefaultMachineID)
-	if kind == "official" {
+	if kind == "official" || kind == "local" {
+		// Workspace-level local runtime resolves each initiating user's own desktop device.
 		machineID = ""
 	} else if machineID != "" {
 		if _, err := uuid.Parse(machineID); err != nil {
@@ -409,7 +271,7 @@ func normalizeDirectModelConfig(in DirectModelConfigWrite) (DirectModelConfigWri
 		}
 
 		itemMachine := strings.TrimSpace(raw.MachineID)
-		if effectiveKind == "official" {
+		if effectiveKind == "official" || effectiveKind == "local" {
 			itemMachine = ""
 		} else if itemMachine != "" {
 			if _, err := uuid.Parse(itemMachine); err != nil {

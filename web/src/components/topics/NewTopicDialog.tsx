@@ -241,13 +241,12 @@ export function NewTopicDialog({
   }, [open, config.workspaceId, initialProjectId, initialAgentId, initialGroupId]);
 
   useEffect(() => {
-    if (!open || directModelTouched || groupId || initialAgentId || initialGroupId || !directModels?.models.length) {
+    if (!open || !directModels) return;
+    if (directModel?.preset_id && !directModels.models.some((item) => item.id === directModel.preset_id)) {
+      setDirectModel(null);
       return;
     }
-    if (directModel?.preset_id) {
-      if (!directModels.models.some((item) => item.id === directModel.preset_id)) {
-        setDirectModel(null);
-      }
+    if (directModelTouched || groupId || initialAgentId || initialGroupId || directModel || directModels.models.length === 0) {
       return;
     }
     const saved = readNewTopicDefaults(config.workspaceId);
@@ -435,7 +434,7 @@ export function NewTopicDialog({
         owner === "self"
           ? ownerCandidates[0]
           : ownerCandidates.find((item) => personKey(item) === owner);
-      const directModelInput = group ? undefined : toDirectModelInput(directModel);
+      const directModelInput = group || !resolvedDirectModel ? undefined : toDirectModelInput(directModel);
       const effectiveVisibility = localDirectModel ? "private" : visibility;
       const topic = await createTopic(config, {
         visibility: effectiveVisibility,
@@ -783,6 +782,7 @@ export function NewTopicDialog({
                 config={directModels}
                 machines={machines}
                 modelService={modelService}
+                currentUserId={currentUserId}
                 value={directModel}
                 onChange={handleDirectModelChange}
               />

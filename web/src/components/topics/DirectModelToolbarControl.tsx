@@ -31,6 +31,7 @@ export interface DirectModelToolbarControlProps {
   config: DirectModelConfig | null | undefined;
   machines?: Machine[] | null;
   modelService?: ModelService | null;
+  currentUserId?: string | null;
   value: DirectModelDraft | null;
   onChange?: (next: DirectModelDraft | null) => void;
   /** Optional commit callback used for mid-topic updates (PATCH /topics/{id}). */
@@ -50,6 +51,7 @@ export function DirectModelToolbarControl({
   config,
   machines = [],
   modelService = null,
+  currentUserId = null,
   value,
   onChange,
   onCommit,
@@ -77,7 +79,9 @@ export function DirectModelToolbarControl({
   if (presets.length === 0 && !committedResolved) return null;
 
   const activeMachinesList = activeMachines(machines);
-  const desktopMachinesList = activeMachinesList.filter((item) => item.kind === "desktop");
+  const desktopMachinesList = activeMachinesList.filter(
+    (item) => item.kind === "desktop" && (!currentUserId || !item.owner_user_id || item.owner_user_id === currentUserId),
+  );
   const effectiveMachineList = resolved?.runtime_kind === "local" ? desktopMachinesList : activeMachinesList;
   const effectiveToolList = usableTools(resolved?.machine);
   const thinkingOptions =

@@ -22,16 +22,25 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		return Topic{}, err
 	}
 
-	var resolvedDirectModel *modelcfg.ResolvedDirectModel
+	var directModelCfg modelcfg.DirectModelConfig
 	if in.DirectModel != nil {
-		resolved, err := s.resolveDirectModel(ctx, workspaceID, *in.DirectModel)
+		directModelCfg, err = s.loadDirectModelConfig(ctx, workspaceID)
 		if err != nil {
 			return Topic{}, err
 		}
-		if err := s.directModels.PrepareDirectModel(ctx, workspaceID, resolved); err != nil {
-			return Topic{}, err
+		// Pre-resolve against the current topic to provision official runtime outside the tx when needed.
+		preItem, preErr := s.loadTopic(ctx, s.pool, workspaceID, topicID, false)
+		if preErr == nil {
+			if preSpec, specErr := s.resolveDirectModelUpdate(ctx, s.pool, workspaceID, preItem, directModelCfg, *in.DirectModel); specErr == nil {
+				if err := s.directModels.PrepareDirectModel(ctx, workspaceID, preSpec); err != nil {
+					return Topic{}, err
+				}
+			}
+		} else if preSpec, specErr := modelcfg.ResolveDirectModel(directModelCfg, *in.DirectModel); specErr == nil {
+			if err := s.directModels.PrepareDirectModel(ctx, workspaceID, preSpec); err != nil {
+				return Topic{}, err
+			}
 		}
-		resolvedDirectModel = &resolved
 	}
 
 	type txOut struct {
@@ -66,24 +75,30 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		directModelAgentID := item.DirectModelAgentID
 		directModelPresetID := item.DirectModelPresetID
 		directModelAttached := false
-		if resolvedDirectModel != nil {
+		var resolvedDirectModel *modelcfg.ResolvedDirectModel
+		if in.DirectModel != nil {
 			if item.GroupID != "" {
 				return txOut{}, invalid("direct_model", "conflicts_with_group")
 			}
+			resolved, err := s.resolveDirectModelUpdate(ctx, tx, workspaceID, item, directModelCfg, *in.DirectModel)
+			if err != nil {
+				return txOut{}, err
+			}
+			resolvedDirectModel = &resolved
 			if directModelAgentID != "" {
 				if _, err := s.directModels.UpdateDirectModelTx(ctx, tx, workspaceID, actorUserID,
-					directModelAgentID, effectiveVisibility, *resolvedDirectModel); err != nil {
+					directModelAgentID, effectiveVisibility, resolved); err != nil {
 					return txOut{}, err
 				}
-				directModelPresetID = resolvedDirectModel.PresetID
+				directModelPresetID = resolved.PresetID
 			} else {
 				dmInfo, err := s.directModels.CreateDirectModelTx(ctx, tx, workspaceID, actorUserID,
-					effectiveVisibility, *resolvedDirectModel)
+					effectiveVisibility, resolved)
 				if err != nil {
 					return txOut{}, err
 				}
 				directModelAgentID = dmInfo.AgentID
-				directModelPresetID = resolvedDirectModel.PresetID
+				directModelPresetID = resolved.PresetID
 				directModelAttached = true
 			}
 		} else if in.Visibility != nil && *in.Visibility != item.Visibility && directModelAgentID != "" && s.directModels != nil {

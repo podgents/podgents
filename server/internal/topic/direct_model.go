@@ -2,6 +2,7 @@ package topic
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,17 +31,41 @@ func (s *Service) SetDirectModels(catalog DirectModelCatalog, manager DirectMode
 	s.directModels = manager
 }
 
-func (s *Service) resolveDirectModel(ctx context.Context, workspaceID string, in DirectModelInput) (modelcfg.ResolvedDirectModel, error) {
+func (s *Service) loadDirectModelConfig(ctx context.Context, workspaceID string) (modelcfg.DirectModelConfig, error) {
 	if s.directModels == nil {
-		return modelcfg.ResolvedDirectModel{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "direct_model_unavailable"})
+		return modelcfg.DirectModelConfig{}, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "direct_model_unavailable"})
 	}
 	cfg := modelcfg.DirectModelConfig{DefaultRuntimeKind: "machine", Models: []modelcfg.DirectModelPreset{}}
 	if s.directModelCatalog != nil {
 		loaded, err := s.directModelCatalog.GetDirectModels(ctx, workspaceID)
 		if err != nil {
-			return modelcfg.ResolvedDirectModel{}, err
+			return modelcfg.DirectModelConfig{}, err
 		}
 		cfg = loaded
+	}
+	return cfg, nil
+}
+
+func (s *Service) resolveDirectModel(ctx context.Context, workspaceID string, in DirectModelInput) (modelcfg.ResolvedDirectModel, error) {
+	cfg, err := s.loadDirectModelConfig(ctx, workspaceID)
+	if err != nil {
+		return modelcfg.ResolvedDirectModel{}, err
+	}
+	return modelcfg.ResolveDirectModel(cfg, in)
+}
+
+func (s *Service) resolveDirectModelUpdate(ctx context.Context, q sqlkit.Querier, workspaceID string,
+	item topicRow, cfg modelcfg.DirectModelConfig, in DirectModelInput) (modelcfg.ResolvedDirectModel, error) {
+
+	if item.DirectModelAgentID != "" && strings.TrimSpace(in.PresetID) == "" {
+		loaded, err := s.directModels.LoadDirectModels(ctx, q, workspaceID, []string{item.DirectModelAgentID})
+		if err != nil {
+			return modelcfg.ResolvedDirectModel{}, err
+		}
+		if current, ok := loaded[item.DirectModelAgentID]; ok {
+			current.PresetID = item.DirectModelPresetID
+			return modelcfg.ResolveDirectModelUpdate(cfg, current, in)
+		}
 	}
 	return modelcfg.ResolveDirectModel(cfg, in)
 }

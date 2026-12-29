@@ -64,9 +64,7 @@ export function DirectModelPresetRow({
 }: DirectModelPresetRowProps) {
   const { t } = useI18n();
   const resolved = resolvePresetRuntime(defaults, preset);
-  const activeList = activeMachines(machines);
-  const desktopList = activeList.filter((item) => item.kind === "desktop");
-  const machineList = resolved.runtime_kind === "local" ? desktopList : activeList;
+  const machineList = activeMachines(machines);
   const effectiveMachine = machines.find((item) => item.id === resolved.machine_id);
   const toolOptions = usableTools(effectiveMachine);
   const availableModels = modelsForRuntime(
@@ -225,7 +223,7 @@ export function DirectModelPresetRow({
                   const kind = next === INHERIT ? undefined : (next as AgentRuntimeKind);
                   onChange({
                     runtime_kind: kind,
-                    machine_id: kind === "official" ? undefined : preset.machine_id,
+                    machine_id: kind && kind !== "machine" ? undefined : preset.machine_id,
                     tool: kind && kind !== "machine" ? undefined : preset.tool,
                   });
                 }}
@@ -248,7 +246,7 @@ export function DirectModelPresetRow({
               </Select>
             </label>
 
-            {resolved.runtime_kind !== "official" ? (
+            {resolved.runtime_kind === "machine" ? (
               <label className="flex min-w-0 flex-col gap-1">
                 <span className="text-micro text-ink-3">{t("agent.field.machine")}</span>
                 <Select

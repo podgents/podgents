@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
+import { NewTopicDialog } from "@/components/topics/NewTopicDialog";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { ParticipantDialog } from "@/components/topics/ParticipantDialog";
 import { buildDirectory } from "@/components/topics/directory";
@@ -11,6 +12,7 @@ import {
   toDirectModelInput,
 } from "@/components/topics/directModelResolve";
 import type { DirectModelConfig, Machine, ModelService } from "@/lib/catalog";
+import { writeNewTopicDefaults } from "@/lib/newTopicDefaults";
 import { setEditorText } from "./editor";
 import { makeAgent, makeTopic, TEST_CONFIG } from "./fixtures";
 import { renderApp } from "./harness";
@@ -148,6 +150,44 @@ describe("directModelResolve", () => {
     expect(hydrated).toEqual({ preset_id: "opus", thinking_level: "low" });
   });
 
+  it("preserves explicit fast_mode=false when preset default has fast_mode enabled", () => {
+    const fastConfig: DirectModelConfig = {
+      ...DIRECT_MODELS,
+      default_fast_mode: true,
+    };
+    const hydrated = draftFromTopicDirectModel(
+      {
+        agent_id: "a-dm-2",
+        preset_id: "opus",
+        label: "Claude Opus 4.6",
+        runtime_kind: "machine",
+        machine_id: "m-1",
+        tool: "claude-code",
+        model: "claude-opus-4-6",
+        thinking_level: "high",
+        fast_mode: false,
+      },
+      fastConfig,
+    );
+    expect(hydrated).toEqual({ preset_id: "opus", fast_mode: false });
+    const resolved = resolveDirectModelDraft(fastConfig, hydrated, MACHINES, MODEL_SERVICE);
+    expect(resolved?.fast_mode).toBe(false);
+    expect(resolved?.customized).toBe(true);
+  });
+
+  it("does not inherit workspace machine_id for shared local presets", () => {
+    const localConfig: DirectModelConfig = {
+      default_runtime_kind: "local",
+      default_machine_id: "m-other-user",
+      default_fast_mode: false,
+      default_model_id: "local-pi",
+      models: [{ id: "local-pi", label: "Local Pi", model: "official-fast", machine_id: "m-other-user" }],
+    };
+    const resolved = resolveDirectModelDraft(localConfig, { preset_id: "local-pi" }, MACHINES, MODEL_SERVICE);
+    expect(resolved?.runtime_kind).toBe("local");
+    expect(resolved?.machine_id).toBe("");
+  });
+
   it("generates unique preset slugs", () => {
     expect(slugifyPresetId("Claude Opus 4.6", [])).toBe("claude-opus-4-6");
     expect(slugifyPresetId("Claude Opus 4.6", ["claude-opus-4-6"])).toBe("claude-opus-4-6-2");
@@ -209,6 +249,73 @@ describe("Direct model UI flows", () => {
       }),
     );
     expect(onCreated).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears stale saved direct_model_preset_id when workspace empties presets in stage and dialog", async () => {
+    const emptyModels: DirectModelConfig = {
+      default_runtime_kind: "machine",
+      default_fast_mode: false,
+      models: [],
+    };
+    writeNewTopicDefaults(TEST_CONFIG.workspaceId, {
+      visibility: "public",
+      mode: "free",
+      participants: [],
+      direct_model_preset_id: "removed-preset",
+    });
+    convMocks.createTopic.mockResolvedValue(makeTopic({ id: "t-clean-1" }));
+
+    const stage = renderApp(
+      <NewTopicStage
+        config={TEST_CONFIG}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        machines={MACHINES}
+        directModels={emptyModels}
+        modelService={MODEL_SERVICE}
+        groups={[]}
+        projects={[]}
+        onCreated={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+    setEditorText(screen.getByRole("textbox", { name: "首条内容" }), "普通话题内容");
+    fireEvent.click(screen.getByRole("button", { name: "创建并发送" }));
+    await waitFor(() => expect(convMocks.createTopic).toHaveBeenCalledTimes(1));
+    expect(convMocks.createTopic.mock.calls[0]?.[1]?.direct_model).toBeUndefined();
+    stage.unmount();
+
+    writeNewTopicDefaults(TEST_CONFIG.workspaceId, {
+      visibility: "public",
+      mode: "free",
+      participants: [],
+      direct_model_preset_id: "removed-preset",
+    });
+    convMocks.createTopic.mockReset();
+    convMocks.createTopic.mockResolvedValue(makeTopic({ id: "t-clean-2" }));
+
+    renderApp(
+      <NewTopicDialog
+        open
+        config={TEST_CONFIG}
+        currentUserId="u1"
+        agents={[]}
+        members={[]}
+        machines={MACHINES}
+        directModels={emptyModels}
+        modelService={MODEL_SERVICE}
+        groups={[]}
+        projects={[]}
+        onClose={() => undefined}
+        onCreated={() => undefined}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+    setEditorText(screen.getByRole("textbox", { name: "首条内容" }), "弹窗普通话题");
+    fireEvent.click(screen.getByRole("button", { name: "创建并发送" }));
+    await waitFor(() => expect(convMocks.createTopic).toHaveBeenCalledTimes(1));
+    expect(convMocks.createTopic.mock.calls[0]?.[1]?.direct_model).toBeUndefined();
   });
 
   it("marks direct-model participants in buildDirectory and preserves them in ParticipantDialog", async () => {

@@ -3,6 +3,12 @@ ALTER TABLE topics
     DROP COLUMN IF EXISTS direct_model_preset_id,
     DROP COLUMN IF EXISTS direct_model_agent_id;
 
+-- Archive topic-scoped direct-model entities before restoring the workspace-wide unique name index
+-- so historical references in runs and topics stay intact without colliding on shared model names.
+UPDATE agents
+SET archived_at = COALESCE(archived_at, now())
+WHERE kind = 'direct_model' AND deleted_at IS NULL AND archived_at IS NULL;
+
 DROP INDEX IF EXISTS agents_workspace_kind_idx;
 DROP INDEX IF EXISTS agents_workspace_name;
 CREATE UNIQUE INDEX agents_workspace_name

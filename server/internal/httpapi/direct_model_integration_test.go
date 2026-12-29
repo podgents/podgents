@@ -303,4 +303,19 @@ func TestDirectModelChatLifecycle(t *testing.T) {
 	if dmAfter == nil || str(dmAfter, "tool") != "codex" || str(dmAfter, "model") != "gpt-5.4" || str(dmAfter, "thinking_level") != "xhigh" {
 		t.Fatalf("unexpected updated direct_model: %#v", dmAfter)
 	}
+	if fastVal, ok := dmAfter["fast_mode"].(bool); !ok || fastVal {
+		t.Fatalf("expected explicit fast_mode=false in response, got %#v", dmAfter["fast_mode"])
+	}
+
+	// Partial mid-topic tweak without preset_id preserves current model/tool instead of falling back to workspace default.
+	tweaked := env.request(http.MethodPatch, "/api/v1/workspaces/"+wsID+"/topics/"+topicID, memberToken, map[string]any{
+		"direct_model": map[string]any{
+			"thinking_level": "medium",
+		},
+	})
+	expectStatus(t, tweaked, http.StatusOK, "partial direct model tweak")
+	dmTweaked, _ := tweaked.body["direct_model"].(map[string]any)
+	if dmTweaked == nil || str(dmTweaked, "tool") != "codex" || str(dmTweaked, "model") != "gpt-5.4" || str(dmTweaked, "thinking_level") != "medium" {
+		t.Fatalf("partial update drifted away from current model: %#v", dmTweaked)
+	}
 }

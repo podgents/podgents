@@ -119,7 +119,7 @@ export function resolvePresetRuntime(
 ) {
   const runtime_kind: AgentRuntimeKind = preset.runtime_kind || config.default_runtime_kind || "machine";
   const machine_id =
-    runtime_kind === "official" ? "" : (preset.machine_id ?? config.default_machine_id ?? "");
+    runtime_kind === "machine" ? (preset.machine_id ?? config.default_machine_id ?? "") : "";
   const tool: AgentTool =
     runtime_kind === "machine" ? (preset.tool || config.default_tool || "claude-code") : "pi";
   const thinking_level = preset.thinking_level ?? config.default_thinking_level ?? "";
@@ -145,15 +145,17 @@ export function resolveDirectModelDraft(
   const runtime_kind: AgentRuntimeKind = draft.runtime_kind || baseKind;
 
   const baseMachine =
-    baseKind === "official" ? "" : (preset?.machine_id || config?.default_machine_id || "");
+    baseKind === "machine" ? (preset?.machine_id || config?.default_machine_id || "") : "";
   const machine_id =
     runtime_kind === "official"
       ? ""
-      : draft.machine_id !== undefined
-        ? draft.machine_id
-        : runtime_kind === baseKind
-          ? baseMachine
-          : "";
+      : runtime_kind === "local"
+        ? (draft.machine_id ?? "")
+        : draft.machine_id !== undefined
+          ? draft.machine_id
+          : runtime_kind === baseKind
+            ? baseMachine
+            : "";
 
   const baseTool: AgentTool =
     baseKind === "machine" ? (preset?.tool || config?.default_tool || "claude-code") : "pi";
@@ -232,6 +234,7 @@ export function draftFromTopicDirectModel(
   info: DirectModelInfo,
   config: DirectModelConfig | null | undefined,
 ): DirectModelDraft {
+  const currentFast = Boolean(info.fast_mode);
   const preset = info.preset_id ? config?.models.find((item) => item.id === info.preset_id) : undefined;
   if (!preset) {
     return {
@@ -240,7 +243,7 @@ export function draftFromTopicDirectModel(
       tool: info.tool,
       model: info.model,
       thinking_level: info.thinking_level ?? "",
-      fast_mode: info.fast_mode,
+      fast_mode: currentFast,
     };
   }
   const base = resolvePresetRuntime(
@@ -253,7 +256,7 @@ export function draftFromTopicDirectModel(
   if (info.tool !== base.tool) draft.tool = info.tool;
   if (info.model !== preset.model) draft.model = info.model;
   if ((info.thinking_level ?? "") !== base.thinking_level) draft.thinking_level = info.thinking_level ?? "";
-  if (info.fast_mode !== base.fast_mode) draft.fast_mode = info.fast_mode;
+  if (currentFast !== Boolean(base.fast_mode)) draft.fast_mode = currentFast;
   return draft;
 }
 

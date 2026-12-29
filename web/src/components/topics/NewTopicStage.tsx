@@ -343,15 +343,15 @@ export function NewTopicStage({
     setSelectedKeys((current) => (current.includes(key) ? current.filter((item) => item !== key) : [...current, key]));
   };
 
-  // Apply workspace default direct model once presets load if no explicit saved choice or group exists.
+  // Clear stale restored presets whenever workspace config is loaded (including empty model lists),
+  // and apply the workspace default preset on first visit when no explicit choice exists.
   useEffect(() => {
-    if (directModelTouched || groupId || !directModels?.models.length) return;
-    if (directModel?.preset_id) {
-      if (!directModels.models.some((item) => item.id === directModel.preset_id)) {
-        setDirectModel(null);
-      }
+    if (!directModels) return;
+    if (directModel?.preset_id && !directModels.models.some((item) => item.id === directModel.preset_id)) {
+      setDirectModel(null);
       return;
     }
+    if (directModelTouched || groupId || directModel || directModels.models.length === 0) return;
     const saved = readNewTopicDefaults(config.workspaceId);
     if (!saved && directModels.default_model_id && selectedKeys.length === 0) {
       if (directModels.models.some((item) => item.id === directModels.default_model_id)) {
@@ -403,7 +403,7 @@ export function NewTopicStage({
       const participants = group ? [] : selectedPeople.map((item) => ({ kind: item.kind, id: item.id }));
       const ownerEntry =
         owner === "self" ? ownerCandidates[0] : ownerCandidates.find((item) => personKey(item) === owner);
-      const directModelInput = group ? undefined : toDirectModelInput(directModel);
+      const directModelInput = group || !resolvedDirectModel ? undefined : toDirectModelInput(directModel);
       const effectiveVisibility = localDirectModel ? "private" : visibility;
       const topic = await createTopic(config, {
         visibility: effectiveVisibility,
@@ -721,6 +721,7 @@ export function NewTopicStage({
                 config={directModels}
                 machines={machines}
                 modelService={modelService}
+                currentUserId={currentUserId}
                 value={directModel}
                 onChange={handleDirectModelChange}
               />

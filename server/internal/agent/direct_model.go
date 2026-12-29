@@ -252,6 +252,12 @@ func (s *Service) validateDirectModelSlotTx(ctx context.Context, tx pgx.Tx, work
 		FastMode:      spec.FastMode,
 		LaunchArgs:    []string{},
 	}
+	// Verify desktop ownership and registration when an explicit local machine ID is supplied.
+	if slot.RuntimeKind == RuntimeKindLocal && slot.MachineID != "" {
+		if _, _, err := s.validateLocalMachine(ctx, tx, workspaceID, ownerID, slot.MachineID); err != nil {
+			return RuntimeSlot{}, RuntimePool{}, err
+		}
+	}
 	seenIDs := map[string]bool{}
 	normalized, _, err := s.validatePoolSlot(ctx, tx, workspaceID, ownerID, visibility, 0, slot, true, seenIDs, previous)
 	if err != nil {

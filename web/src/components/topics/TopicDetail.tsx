@@ -276,6 +276,7 @@ export function TopicDetail({
                 config={directModels}
                 machines={machines}
                 modelService={modelService}
+                currentUserId={topic.created_by}
                 value={directModelDraft}
                 onCommit={async (next) => {
                   const payload = toDirectModelInput(next);

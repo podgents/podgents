@@ -1,6 +1,8 @@
 package modelcfg
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -46,6 +48,22 @@ func TestNormalizeDirectModelConfig(t *testing.T) {
 		}
 		if got.Models[2].MachineID != "" || got.Models[2].Tool != "pi" || (got.Models[2].FastMode != nil && *got.Models[2].FastMode) {
 			t.Fatalf("official preset not normalized: %+v", got.Models[2])
+		}
+	})
+
+	t.Run("local workspace defaults and presets clear personal machine id", func(t *testing.T) {
+		got, err := normalizeDirectModelConfig(DirectModelConfigWrite{
+			DefaultRuntimeKind: "local",
+			DefaultMachineID:   "11111111-1111-1111-1111-111111111111",
+			Models: []DirectModelPreset{
+				{ID: "loc", Model: "qwen3", MachineID: "11111111-1111-1111-1111-111111111111"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("normalize failed: %v", err)
+		}
+		if got.DefaultMachineID != "" || got.Models[0].MachineID != "" {
+			t.Fatalf("local runtime should not retain workspace machine id: %+v", got)
 		}
 	})
 
@@ -123,9 +141,96 @@ func TestResolveDirectModel(t *testing.T) {
 		}
 	})
 
+	t.Run("local preset ignores workspace machine id unless caller specifies one", func(t *testing.T) {
+		localCfg := DirectModelConfig{
+			DefaultRuntimeKind: "local",
+			DefaultMachineID:   "11111111-1111-1111-1111-111111111111",
+			DefaultModelID:     "loc",
+			Models: []DirectModelPreset{
+				{ID: "loc", Label: "Local Pi", Model: "qwen3", MachineID: "11111111-1111-1111-1111-111111111111"},
+			},
+		}
+		got, err := ResolveDirectModel(localCfg, DirectModelSelection{PresetID: "loc"})
+		if err != nil {
+			t.Fatalf("resolve failed: %v", err)
+		}
+		if got.MachineID != "" || got.RuntimeKind != "local" || got.Tool != "pi" {
+			t.Fatalf("shared local preset must not inherit user machine id: %+v", got)
+		}
+		explicit, err := ResolveDirectModel(localCfg, DirectModelSelection{
+			PresetID:  "loc",
+			MachineID: "33333333-3333-3333-3333-333333333333",
+		})
+		if err != nil {
+			t.Fatalf("resolve explicit failed: %v", err)
+		}
+		if explicit.MachineID != "33333333-3333-3333-3333-333333333333" {
+			t.Fatalf("explicit MachineID = %q, want caller device", explicit.MachineID)
+		}
+	})
+
 	t.Run("unknown preset fails", func(t *testing.T) {
 		if _, err := ResolveDirectModel(cfg, DirectModelSelection{PresetID: "nope"}); err == nil {
 			t.Fatal("expected error for unknown preset")
+		}
+	})
+}
+
+func TestResolveDirectModelUpdate(t *testing.T) {
+	cfg := DirectModelConfig{
+		DefaultRuntimeKind:   "machine",
+		DefaultMachineID:     "11111111-1111-1111-1111-111111111111",
+		DefaultTool:          "claude-code",
+		DefaultThinkingLevel: "high",
+		DefaultFastMode:      true,
+		DefaultModelID:       "opus",
+		Models: []DirectModelPreset{
+			{ID: "opus", Label: "Claude Opus 4.6", Model: "claude-opus-4-6"},
+			{ID: "gpt", Label: "GPT 5.4", Model: "gpt-5.4", Tool: "codex", MachineID: "22222222-2222-2222-2222-222222222222", ThinkingLevel: "xhigh", FastMode: boolPtr(false)},
+		},
+	}
+	current := DirectModelInfo{
+		AgentID:       "a-1",
+		PresetID:      "gpt",
+		Label:         "GPT 5.4",
+		RuntimeKind:   "machine",
+		MachineID:     "22222222-2222-2222-2222-222222222222",
+		Tool:          "codex",
+		Model:         "gpt-5.4",
+		ThinkingLevel: "xhigh",
+		FastMode:      false,
+	}
+
+	t.Run("partial thinking update keeps current model, tool and machine", func(t *testing.T) {
+		got, err := ResolveDirectModelUpdate(cfg, current, DirectModelSelection{
+			ThinkingLevel: strPtr("medium"),
+		})
+		if err != nil {
+			t.Fatalf("update resolve failed: %v", err)
+		}
+		if got.PresetID != "gpt" || got.Model != "gpt-5.4" || got.Tool != "codex" ||
+			got.MachineID != "22222222-2222-2222-2222-222222222222" || got.ThinkingLevel != "medium" || got.FastMode {
+			t.Fatalf("partial update drifted to wrong config: %+v", got)
+		}
+	})
+
+	t.Run("explicit preset switch replaces config cleanly", func(t *testing.T) {
+		got, err := ResolveDirectModelUpdate(cfg, current, DirectModelSelection{PresetID: "opus"})
+		if err != nil {
+			t.Fatalf("switch resolve failed: %v", err)
+		}
+		if got.PresetID != "opus" || got.Model != "claude-opus-4-6" || got.Tool != "claude-code" || !got.FastMode {
+			t.Fatalf("preset switch mismatch: %+v", got)
+		}
+	})
+
+	t.Run("DirectModelInfo always marshals explicit fast_mode boolean", func(t *testing.T) {
+		raw, err := json.Marshal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `"fast_mode":false`) {
+			t.Fatalf("expected explicit fast_mode:false in JSON, got %s", raw)
 		}
 	})
 }
