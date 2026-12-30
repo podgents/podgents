@@ -92,8 +92,10 @@ export function ProjectLeadSplitter({
         event.currentTarget.setPointerCapture(event.pointerId);
         const parent = event.currentTarget.parentElement;
         const containerWidth = parent?.getBoundingClientRect().width ?? 0;
-        const currentVisual = Number.parseFloat(parent?.style.getPropertyValue("--lead-w") || "") || width;
-        origin.current = { x: event.clientX, width: currentVisual, containerWidth };
+        const rawVisual = Number.parseFloat(parent?.style.getPropertyValue("--lead-w") || "") || width;
+        const startWidth = clampDockWidth(rawVisual, containerWidth);
+        origin.current = { x: event.clientX, width: startWidth, containerWidth };
+        paint(parent, startWidth, containerWidth);
         document.body.classList.add("col-resizing");
         setDragging(true);
       }}
@@ -114,8 +116,10 @@ export function ProjectLeadSplitter({
         const delta = (event.key === "ArrowLeft" ? 1 : -1) * LEAD_DOCK_STEP;
         const parent = event.currentTarget.parentElement;
         const containerWidth = parent?.getBoundingClientRect().width;
-        paint(parent, width + delta, containerWidth);
-        onResize(width + delta, containerWidth);
+        const current = clampDockWidth(width, containerWidth);
+        const next = clampDockWidth(current + delta, containerWidth);
+        paint(parent, next, containerWidth);
+        onResize(next, containerWidth);
       }}
       className="group relative flex w-2.5 flex-none cursor-col-resize touch-none select-none items-center justify-center outline-none"
     >
