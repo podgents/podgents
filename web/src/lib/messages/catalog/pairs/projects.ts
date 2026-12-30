@@ -85,6 +85,7 @@ export const projects = {
   "projects.view.overview": ["Overview", "概览"],
   "projects.view.lead": ["Lead", "Lead 对话"],
   "projects.leadRoom.title": ["Lead Room", "Lead 指挥室"],
+  "projects.leadRoom.resize": ["Resize Lead Room", "拖动调整对话区宽度"],
   "projects.leadRoom.openFull": ["Open topic", "打开完整话题"],
   "projects.leadRoom.placeholder": ["Steer {name}…", "向 {name} 下达目标或指令…"],
   "projects.leadRoom.starterPlan": ["Break down into tasks", "拆解项目任务"],

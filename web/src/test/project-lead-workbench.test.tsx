@@ -418,4 +418,26 @@ describe("Lead Agent project workbench UI", () => {
     expect(dispatchBtn.disabled).toBe(true);
     expect(dispatchBtn.title).toBe("请先保存改动后再派发");
   });
+
+  it("uses compact single-row header and resizes the docked Lead Room via splitter", () => {
+    localStorage.removeItem("podgents.projectLeadDockWidth");
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    // No redundant back-link or heavy description banner in compact workbench mode.
+    expect(screen.queryByRole("button", { name: "返回项目列表" })).toBeNull();
+    expect(screen.queryByText("Checkout and ledger revamp")).toBeNull();
+
+    const splitter = screen.getByRole("separator", { name: "拖动调整对话区宽度" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("440");
+
+    // ArrowLeft widens the right-docked Lead Room by 20px and persists to localStorage.
+    fireEvent.keyDown(splitter, { key: "ArrowLeft" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("460");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("460");
+
+    // Double-click restores default width.
+    fireEvent.doubleClick(splitter);
+    expect(splitter.getAttribute("aria-valuenow")).toBe("440");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("440");
+  });
 });
