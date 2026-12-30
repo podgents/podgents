@@ -35,6 +35,7 @@ import {
 } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import type { Member } from "@/lib/identity";
+import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { navigate } from "@/lib/router";
@@ -51,6 +52,8 @@ export interface ProjectLeadRoomProps {
   onOpenTaskTopic: (topicId: string) => void;
   onCreateTask?: () => void;
   onCollapse?: () => void;
+  /** Flush right-docked mode: edge-to-edge surface without an outer rounded card border. */
+  flush?: boolean;
 }
 
 /**
@@ -69,6 +72,7 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   onOpenTaskTopic,
   onCreateTask,
   onCollapse,
+  flush = false,
 }: ProjectLeadRoomProps) {
   const { t } = useI18n();
   const { toast } = useToast();
@@ -311,15 +315,20 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-line-soft bg-surface">
-      <header className="flex flex-none items-center gap-2 border-b border-line-soft px-3.5 py-2.5">
+    <div
+      className={cn(
+        "flex h-full min-h-0 flex-col overflow-hidden bg-surface",
+        !flush && "rounded-2xl border border-line-soft",
+      )}
+    >
+      <header className="flex h-10 flex-none items-center gap-2 border-b border-line-soft px-3">
         <EntityAvatar
           value={project.lead_agent_avatar || leadAgent?.avatar}
           name={leadName}
-          size={24}
-          fallback={<AgentMark agentId={project.lead_agent_id ?? ""} name={leadName} size={24} />}
+          size={22}
+          fallback={<AgentMark agentId={project.lead_agent_id ?? ""} name={leadName} size={22} />}
         />
-        <span className="min-w-0 flex-1 truncate text-small font-semibold text-ink">{leadName}</span>
+        <span className="min-w-0 flex-1 truncate text-mini font-semibold text-ink">{leadName}</span>
         {leadWorking ? (
           <span className="size-2 flex-none animate-pulse rounded-full bg-terra" title={t("projects.tasks.running")} />
         ) : null}

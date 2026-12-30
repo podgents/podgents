@@ -14,6 +14,7 @@ import { setEditorText } from "@/test/editor";
 import { renderApp } from "@/test/harness";
 
 const mocks = vi.hoisted(() => ({
+  narrow: false,
   session: {
     config: { baseUrl: "", workspaceId: "w1", token: "t" },
     user: { id: "u1", display_name: "林知远" },
@@ -73,8 +74,8 @@ vi.mock("@/hooks/useCatalog", async (importOriginal) => ({
   useWorkspaceLinks: () => ok([]),
 }));
 vi.mock("@/hooks/use-mobile", () => ({
-  useBelow: () => false,
-  useIsMobile: () => false,
+  useBelow: () => mocks.narrow,
+  useIsMobile: () => mocks.narrow,
 }));
 vi.mock("@/hooks/useRepositories", () => ({ useRepositories: () => ok(mocks.repos) }));
 vi.mock("@/hooks/useMembers", () => ({ useMembers: () => ({ members: mocks.members, loading: false, failure: null, reload: vi.fn() }) }));
@@ -259,6 +260,7 @@ const SAMPLE_TASKS: ProjectTask[] = [
 
 describe("Lead Agent project workbench UI", () => {
   beforeEach(() => {
+    mocks.narrow = false;
     mocks.agents = [
       makeAgent({ id: "a-lead", name: "LeadBot", enabled: true, can_use: true }),
       makeAgent({ id: "a-worker", name: "WorkerBot", enabled: true, can_use: true }),
@@ -417,5 +419,70 @@ describe("Lead Agent project workbench UI", () => {
     fireEvent.change(screen.getByDisplayValue("Implement export endpoint"), { target: { value: "Implement CSV export" } });
     expect(dispatchBtn.disabled).toBe(true);
     expect(dispatchBtn.title).toBe("请先保存改动后再派发");
+  });
+
+  it("uses compact single-row header and resizes the docked Lead Room via splitter", () => {
+    localStorage.removeItem("podgents.projectLeadDockWidth");
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    // No redundant back-link or heavy description banner in compact workbench mode.
+    expect(screen.queryByRole("button", { name: "返回项目列表" })).toBeNull();
+    expect(screen.queryByText("Checkout and ledger revamp")).toBeNull();
+
+    const splitter = screen.getByRole("separator", { name: "拖动调整对话区宽度" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("440");
+
+    // ArrowLeft widens the right-docked Lead Room by 20px and persists to localStorage.
+    fireEvent.keyDown(splitter, { key: "ArrowLeft" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("460");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("460");
+
+    // Double-click restores default width.
+    fireEvent.doubleClick(splitter);
+    expect(splitter.getAttribute("aria-valuenow")).toBe("440");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("440");
+  });
+
+  it("clamps oversized stored dock width to container limit before narrowing", () => {
+    localStorage.setItem("podgents.projectLeadDockWidth", "760");
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    const splitter = screen.getByRole("separator", { name: "拖动调整对话区宽度" });
+    const container = splitter.parentElement!;
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
+      width: 1000,
+      height: 800,
+      top: 0,
+      left: 0,
+      right: 1000,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Displayed width in a 1000px container is 650px (65%). Pressing ArrowRight narrows immediately to 630px.
+    fireEvent.keyDown(splitter, { key: "ArrowRight" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("630");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("630");
+  });
+
+  it("exposes archive in overflow menu and keeps all 4 view tabs accessible on narrow viewports", async () => {
+    mocks.narrow = true;
+    mocks.api.setProjectArchived.mockResolvedValue({ ...LEAD_PROJECT, archived_at: TEST_NOW });
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    // On narrow viewports, Lead 对话 tab is unobstructed and opens the Lead Room.
+    const leadTab = screen.getByRole("radio", { name: "Lead 对话" });
+    fireEvent.click(leadTab);
+    expect(screen.getByText("拆解项目任务")).toBeTruthy();
+
+    // Overflow menu exposes Archive for active projects.
+    const moreBtn = screen.getByRole("button", { name: "更多" });
+    moreBtn.focus();
+    fireEvent.keyDown(moreBtn, { key: "Enter" });
+    const archiveItem = await screen.findByRole("menuitem", { name: "归档" });
+    fireEvent.click(archiveItem);
+    await waitFor(() => expect(mocks.api.setProjectArchived).toHaveBeenCalledWith(mocks.session.config, "w1", "p-lead", true));
   });
 });

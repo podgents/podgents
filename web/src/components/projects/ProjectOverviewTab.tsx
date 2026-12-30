@@ -33,6 +33,8 @@ export interface ProjectOverviewTabProps {
   envKnown: boolean;
   canManage: boolean;
   canCreateTopic: boolean;
+  /** Show project summary metadata inside overview when the compact workbench header omits it. */
+  showSummary?: boolean;
 }
 
 /**
@@ -46,6 +48,7 @@ export function ProjectOverviewTab({
   envKnown,
   canManage,
   canCreateTopic,
+  showSummary = false,
 }: ProjectOverviewTabProps) {
   const { t } = useI18n();
   const format = useFormat();
@@ -63,6 +66,23 @@ export function ProjectOverviewTab({
       columns="desk:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
       main={
         <div className="flex flex-col gap-4">
+          {showSummary && (project.description || project.dispatch_mode) ? (
+            <SectionCard
+              title={project.name}
+              action={
+                <div className="flex items-center gap-1.5">
+                  {project.dispatch_mode ? (
+                    <Pill tone="neutral" size="sm">{t(`projects.dispatch.${project.dispatch_mode}`)}</Pill>
+                  ) : null}
+                  <span className="text-micro text-ink-4">{t("projects.updated", { time: format.relative(project.updated_at) })}</span>
+                </div>
+              }
+              bodyClassName="px-4 pb-3.5 pt-1"
+            >
+              {project.description ? <p className="m-0 text-small leading-relaxed text-ink-2">{project.description}</p> : null}
+            </SectionCard>
+          ) : null}
+
           {project.brief ? (
             <SectionCard title={t("projects.field.brief")} bodyClassName="px-4 pb-4 pt-1">
               <div className="prose-body text-small text-ink">
