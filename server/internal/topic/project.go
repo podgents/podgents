@@ -161,6 +161,9 @@ func (s *ProjectService) CreateWithActor(ctx context.Context, workspaceID string
 	}
 	dispatchMode := ProjectDispatchReview
 	if in.DispatchMode != nil {
+		if actor.Kind == "agent" && *in.DispatchMode == ProjectDispatchAutonomous {
+			return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
+		}
 		dispatchMode = *in.DispatchMode
 	}
 	brief := ""
@@ -330,6 +333,9 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 			nextStatus = *in.Status
 		}
 		if in.DispatchMode != nil {
+			if *in.DispatchMode != curDispatchMode && actor.Kind == "agent" {
+				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
+			}
 			nextDispatchMode = *in.DispatchMode
 		}
 		if in.Brief != nil {
@@ -351,7 +357,13 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_lead"})
 			}
 			if *in.LeadAgentID == "" {
+				if curLeadTopicID != "" {
+					if err := s.retireProjectLeadTopicTx(ctx, tx, workspaceID, curLeadTopicID, actorUserID); err != nil {
+						return err
+					}
+				}
 				nextLeadID = ""
+				nextLeadTopicID = ""
 				nextDelegatedBy = ""
 			} else if *in.LeadAgentID != curLeadID || nextLeadTopicID == "" {
 				rec, err := s.validateLeadAgentTx(ctx, tx, workspaceID, *in.LeadAgentID, actorUserID)

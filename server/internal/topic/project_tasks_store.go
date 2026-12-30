@@ -267,6 +267,18 @@ func (s *ProjectService) validateProjectTaskRefsTx(ctx context.Context, tx pgx.T
 }
 
 func (s *ProjectService) replaceTaskDependenciesTx(ctx context.Context, tx pgx.Tx, workspaceID, projectID, taskID string, deps []string) error {
+	// Lock the parent project row to serialize dependency graph reads, cycle checks, and writes.
+	var locked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT true FROM projects
+		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
+		workspaceID, projectID).Scan(&locked); err != nil {
+		if sqlkit.IsNotFound(err) {
+			return v1.NewAPIError(v1.ErrNotFound, nil)
+		}
+		return v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	taskID = canonicalUUID(taskID)
 	if err := s.validateProjectTaskRefsTx(ctx, tx, workspaceID, projectID, "depends_on", deps); err != nil {
 		return err
 	}
@@ -316,10 +328,12 @@ func (s *ProjectService) canManageProjectTasksTx(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return false, false, "", v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	if createdBy == actorUserID || role == "admin" || role == "superadmin" {
-		return true, archived, leadAgentID, nil
+	// Agent callers are authorized strictly by their own agent identity (Lead Agent),
+	// never inheriting the originating human's admin or creator status.
+	if actor.Kind == "agent" {
+		return leadAgentID != "" && actor.ID == leadAgentID, archived, leadAgentID, nil
 	}
-	if actor.Kind == "agent" && leadAgentID != "" && actor.ID == leadAgentID {
+	if createdBy == actorUserID || role == "admin" || role == "superadmin" {
 		return true, archived, leadAgentID, nil
 	}
 	return false, archived, leadAgentID, nil

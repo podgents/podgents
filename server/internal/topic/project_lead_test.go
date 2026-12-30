@@ -91,12 +91,12 @@ func TestNormalizeProjectMembersAndTaskDeps(t *testing.T) {
 
 	t1 := uuid.NewString()
 	t2 := uuid.NewString()
-	if _, err := normalizeTaskDeps([]string{t1}, t1); err == nil {
-		t.Fatalf("expected error for self dependency")
+	if _, err := normalizeTaskDeps([]string{strings.ToUpper(t1)}, t1); err == nil {
+		t.Fatalf("expected error for uppercase self dependency")
 	}
-	deps, err := normalizeTaskDeps([]string{t1, t2, t1}, uuid.NewString())
-	if err != nil || len(deps) != 2 {
-		t.Fatalf("normalizeTaskDeps = (%v, %v), want 2 deduped items", deps, err)
+	deps, err := normalizeTaskDeps([]string{strings.ToUpper(t1), t2, t1}, uuid.NewString())
+	if err != nil || len(deps) != 2 || deps[0] != t1 {
+		t.Fatalf("normalizeTaskDeps = (%v, %v), want canonical lowercase deduped items", deps, err)
 	}
 
 	if _, err := normalizeTaskPRURL("javascript:alert(1)"); err == nil {
@@ -122,6 +122,11 @@ func TestDetectDependencyCycle(t *testing.T) {
 	}
 	if !detectDependencyCycle(edges, "A", []string{"D"}) {
 		t.Fatalf("indirect cycle A -> D -> C -> B -> A not detected")
+	}
+	uA := uuid.NewString()
+	uB := uuid.NewString()
+	if !detectDependencyCycle(map[string][]string{uB: {uA}}, strings.ToUpper(uA), []string{strings.ToUpper(uB)}) {
+		t.Fatalf("uppercase UUID cycle A -> B -> A not detected")
 	}
 	if detectDependencyCycle(edges, "A", nil) {
 		t.Fatalf("empty deps should never be a cycle")

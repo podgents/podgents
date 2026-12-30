@@ -107,9 +107,11 @@ func (s *ProjectService) ReportTask(ctx context.Context, workspaceID, projectID,
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return ProjectTask{}, err
 	}
-	if _, err := uuid.Parse(taskID); err != nil {
+	parsedTaskID, err := uuid.Parse(strings.TrimSpace(taskID))
+	if err != nil {
 		return ProjectTask{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
+	taskID = parsedTaskID.String()
 
 	type txOut struct {
 		statusChanged bool
@@ -117,7 +119,7 @@ func (s *ProjectService) ReportTask(ctx context.Context, workspaceID, projectID,
 		newVersion    int
 	}
 	out, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (txOut, error) {
-		manage, archived, _, err := s.canManageProjectTasksTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
+		manage, archived, leadAgentID, err := s.canManageProjectTasksTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
 		if err != nil {
 			return txOut{}, err
 		}
@@ -131,7 +133,12 @@ func (s *ProjectService) ReportTask(ctx context.Context, workspaceID, projectID,
 		actorKind, actorID := participantIsAgent(actor, actorUserID)
 		isAssignee := cur.AssigneeKind == actorKind && cur.AssigneeID == actorID
 		isReviewer := cur.ReviewerKind == actorKind && cur.ReviewerID == actorID
-		if !manage && !isAssignee && !isReviewer {
+		if actor.Kind == "agent" {
+			isLead := leadAgentID != "" && actor.ID == leadAgentID
+			if !isLead && !isAssignee && !isReviewer {
+				return txOut{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_task_participant"})
+			}
+		} else if !manage && !isAssignee && !isReviewer {
 			return txOut{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_task_participant"})
 		}
 

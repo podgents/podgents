@@ -77,15 +77,21 @@ func (s *ProjectService) ensureProjectLeadTopicTx(ctx context.Context, tx pgx.Tx
 	}
 
 	if existingTopicID != "" {
-		alive, err := sqlkit.QueryScalar[bool](ctx, tx, `
-			SELECT EXISTS (
-				SELECT 1 FROM topics
-				WHERE workspace_id = $1 AND id = $2 AND kind = 'project_lead' AND deleted_at IS NULL
-			)`, workspaceID, existingTopicID)
-		if err != nil {
+		var existingVis, existingOwner string
+		err := tx.QueryRow(ctx, `
+			SELECT visibility, coalesce(owner_id::text, '')
+			FROM topics
+			WHERE workspace_id = $1 AND id = $2 AND kind = 'project_lead' AND deleted_at IS NULL`,
+			workspaceID, existingTopicID).Scan(&existingVis, &existingOwner)
+		if sqlkit.IsNotFound(err) {
+			existingTopicID = ""
+		} else if err != nil {
 			return "", v1.NewAPIError(v1.ErrUnavailable, nil)
-		}
-		if !alive {
+		} else if existingVis != visibility || (existingVis == "private" && existingOwner != lead.ID) {
+			// Retire the old room instead of widening visibility or sharing private history across Leads.
+			if err := s.retireProjectLeadTopicTx(ctx, tx, workspaceID, existingTopicID, delegatedBy); err != nil {
+				return "", err
+			}
 			existingTopicID = ""
 		}
 	}
@@ -110,10 +116,10 @@ func (s *ProjectService) ensureProjectLeadTopicTx(ctx context.Context, tx pgx.Tx
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE topics
-		SET title = $3, visibility = $4, owner_kind = 'agent', owner_id = $5,
+		SET title = $3, owner_kind = 'agent', owner_id = $4,
 		    version = version + 1, updated_at = now()
 		WHERE workspace_id = $1 AND id = $2`,
-		workspaceID, existingTopicID, title, visibility, lead.ID); err != nil {
+		workspaceID, existingTopicID, title, lead.ID); err != nil {
 		return "", v1.NewAPIError(v1.ErrInternal, nil)
 	}
 	if err := s.syncLeadTopicParticipantsTx(ctx, tx, workspaceID, existingTopicID, lead, delegatedBy); err != nil {
@@ -122,8 +128,39 @@ func (s *ProjectService) ensureProjectLeadTopicTx(ctx context.Context, tx pgx.Tx
 	return existingTopicID, nil
 }
 
+// retireProjectLeadTopicTx closes a detached Lead room and removes its agent owner without widening visibility.
+func (s *ProjectService) retireProjectLeadTopicTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID, actorUserID string) error {
+	if topicID == "" {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE topics
+		SET status = 'done', owner_kind = 'user', owner_id = $3, hidden = true,
+		    version = version + 1, updated_at = now()
+		WHERE workspace_id = $1 AND id = $2 AND kind = 'project_lead' AND deleted_at IS NULL`,
+		workspaceID, topicID, actorUserID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_participants
+		SET role = 'member', removed_at = now()
+		WHERE workspace_id = $1 AND topic_id = $2 AND participant_kind = 'agent' AND removed_at IS NULL`,
+		workspaceID, topicID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	return nil
+}
+
 func (s *ProjectService) syncLeadTopicParticipantsTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID string,
 	lead leadAgentRecord, delegatedBy string) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_participants
+		SET role = 'member', removed_at = now()
+		WHERE workspace_id = $1 AND topic_id = $2 AND participant_kind = 'agent'
+		  AND participant_id <> $3 AND removed_at IS NULL`,
+		workspaceID, topicID, lead.ID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE topic_participants SET role = 'member'
 		WHERE workspace_id = $1 AND topic_id = $2 AND role = 'owner'

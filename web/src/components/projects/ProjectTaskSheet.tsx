@@ -218,6 +218,25 @@ export function ProjectTaskSheet({
     }
   };
 
+  const dirty = useMemo(() => {
+    if (!task) return false;
+    const origDeps = [...(task.depends_on ?? [])].sort().join(",");
+    const curDeps = [...dependsOn].sort().join(",");
+    return (
+      title.trim() !== task.title ||
+      spec.trim() !== (task.spec ?? "") ||
+      status !== task.status ||
+      priority !== task.priority ||
+      assignee !== actorValue(task.assignee?.kind, task.assignee?.id) ||
+      reviewer !== actorValue(task.reviewer?.kind, task.reviewer?.id) ||
+      curDeps !== origDeps ||
+      branch.trim() !== (task.branch ?? "") ||
+      prUrl.trim() !== (task.pr_url ?? "") ||
+      summary.trim() !== (task.result_summary ?? "") ||
+      blockedReason.trim() !== (task.blocked_reason ?? "")
+    );
+  }, [assignee, blockedReason, branch, dependsOn, prUrl, priority, reviewer, spec, status, summary, task, title]);
+
   const canDispatch = Boolean(
     task &&
       canManage &&
@@ -443,7 +462,12 @@ export function ProjectTaskSheet({
             ) : null}
             <div className="ml-auto flex items-center gap-2">
               {canDispatch ? (
-                <Button variant="default" onClick={() => void dispatch()} disabled={dispatching || busy}>
+                <Button
+                  variant="default"
+                  title={dirty ? t("projects.tasks.saveBeforeDispatch") : undefined}
+                  onClick={() => void dispatch()}
+                  disabled={dispatching || busy || dirty}
+                >
                   {dispatching ? <MosaicSpinner size={14} /> : <Play className="ic" aria-hidden="true" />}
                   {t(task?.topic_id ? "projects.tasks.redispatch" : "projects.tasks.dispatch")}
                 </Button>

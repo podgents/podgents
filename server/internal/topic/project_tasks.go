@@ -122,9 +122,11 @@ func (s *ProjectService) CreateTask(ctx context.Context, workspaceID, projectID 
 	}
 	parentID := strings.TrimSpace(in.ParentTaskID)
 	if parentID != "" {
-		if _, err := uuid.Parse(parentID); err != nil {
+		parsedParent, err := uuid.Parse(parentID)
+		if err != nil {
 			return ProjectTask{}, invalid("parent_task_id", "invalid_uuid")
 		}
+		parentID = parsedParent.String()
 	}
 
 	taskID, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (string, error) {
@@ -213,9 +215,11 @@ func (s *ProjectService) UpdateTask(ctx context.Context, workspaceID, projectID,
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return ProjectTask{}, err
 	}
-	if _, err := uuid.Parse(taskID); err != nil {
+	parsedTaskID, err := uuid.Parse(strings.TrimSpace(taskID))
+	if err != nil {
 		return ProjectTask{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
+	taskID = parsedTaskID.String()
 
 	type txOut struct {
 		statusChanged bool
@@ -232,6 +236,19 @@ func (s *ProjectService) UpdateTask(ctx context.Context, workspaceID, projectID,
 		}
 		if archived {
 			return txOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
+		}
+		// Lock project before locking the task when dependencies change to preserve projects -> project_tasks lock order.
+		if in.DependsOn != nil {
+			var locked bool
+			if err := tx.QueryRow(ctx, `
+				SELECT true FROM projects
+				WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
+				workspaceID, projectID).Scan(&locked); err != nil {
+				if sqlkit.IsNotFound(err) {
+					return txOut{}, v1.NewAPIError(v1.ErrNotFound, nil)
+				}
+				return txOut{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+			}
 		}
 		cur, err := s.lockTaskTx(ctx, tx, workspaceID, projectID, taskID)
 		if err != nil {

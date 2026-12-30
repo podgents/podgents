@@ -18,10 +18,10 @@ interface NavItem {
 const PRODUCT_NAV: NavItem[] = [
   { key: "console", labelKey: "nav.console", icon: <LayoutDashboard className="ic" /> },
   { key: "topics", labelKey: "nav.topics", icon: <MessageSquare className="ic" />, permission: "collab.topic.message" },
+  { key: "projects", labelKey: "nav.projects", icon: <Folder className="ic" />, permission: "collab.project.read" },
   { key: "agents", labelKey: "nav.agents", icon: <Bot className="ic" /> },
   { key: "groups", labelKey: "nav.groups", icon: <Boxes className="ic" />, permission: "collab.work_group.manage" },
   { key: "automations", labelKey: "nav.automations", icon: <Sparkles className="ic" />, permission: "collab.automation.manage" },
-  { key: "projects", labelKey: "nav.projects", icon: <Folder className="ic" />, permission: "collab.project.read" },
   { key: "apps", labelKey: "nav.apps", icon: <Package className="ic" />, permission: "app.read" },
   { key: "infra", labelKey: "nav.infra", icon: <Server className="ic" />, permission: "infra.read" },
   { key: "monitoring", labelKey: "nav.monitoring", icon: <Activity className="ic" />, permission: "infra.read" },

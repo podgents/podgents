@@ -381,18 +381,32 @@ func normalizeTaskPRURL(raw string) (string, error) {
 	return trimmed, nil
 }
 
+func canonicalUUID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if parsed, err := uuid.Parse(trimmed); err == nil {
+		return parsed.String()
+	}
+	return strings.ToLower(trimmed)
+}
+
 func normalizeTaskDeps(deps []string, selfID string) ([]string, error) {
+	canonicalSelf := ""
+	if strings.TrimSpace(selfID) != "" {
+		canonicalSelf = canonicalUUID(selfID)
+	}
 	out := make([]string, 0, len(deps))
 	seen := make(map[string]bool, len(deps))
 	for _, raw := range deps {
-		id := strings.TrimSpace(raw)
-		if id == "" {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
 			continue
 		}
-		if _, err := uuid.Parse(id); err != nil {
+		parsed, err := uuid.Parse(trimmed)
+		if err != nil {
 			return nil, invalid("depends_on", "invalid_task_id")
 		}
-		if selfID != "" && id == selfID {
+		id := parsed.String()
+		if canonicalSelf != "" && id == canonicalSelf {
 			return nil, invalid("depends_on", "self_dependency")
 		}
 		if seen[id] {
@@ -413,19 +427,32 @@ func detectDependencyCycle(edges map[string][]string, taskID string, nextDeps []
 	if len(nextDeps) == 0 {
 		return false
 	}
-	visited := make(map[string]bool, len(edges)+1)
-	stack := append([]string(nil), nextDeps...)
+	target := canonicalUUID(taskID)
+	normEdges := make(map[string][]string, len(edges))
+	for src, dsts := range edges {
+		ns := canonicalUUID(src)
+		list := make([]string, 0, len(dsts))
+		for _, d := range dsts {
+			list = append(list, canonicalUUID(d))
+		}
+		normEdges[ns] = list
+	}
+	visited := make(map[string]bool, len(normEdges)+1)
+	stack := make([]string, 0, len(nextDeps))
+	for _, dep := range nextDeps {
+		stack = append(stack, canonicalUUID(dep))
+	}
 	for len(stack) > 0 {
 		curr := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if curr == taskID {
+		if curr == target {
 			return true
 		}
 		if visited[curr] {
 			continue
 		}
 		visited[curr] = true
-		stack = append(stack, edges[curr]...)
+		stack = append(stack, normEdges[curr]...)
 	}
 	return false
 }

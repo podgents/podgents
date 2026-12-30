@@ -45,13 +45,18 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
 		}
 
-		var projectKey string
+		var projectKey, dispatchMode string
 		var maxParallel int
 		if err := tx.QueryRow(ctx, `
-			SELECT key, max_parallel_tasks FROM projects
+			SELECT key, dispatch_mode, max_parallel_tasks FROM projects
 			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
-			workspaceID, projectID).Scan(&projectKey, &maxParallel); err != nil {
+			workspaceID, projectID).Scan(&projectKey, &dispatchMode, &maxParallel); err != nil {
 			return dispatchOut{}, v1.NewAPIError(v1.ErrNotFound, nil)
+		}
+		if dispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
+			return dispatchOut{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+				"reason": "human_approval_required", "dispatch_mode": dispatchMode,
+			})
 		}
 
 		cur, err := s.lockTaskTx(ctx, tx, workspaceID, projectID, taskID)
@@ -63,6 +68,9 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 		}
 		if cur.AssigneeKind != "agent" || cur.AssigneeID == "" {
 			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "task_assignee_agent_required"})
+		}
+		if actor.Kind == "agent" && actor.ID == cur.AssigneeID {
+			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "cannot_self_dispatch"})
 		}
 
 		assignee, err := s.validateLeadAgentTx(ctx, tx, workspaceID, cur.AssigneeID, actorUserID)
@@ -186,6 +194,16 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 		if err != nil {
 			return dispatchOut{}, err
 		}
+		triggered := false
+		for _, target := range result.Targets {
+			if target.AgentID == assignee.ID {
+				triggered = true
+				break
+			}
+		}
+		if !triggered {
+			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "assignee_not_triggered"})
+		}
 
 		now := s.now().UTC()
 		if _, err := tx.Exec(ctx, `
@@ -228,6 +246,23 @@ func (s *ProjectService) DispatchReadyTasks(ctx context.Context, workspaceID, pr
 	}
 	if proj.ArchivedAt != nil {
 		return DispatchReadyResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
+	}
+	if err := s.withTx(ctx, func(tx pgx.Tx) error {
+		manage, _, _, err := s.canManageProjectTasksTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
+		if err != nil {
+			return err
+		}
+		if !manage {
+			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+		}
+		return nil
+	}); err != nil {
+		return DispatchReadyResult{}, err
+	}
+	if proj.DispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
+		return DispatchReadyResult{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+			"reason": "human_approval_required", "dispatch_mode": proj.DispatchMode,
+		})
 	}
 	tasks, err := s.ListTasks(ctx, workspaceID, projectID, actorUserID, ProjectTaskListOptions{})
 	if err != nil {

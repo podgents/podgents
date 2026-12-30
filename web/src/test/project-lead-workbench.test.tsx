@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
+import { ProjectTaskSheet } from "@/components/projects/ProjectTaskSheet";
+import { DEFAULT_NAV } from "@/components/shell/nav";
 import type { Agent, Machine, Project, ProjectTask } from "@/lib/catalog";
 import type { App } from "@/lib/delivery";
 import type { Member } from "@/lib/identity";
@@ -383,5 +385,37 @@ describe("Lead Agent project workbench UI", () => {
       }),
     );
     expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("places Projects immediately below Topics in sidebar navigation", () => {
+    const keys = DEFAULT_NAV.map((item) => item.key);
+    expect(keys.indexOf("projects")).toBe(keys.indexOf("topics") + 1);
+  });
+
+  it("disables task dispatch in ProjectTaskSheet when unsaved edits exist", () => {
+    renderApp(
+      <ProjectTaskSheet
+        open
+        projectId="p-lead"
+        projectName="Payment Platform"
+        task={SAMPLE_TASKS[1]!}
+        allTasks={SAMPLE_TASKS}
+        agents={mocks.agents}
+        members={mocks.members}
+        canManage
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+        onOpenTopic={vi.fn()}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    const dispatchBtn = screen.getByRole("button", { name: "派发" }) as HTMLButtonElement;
+    expect(dispatchBtn.disabled).toBe(false);
+
+    fireEvent.change(screen.getByDisplayValue("Implement export endpoint"), { target: { value: "Implement CSV export" } });
+    expect(dispatchBtn.disabled).toBe(true);
+    expect(dispatchBtn.title).toBe("请先保存改动后再派发");
   });
 });

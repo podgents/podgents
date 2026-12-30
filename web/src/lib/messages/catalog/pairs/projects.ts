@@ -96,6 +96,7 @@ export const projects = {
   "projects.tasks.quickAdd": ["Add task…", "输入任务标题后回车…"],
   "projects.tasks.dispatch": ["Dispatch", "派发"],
   "projects.tasks.redispatch": ["Re-dispatch", "再次派发"],
+  "projects.tasks.saveBeforeDispatch": ["Save changes before dispatching", "请先保存改动后再派发"],
   "projects.tasks.dispatchReady": ["Dispatch ready ({count})", "派发就绪 ({count})"],
   "projects.tasks.dispatched": ["Dispatched {key}", "已派发 {key}"],
   "projects.tasks.dispatchedMany": ["Dispatched {count} ready tasks", "已派发 {count} 个就绪任务"],

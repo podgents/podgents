@@ -349,7 +349,7 @@ func renderProjectLeadContext(proj promptProjectInfo, members []promptProjectMem
 	if proj.DispatchMode == topic.ProjectDispatchAutonomous {
 		b.WriteString("- 当前为自主推进模式：拆解任务与依赖后可直接按并发上限派发就绪任务；收到任务完成/验收/阻塞事件后主动验收并推进下游，仅在关键决策或无法自动解除的阻塞时用 `--form-file`/`--blocks-file` 向人确认。\n")
 	} else {
-		b.WriteString("- 当前为先确认后派发模式：拆解好任务与依赖后，先向用户展示计划摘要并请确认（可用 `--form-file`/`--blocks-file`），获得同意或由用户点击后再派发。\n")
+		b.WriteString("- 当前为先确认后派发模式（服务端限制 Agent 直接派发）：拆解好任务与依赖后，先向用户展示计划摘要，待用户在工作台点击派发或将项目切换为自主推进后再执行。\n")
 	}
 	return b.String()
 }
