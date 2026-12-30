@@ -40,6 +40,10 @@ func (n *SubtopicNotifier) HandleEvent(ctx context.Context, envelope v1.EventEnv
 			n.log.Error("subtopic_idle_notice_failed", "error", err,
 				"workspace_id", envelope.WorkspaceID, "topic_id", envelope.Subject.TopicID)
 		}
+		if err := n.topics.Projects().NotifyTaskIdle(ctx, envelope.WorkspaceID, envelope.Subject.TopicID, envelope.Subject.RoundID); err != nil {
+			n.log.Error("project_task_idle_notice_failed", "error", err,
+				"workspace_id", envelope.WorkspaceID, "topic_id", envelope.Subject.TopicID)
+		}
 	case v1.EventRunFailed, v1.EventRunResultUnknown:
 		n.handleRun(ctx, envelope)
 	}
@@ -69,6 +73,12 @@ func (n *SubtopicNotifier) handleRun(parent context.Context, envelope v1.EventEn
 	if err := n.topics.NotifySubtopicRunFailure(ctx, envelope.WorkspaceID,
 		envelope.Subject.TopicID, envelope.Subject.RunID, envelope.Subject.AgentID, reason); err != nil {
 		n.log.Error("subtopic_run_notice_failed", "error", err,
+			"workspace_id", envelope.WorkspaceID, "topic_id", envelope.Subject.TopicID,
+			"run_id", envelope.Subject.RunID)
+	}
+	if err := n.topics.Projects().NotifyTaskRunFailure(ctx, envelope.WorkspaceID,
+		envelope.Subject.TopicID, envelope.Subject.RunID, envelope.Subject.AgentID, reason); err != nil {
+		n.log.Error("project_task_run_notice_failed", "error", err,
 			"workspace_id", envelope.WorkspaceID, "topic_id", envelope.Subject.TopicID,
 			"run_id", envelope.Subject.RunID)
 	}

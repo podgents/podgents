@@ -63,7 +63,7 @@ func ensureRegistry() {
 		groups := [][]command{
 			systemBuiltinCommands(), monitorCommands(), alertCommands(), integrationCommands(),
 			opsAgentCommands(), statsCommands(), adminWorkspaceCommands(), adminAgentCommands(),
-			automationCommands(), botCommands(), botTriggerCommands(), collabCommands(),
+			projectCommands(), automationCommands(), botCommands(), botTriggerCommands(), collabCommands(),
 			infraClusterCommands(), infraEnvCommands(), appCommands(),
 		}
 		total := 0

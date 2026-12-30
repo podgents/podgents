@@ -158,6 +158,19 @@
   },
   {
     "required_subject": [
+      "project_id",
+      "task_id"
+    ],
+    "type": "project.task.updated"
+  },
+  {
+    "required_subject": [
+      "project_id"
+    ],
+    "type": "project.updated"
+  },
+  {
+    "required_subject": [
       "release_id"
     ],
     "type": "release.created"

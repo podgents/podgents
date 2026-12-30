@@ -82,7 +82,7 @@ func New(pool *pgxpool.Pool, usage UsageChecker, publisher *events.Publisher, op
 		opts.TitleTimeout = 6 * time.Second
 	}
 	shared := deps{pool: pool, pub: publisher, usage: usage, now: opts.Now, log: opts.Logger}
-	return &Service{
+	svc := &Service{
 		deps:         shared,
 		fields:       field.New(pool),
 		groups:       &GroupService{deps: shared},
@@ -90,6 +90,8 @@ func New(pool *pgxpool.Pool, usage UsageChecker, publisher *events.Publisher, op
 		titles:       opts.Titles,
 		titleTimeout: opts.TitleTimeout,
 	}
+	svc.projects.topics = svc
+	return svc
 }
 
 // SetWorkflowEvents wires event-triggered workflows after both services exist.

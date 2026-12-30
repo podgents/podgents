@@ -22,6 +22,7 @@ export type EventPayloads =
   | MessageCreatedPayload
   | MessageDeliveredPayload
   | MessageFailedPayload
+  | MessageInteractedPayload
   | MessageProcessedPayload
   | MessageWithdrawnPayload
   | OperationDecidedPayload
@@ -29,6 +30,8 @@ export type EventPayloads =
   | OperationRequestedPayload
   | OperationResultPayload
   | OperationVoidedPayload
+  | ProjectTaskUpdatedPayload
+  | ProjectUpdatedPayload
   | ReleaseCreatedPayload
   | ReleaseFinishedPayload
   | ReleasePrecheckDonePayload
@@ -205,6 +208,22 @@ export interface OperationResultPayload {
 }
 export interface OperationVoidedPayload {
   reason: "run_finished" | "params_changed" | "permission_revoked";
+}
+export interface ProjectTaskUpdatedPayload {
+  action: "created" | "updated" | "dispatched" | "deleted";
+  project_id: string;
+  status?: "backlog" | "todo" | "in_progress" | "in_review" | "blocked" | "done" | "cancelled";
+  task_id: string;
+  topic_id?: string;
+  version?: number;
+}
+export interface ProjectUpdatedPayload {
+  dispatch_mode?: "review_before_dispatch" | "autonomous";
+  lead_agent_id?: string;
+  lead_topic_id?: string;
+  project_id: string;
+  status: "planned" | "active" | "paused" | "completed" | "cancelled";
+  version: number;
 }
 export interface ReleaseCreatedPayload {
   app_config_version: number;

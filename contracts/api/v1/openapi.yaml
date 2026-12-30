@@ -4217,6 +4217,162 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Project" }
         default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/projects/{project_id}/tasks:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ProjectID" }
+    get:
+      tags: [project]
+      operationId: listProjectTasks
+      summary: 项目任务列表（含依赖就绪状态与执行话题运行状态）
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [backlog, todo, in_progress, in_review, blocked, done, cancelled] }
+        - name: priority
+          in: query
+          schema: { type: string, enum: [urgent, high, medium, low] }
+        - name: assignee_id
+          in: query
+          schema: { type: string }
+        - name: ready
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [project]
+      operationId: createProjectTask
+      summary: 创建项目任务（含前置依赖环检测）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectTaskWrite" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/projects/{project_id}/tasks/dispatch-ready:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ProjectID" }
+    post:
+      tags: [project]
+      operationId: dispatchReadyProjectTasks
+      summary: 按项目并发上限派发当前所有就绪任务
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: 已派发的任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dispatched, skipped]
+                properties:
+                  dispatched: { type: array, items: { $ref: "#/components/schemas/ProjectTask" } }
+                  skipped: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ProjectID" }
+      - { $ref: "#/components/parameters/TaskID" }
+    get:
+      tags: [project]
+      operationId: getProjectTask
+      summary: 项目任务详情
+      responses:
+        "200":
+          description: 任务详情
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [project]
+      operationId: updateProjectTask
+      summary: 更新项目任务属性、状态或依赖
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+        - { $ref: "#/components/parameters/IfMatch" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectTaskPatch" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [project]
+      operationId: deleteProjectTask
+      summary: 删除项目任务
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204":
+          description: 已删除
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/dispatch:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ProjectID" }
+      - { $ref: "#/components/parameters/TaskID" }
+    post:
+      tags: [project]
+      operationId: dispatchProjectTask
+      summary: 派发任务至独立执行话题（或向既有执行话题发送续作指令）
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectTaskDispatch" }
+      responses:
+        "200":
+          description: 已派发
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
+  /workspaces/{workspace_id}/projects/{project_id}/tasks/{task_id}/report:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceID" }
+      - { $ref: "#/components/parameters/ProjectID" }
+      - { $ref: "#/components/parameters/TaskID" }
+    post:
+      tags: [project]
+      operationId: reportProjectTask
+      summary: 执行者汇报任务进展、产物链接或阻塞原因
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectTaskReport" }
+      responses:
+        "200":
+          description: 已汇报
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ProjectTask" }
+        default: { $ref: "#/components/responses/Error" }
   /workspaces/{workspace_id}/runs/{run_id}:
     parameters:
       - { $ref: "#/components/parameters/WorkspaceID" }
@@ -9454,6 +9610,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    TaskID:
+      name: task_id
+      in: path
+      required: true
+      schema: { type: string }
     RunID:
       name: run_id
       in: path
@@ -11396,13 +11557,56 @@ components:
       properties:
         url: { type: string, format: uri, description: 公共链接地址（http/https 绝对地址），空间内唯一 }
         created_at: { type: string, format: date-time, description: 首次记入空间的时间 }
+    ProjectRepository:
+      type: object
+      required: [url]
+      properties:
+        name: { type: string }
+        url: { type: string }
+        default_branch: { type: string }
+    ProjectMember:
+      type: object
+      required: [agent_id, role]
+      properties:
+        agent_id: { type: string }
+        name: { type: string }
+        avatar: { type: string }
+        description: { type: string }
+        role: { type: string, enum: [worker, reviewer] }
+        enabled: { type: boolean }
+    ProjectTaskCounts:
+      type: object
+      required: [total, backlog, todo, in_progress, in_review, blocked, done, cancelled, running]
+      properties:
+        total: { type: integer }
+        backlog: { type: integer }
+        todo: { type: integer }
+        in_progress: { type: integer }
+        in_review: { type: integer }
+        blocked: { type: integer }
+        done: { type: integer }
+        cancelled: { type: integer }
+        running: { type: integer }
     Project:
       type: object
-      required: [id, name, apps, links, created_by, version, created_at, updated_at]
+      required: [id, name, status, apps, links, created_by, version, created_at, updated_at]
       properties:
         id: { type: string }
+        key: { type: string }
         name: { type: string }
         description: { type: string }
+        status: { type: string, enum: [planned, active, paused, completed, cancelled] }
+        lead_agent_id: { type: string }
+        lead_agent_name: { type: string }
+        lead_agent_avatar: { type: string }
+        lead_topic_id: { type: string }
+        lead_delegated_by: { type: string }
+        dispatch_mode: { type: string, enum: [review_before_dispatch, autonomous] }
+        brief: { type: string }
+        repositories: { type: array, items: { $ref: "#/components/schemas/ProjectRepository" } }
+        members: { type: array, items: { $ref: "#/components/schemas/ProjectMember" } }
+        max_parallel_tasks: { type: integer }
+        task_counts: { $ref: "#/components/schemas/ProjectTaskCounts" }
         links:
           type: array
           maxItems: 10
@@ -11426,8 +11630,25 @@ components:
       required: [name]
       properties:
         name: { type: string, maxLength: 80 }
+        key: { type: string, maxLength: 12 }
         description: { type: string, maxLength: 2000 }
+        status: { type: string, enum: [planned, active, paused, completed, cancelled] }
+        lead_agent_id: { type: string }
+        dispatch_mode: { type: string, enum: [review_before_dispatch, autonomous] }
+        brief: { type: string, maxLength: 20000 }
+        repositories: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/ProjectRepository" } }
+        members:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [agent_id]
+            properties:
+              agent_id: { type: string }
+              role: { type: string, enum: [worker, reviewer] }
+        max_parallel_tasks: { type: integer, minimum: 1, maximum: 16 }
         avatar: { $ref: "#/components/schemas/AvatarValue" }
+        apps: { type: array, items: { type: string } }
         links:
           type: array
           maxItems: 10
@@ -11435,6 +11656,90 @@ components:
           description: |
             公共链接（http/https 绝对地址，一般为 Git 仓库）。修改时字段缺省表示保留现有链接，
             显式传空数组表示清空；空字符串项会被丢弃，重复项去重。
+    ProjectTaskActor:
+      type: object
+      required: [kind, id]
+      properties:
+        kind: { type: string, enum: [agent, user] }
+        id: { type: string }
+        name: { type: string }
+        avatar: { type: string }
+    ProjectTask:
+      type: object
+      required: [id, project_id, seq, key, title, status, priority, depends_on, ready, blocked_by_count, position, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        project_id: { type: string }
+        seq: { type: integer }
+        key: { type: string }
+        parent_task_id: { type: string }
+        title: { type: string }
+        spec: { type: string }
+        status: { type: string, enum: [backlog, todo, in_progress, in_review, blocked, done, cancelled] }
+        priority: { type: string, enum: [urgent, high, medium, low] }
+        assignee: { $ref: "#/components/schemas/ProjectTaskActor" }
+        reviewer: { $ref: "#/components/schemas/ProjectTaskActor" }
+        depends_on: { type: array, items: { type: string } }
+        ready: { type: boolean }
+        blocked_by_count: { type: integer }
+        topic_id: { type: string }
+        running_agents: { type: array, items: { type: string } }
+        branch: { type: string }
+        pr_url: { type: string }
+        result_summary: { type: string }
+        blocked_reason: { type: string }
+        position: { type: integer }
+        version: { type: integer }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ProjectTaskWrite:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 200 }
+        spec: { type: string, maxLength: 20000 }
+        status: { type: string, enum: [backlog, todo, in_progress, in_review, blocked, done, cancelled] }
+        priority: { type: string, enum: [urgent, high, medium, low] }
+        parent_task_id: { type: string }
+        assignee_kind: { type: string, enum: [agent, user] }
+        assignee_id: { type: string }
+        reviewer_kind: { type: string, enum: [agent, user] }
+        reviewer_id: { type: string }
+        depends_on: { type: array, items: { type: string } }
+        position: { type: integer }
+    ProjectTaskPatch:
+      type: object
+      properties:
+        title: { type: string, maxLength: 200 }
+        spec: { type: string, maxLength: 20000 }
+        status: { type: string, enum: [backlog, todo, in_progress, in_review, blocked, done, cancelled] }
+        priority: { type: string, enum: [urgent, high, medium, low] }
+        parent_task_id: { type: string }
+        assignee_kind: { type: string }
+        assignee_id: { type: string }
+        reviewer_kind: { type: string }
+        reviewer_id: { type: string }
+        depends_on: { type: array, items: { type: string } }
+        branch: { type: string }
+        pr_url: { type: string }
+        result_summary: { type: string }
+        blocked_reason: { type: string }
+        position: { type: integer }
+    ProjectTaskDispatch:
+      type: object
+      properties:
+        instruction: { type: string, maxLength: 10000 }
+        force: { type: boolean }
+    ProjectTaskReport:
+      type: object
+      properties:
+        status: { type: string, enum: [in_progress, in_review, blocked, done] }
+        branch: { type: string }
+        pr_url: { type: string }
+        result_summary: { type: string }
+        blocked_reason: { type: string }
     RunAttempt:
       type: object
       required: [attempt_id, state, tool]

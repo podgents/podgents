@@ -1,6 +1,6 @@
 import { ArchiveRestore, Boxes, Copy, Pencil, Plus } from "lucide-react";
 
-import { AgentAvatarStack } from "@/components/agents/AgentMark";
+import { AgentAvatarStack, AgentMark } from "@/components/agents/AgentMark";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { GroupMark, ProjectMark } from "@/components/avatars/EntityMarks";
 import { useConsoleData } from "@/components/console/ConsoleDataContext";
@@ -119,6 +119,8 @@ export function ProjectCard({
   const format = useFormat();
   const isArchived = Boolean(project.archived_at);
   const latest = topics[0];
+  const counts = project.task_counts;
+  const activeTaskTotal = counts ? counts.total - counts.cancelled : 0;
   const visibleApps = project.apps
     .map((id) => appsById.get(id))
     .filter((app): app is App => Boolean(app));
@@ -157,6 +159,35 @@ export function ProjectCard({
           <Pill tone="neutral" size="sm">
             {t("projects.status.archived")}
           </Pill>
+        ) : (
+          <>
+            {project.status && project.status !== "active" ? (
+              <Pill tone={project.status === "completed" ? "ok" : project.status === "paused" ? "warn" : "neutral"} size="sm">
+                {t(`projects.status.${project.status}`)}
+              </Pill>
+            ) : null}
+            {activeTaskTotal > 0 ? (
+              <Pill tone={counts && counts.running > 0 ? "brand" : "neutral"} size="sm" className="font-mono">
+                {counts && counts.running > 0 ? (
+                  <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-terra" aria-hidden="true" />
+                ) : null}
+                {t("projects.tasks.progress", { done: counts?.done ?? 0, total: activeTaskTotal })}
+              </Pill>
+            ) : null}
+          </>
+        )
+      }
+      meta={
+        project.lead_agent_id ? (
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-micro text-ink-3">
+            <EntityAvatar
+              value={project.lead_agent_avatar}
+              name={project.lead_agent_name ?? "Lead"}
+              size={18}
+              fallback={<AgentMark agentId={project.lead_agent_id} name={project.lead_agent_name ?? "Lead"} size={18} />}
+            />
+            <span className="truncate">{project.lead_agent_name}</span>
+          </span>
         ) : undefined
       }
       subtitle={project.description || undefined}

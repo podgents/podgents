@@ -166,6 +166,15 @@ function useBuiltinCommands(): CommandItem[] {
         run: () => navigate("topics/plaza"),
       },
       {
+        id: "page.projects",
+        group: "pages",
+        page: "projects",
+        label: t("nav.projects"),
+        keywords: ["projects"],
+        icon: <Folder className="ic" />,
+        run: () => navigate("projects"),
+      },
+      {
         id: "page.agents",
         group: "pages",
         label: t("nav.agents"),
@@ -190,15 +199,6 @@ function useBuiltinCommands(): CommandItem[] {
         keywords: ["automations", "automation", "workflow", "schedule", "cron"],
         icon: <Sparkles className="ic" />,
         run: () => navigate("automations"),
-      },
-      {
-        id: "page.projects",
-        group: "pages",
-        page: "projects",
-        label: t("nav.projects"),
-        keywords: ["projects"],
-        icon: <Folder className="ic" />,
-        run: () => navigate("projects"),
       },
       {
         id: "page.apps",

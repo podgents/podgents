@@ -32,41 +32,63 @@ type ProjectTopic struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// Project groups topics and linked apps.
+// Project groups topics, linked apps, repositories, and optional Lead Agent development state.
 type Project struct {
-	ID          string         `json:"id"`
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Links       []string       `json:"links"`
-	Apps        []string       `json:"apps"`
-	Topics      []ProjectTopic `json:"topics"`
-	Avatar      string         `json:"avatar"`
-	CreatedBy   string         `json:"created_by"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   time.Time      `json:"updated_at"`
-	Version     int            `json:"version"`
-	ArchivedAt  *time.Time     `json:"archived_at,omitempty"`
+	ID               string              `json:"id"`
+	Key              string              `json:"key,omitempty"`
+	Name             string              `json:"name"`
+	Description      string              `json:"description"`
+	Status           string              `json:"status"`
+	LeadAgentID      string              `json:"lead_agent_id,omitempty"`
+	LeadAgentName    string              `json:"lead_agent_name,omitempty"`
+	LeadAgentAvatar  string              `json:"lead_agent_avatar,omitempty"`
+	LeadTopicID      string              `json:"lead_topic_id,omitempty"`
+	LeadDelegatedBy  string              `json:"lead_delegated_by,omitempty"`
+	DispatchMode     string              `json:"dispatch_mode"`
+	Brief            string              `json:"brief,omitempty"`
+	Repositories     []ProjectRepository `json:"repositories"`
+	Members          []ProjectMember     `json:"members"`
+	MaxParallelTasks int                 `json:"max_parallel_tasks"`
+	TaskCounts       *ProjectTaskCounts  `json:"task_counts,omitempty"`
+	Links            []string            `json:"links"`
+	Apps             []string            `json:"apps"`
+	Topics           []ProjectTopic      `json:"topics"`
+	Avatar           string              `json:"avatar"`
+	CreatedBy        string              `json:"created_by"`
+	CreatedAt        time.Time           `json:"created_at"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+	Version          int                 `json:"version"`
+	ArchivedAt       *time.Time          `json:"archived_at,omitempty"`
 }
 
 // ProjectWrite is the input for creating or updating a project.
 type ProjectWrite struct {
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Avatar      string    `json:"avatar"`
-	Links       []string  `json:"links"`
-	Apps        *[]string `json:"apps,omitempty"`
+	Name             string                `json:"name"`
+	Key              *string               `json:"key,omitempty"`
+	Description      string                `json:"description"`
+	Status           *string               `json:"status,omitempty"`
+	LeadAgentID      *string               `json:"lead_agent_id,omitempty"`
+	DispatchMode     *string               `json:"dispatch_mode,omitempty"`
+	Brief            *string               `json:"brief,omitempty"`
+	Repositories     *[]ProjectRepository  `json:"repositories,omitempty"`
+	Members          *[]ProjectMemberInput `json:"members,omitempty"`
+	MaxParallelTasks *int                  `json:"max_parallel_tasks,omitempty"`
+	Avatar           string                `json:"avatar"`
+	Links            []string              `json:"links"`
+	Apps             *[]string             `json:"apps,omitempty"`
 }
 
-// ProjectService manages projects and project-app links.
+// ProjectService manages projects, lead rooms, project tasks, and project-app links.
 type ProjectService struct {
 	deps
+	topics    *Service
 	directory AppDirectory
 }
 
 // SetAppDirectory injects the app directory at assembly time.
 func (s *ProjectService) SetAppDirectory(directory AppDirectory) { s.directory = directory }
 
-// List returns workspace projects with linked app IDs and visible topics in two batch queries.
+// List returns workspace projects with linked apps, members, task counts, and visible topics in batch queries.
 func (s *ProjectService) List(ctx context.Context, workspaceID, viewerID string, archived bool) ([]Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, viewerID); err != nil {
 		return nil, err
@@ -76,33 +98,19 @@ func (s *ProjectService) List(ctx context.Context, workspaceID, viewerID string,
 		archivedFilter = ` AND p.archived_at IS NOT NULL`
 	}
 	out, err := sqlkit.QueryAll(ctx, s.pool,
-		`SELECT `+projectSelectColumns+` FROM projects p WHERE p.workspace_id = $1 AND p.deleted_at IS NULL`+archivedFilter+` ORDER BY p.created_at DESC`,
+		`SELECT `+projectSelectColumns+projectFromClause+
+			` WHERE p.workspace_id = $1 AND p.deleted_at IS NULL`+archivedFilter+` ORDER BY p.created_at DESC`,
 		scanProjectRow, workspaceID)
 	if err != nil {
 		return nil, mapDBErr(err, v1.ErrUnavailable)
 	}
-	if len(out) == 0 {
-		return out, nil
-	}
-	projectIDs := make([]string, len(out))
-	for i := range out {
-		projectIDs[i] = out[i].ID
-	}
-	topicsByProject, err := loadProjectTopics(ctx, s.pool, workspaceID, projectIDs, viewerID)
-	if err != nil {
+	if err := s.hydrateProjects(ctx, workspaceID, viewerID, out); err != nil {
 		return nil, err
-	}
-	for i := range out {
-		topics := topicsByProject[out[i].ID]
-		if topics == nil {
-			topics = []ProjectTopic{}
-		}
-		out[i].Topics = topics
 	}
 	return out, nil
 }
 
-// Get returns project details including linked apps and topics visible to viewerID.
+// Get returns project details including linked apps, members, task counts, and visible topics.
 func (s *ProjectService) Get(ctx context.Context, workspaceID, projectID, viewerID string) (Project, error) {
 	if err := requireMember(ctx, s.pool, workspaceID, viewerID); err != nil {
 		return Project{}, err
@@ -111,19 +119,24 @@ func (s *ProjectService) Get(ctx context.Context, workspaceID, projectID, viewer
 	if err != nil {
 		return Project{}, err
 	}
-	topicsByProject, err := loadProjectTopics(ctx, s.pool, workspaceID, []string{projectID}, viewerID)
-	if err != nil {
+	items := []Project{item}
+	if err := s.hydrateProjects(ctx, workspaceID, viewerID, items); err != nil {
 		return Project{}, err
 	}
-	item.Topics = topicsByProject[projectID]
-	if item.Topics == nil {
-		item.Topics = []ProjectTopic{}
-	}
-	return item, nil
+	return items[0], nil
 }
 
-// Create creates a project and optionally links authorized apps in the same transaction.
+// Create creates a project as a user actor.
 func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID string, in ProjectWrite, meta RequestMeta) (Project, error) {
+	return s.CreateWithActor(ctx, workspaceID, UserActor(actorUserID), in, meta)
+}
+
+// CreateWithActor creates a project, optionally provisions its Lead Room, and links apps/members atomically.
+func (s *ProjectService) CreateWithActor(ctx context.Context, workspaceID string, actor Actor, in ProjectWrite, meta RequestMeta) (Project, error) {
+	actorUserID := actor.UserID
+	if actor.Kind == "user" {
+		actorUserID = actor.ID
+	}
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
 	}
@@ -137,6 +150,35 @@ func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID st
 			return Project{}, err
 		}
 	}
+
+	key := ""
+	if in.Key != nil {
+		key = *in.Key
+	}
+	status := ProjectStatusActive
+	if in.Status != nil {
+		status = *in.Status
+	}
+	dispatchMode := ProjectDispatchReview
+	if in.DispatchMode != nil {
+		if actor.Kind == "agent" && *in.DispatchMode == ProjectDispatchAutonomous {
+			return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
+		}
+		dispatchMode = *in.DispatchMode
+	}
+	brief := ""
+	if in.Brief != nil {
+		brief = *in.Brief
+	}
+	maxParallel := defaultMaxParallelTask
+	if in.MaxParallelTasks != nil {
+		maxParallel = *in.MaxParallelTasks
+	}
+	repos := []ProjectRepository{}
+	if in.Repositories != nil {
+		repos = *in.Repositories
+	}
+
 	projectID, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (string, error) {
 		avatarValue, err := avatar.Resolve(ctx, tx, workspaceID, avatar.KindProject, in.Avatar)
 		if err != nil {
@@ -146,15 +188,58 @@ func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID st
 		if err != nil {
 			return "", v1.NewAPIError(v1.ErrInternal, nil)
 		}
+		reposJSON, err := encodeRepositories(repos)
+		if err != nil {
+			return "", v1.NewAPIError(v1.ErrInternal, nil)
+		}
+
+		var leadRec *leadAgentRecord
+		leadID := ""
+		delegatedBy := ""
+		if in.LeadAgentID != nil && *in.LeadAgentID != "" {
+			if actor.Kind == "agent" {
+				return "", v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_set_lead"})
+			}
+			rec, err := s.validateLeadAgentTx(ctx, tx, workspaceID, *in.LeadAgentID, actorUserID)
+			if err != nil {
+				return "", err
+			}
+			leadRec = &rec
+			leadID = rec.ID
+			delegatedBy = actorUserID
+		}
+
 		id, err := sqlkit.QueryScalar[string](ctx, tx, `
-			INSERT INTO projects (workspace_id, name, description, avatar, links, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6) RETURNING id::text`,
-			workspaceID, in.Name, in.Description, avatarValue.String(), linksJSON, actorUserID)
+			INSERT INTO projects (
+				workspace_id, key, name, description, status, lead_agent_id, lead_delegated_by,
+				dispatch_mode, brief, repositories, max_parallel_tasks, avatar, links, created_by
+			) VALUES (
+				$1, $2, $3, $4, $5, NULLIF($6,'')::uuid, NULLIF($7,'')::uuid,
+				$8, $9, $10, $11, $12, $13, $14
+			) RETURNING id::text`,
+			workspaceID, key, in.Name, in.Description, status, leadID, delegatedBy,
+			dispatchMode, brief, reposJSON, maxParallel, avatarValue.String(), linksJSON, actorUserID)
 		if sqlkit.IsUniqueViolation(err) {
-			return "", v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_name_exists"})
+			return "", mapProjectUniqueConflict(err)
 		}
 		if err != nil {
 			return "", v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if leadRec != nil {
+			leadTopicID, err := s.ensureProjectLeadTopicTx(ctx, tx, workspaceID, id, in.Name, "", *leadRec, delegatedBy)
+			if err != nil {
+				return "", err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE projects SET lead_topic_id = $3 WHERE workspace_id = $1 AND id = $2`,
+				workspaceID, id, leadTopicID); err != nil {
+				return "", v1.NewAPIError(v1.ErrInternal, nil)
+			}
+		}
+		if in.Members != nil {
+			if err := s.reconcileProjectMembersTx(ctx, tx, workspaceID, id, *in.Members); err != nil {
+				return "", err
+			}
 		}
 		if err := upsertProjectAppsTx(ctx, tx, workspaceID, id, actorUserID, desiredApps); err != nil {
 			return "", err
@@ -162,21 +247,38 @@ func (s *ProjectService) Create(ctx context.Context, workspaceID, actorUserID st
 		if err := rememberLinks(ctx, tx, workspaceID, actorUserID, in.Links); err != nil {
 			return "", err
 		}
-		var details map[string]any
+		details := map[string]any{"status": status}
 		if len(desiredApps) > 0 {
-			details = map[string]any{"apps": desiredApps}
+			details["apps"] = desiredApps
 		}
-		s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.created", "project", id, details, meta)
+		if leadID != "" {
+			details["lead_agent_id"] = leadID
+		}
+		s.audit(ctx, tx, workspaceID, actor, "project.created", "project", id, details, meta)
 		return id, nil
 	})
 	if err != nil {
 		return Project{}, err
 	}
-	return s.loadProject(ctx, s.pool, workspaceID, projectID)
+	created, err := s.Get(ctx, workspaceID, projectID, actorUserID)
+	if err != nil {
+		return Project{}, err
+	}
+	s.emitProjectUpdated(ctx, workspaceID, actor, created, meta)
+	return created, nil
 }
 
-// Update modifies project properties and, when Apps is provided, reconciles linked apps atomically.
+// Update modifies project properties as a user actor.
 func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, actorUserID string, in ProjectWrite, ifMatch *int, meta RequestMeta) (Project, error) {
+	return s.UpdateWithActor(ctx, workspaceID, projectID, UserActor(actorUserID), in, ifMatch, meta)
+}
+
+// UpdateWithActor modifies project properties, lead configuration, team roster, and apps atomically.
+func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, projectID string, actor Actor, in ProjectWrite, ifMatch *int, meta RequestMeta) (Project, error) {
+	actorUserID := actor.UserID
+	if actor.Kind == "user" {
+		actorUserID = actor.ID
+	}
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return Project{}, err
 	}
@@ -194,22 +296,96 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 		if archived {
 			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
 		}
-		var current int
-		var currentLinks []byte
-		if err := tx.QueryRow(ctx, `SELECT version, links FROM projects WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-			workspaceID, projectID).Scan(&current, &currentLinks); err != nil {
+		var (
+			currentVersion                               int
+			curKey, curStatus, curLeadID, curLeadTopicID string
+			curDelegatedBy, curDispatchMode, curBrief    string
+			curMaxParallel                               int
+			curLinks, curRepos                           []byte
+		)
+		if err := tx.QueryRow(ctx, `
+			SELECT version, key, status, coalesce(lead_agent_id::text, ''), coalesce(lead_topic_id::text, ''),
+			       coalesce(lead_delegated_by::text, ''), dispatch_mode, brief, repositories, max_parallel_tasks, links
+			FROM projects WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
+			workspaceID, projectID).Scan(
+			&currentVersion, &curKey, &curStatus, &curLeadID, &curLeadTopicID,
+			&curDelegatedBy, &curDispatchMode, &curBrief, &curRepos, &curMaxParallel, &curLinks,
+		); err != nil {
 			return v1.NewAPIError(v1.ErrNotFound, nil)
 		}
-		if ifMatch != nil && *ifMatch != current {
-			return v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": *ifMatch, "actual": current})
+		if ifMatch != nil && *ifMatch != currentVersion {
+			return v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": *ifMatch, "actual": currentVersion})
 		}
 		if in.Links == nil {
-			in.Links = decodeLinks(currentLinks)
+			in.Links = decodeLinks(curLinks)
 		}
 		linksJSON, err := encodeLinks(in.Links)
 		if err != nil {
 			return v1.NewAPIError(v1.ErrInternal, nil)
 		}
+		nextKey, nextStatus, nextDispatchMode, nextBrief := curKey, curStatus, curDispatchMode, curBrief
+		nextMaxParallel := curMaxParallel
+		reposJSON := curRepos
+		if in.Key != nil {
+			nextKey = *in.Key
+		}
+		if in.Status != nil {
+			nextStatus = *in.Status
+		}
+		if in.DispatchMode != nil {
+			if *in.DispatchMode != curDispatchMode && actor.Kind == "agent" {
+				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
+			}
+			nextDispatchMode = *in.DispatchMode
+		}
+		if in.Brief != nil {
+			nextBrief = *in.Brief
+		}
+		if in.MaxParallelTasks != nil {
+			nextMaxParallel = *in.MaxParallelTasks
+		}
+		if in.Repositories != nil {
+			reposJSON, err = encodeRepositories(*in.Repositories)
+			if err != nil {
+				return v1.NewAPIError(v1.ErrInternal, nil)
+			}
+		}
+
+		nextLeadID, nextLeadTopicID, nextDelegatedBy := curLeadID, curLeadTopicID, curDelegatedBy
+		if in.LeadAgentID != nil {
+			if *in.LeadAgentID != curLeadID && actor.Kind == "agent" {
+				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_lead"})
+			}
+			if *in.LeadAgentID == "" {
+				if curLeadTopicID != "" {
+					if err := s.retireProjectLeadTopicTx(ctx, tx, workspaceID, curLeadTopicID, actorUserID); err != nil {
+						return err
+					}
+				}
+				nextLeadID = ""
+				nextLeadTopicID = ""
+				nextDelegatedBy = ""
+			} else if *in.LeadAgentID != curLeadID || nextLeadTopicID == "" {
+				rec, err := s.validateLeadAgentTx(ctx, tx, workspaceID, *in.LeadAgentID, actorUserID)
+				if err != nil {
+					return err
+				}
+				nextLeadID = rec.ID
+				nextDelegatedBy = actorUserID
+				nextLeadTopicID, err = s.ensureProjectLeadTopicTx(ctx, tx, workspaceID, projectID, in.Name, curLeadTopicID, rec, nextDelegatedBy)
+				if err != nil {
+					return err
+				}
+			}
+		} else if nextLeadTopicID != "" {
+			if _, err := tx.Exec(ctx, `
+				UPDATE topics SET title = $3, updated_at = now()
+				WHERE workspace_id = $1 AND id = $2 AND kind = 'project_lead' AND title <> $3`,
+				workspaceID, nextLeadTopicID, in.Name); err != nil {
+				return v1.NewAPIError(v1.ErrInternal, nil)
+			}
+		}
+
 		avatarValue, err := avatar.Resolve(ctx, tx, workspaceID, avatar.KindProject, in.Avatar)
 		if err != nil {
 			return err
@@ -222,15 +398,26 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 			}
 		}
 		_, err = tx.Exec(ctx, `
-			UPDATE projects SET name = $3, description = $4, avatar = $5, links = $6,
-			       version = version + 1, updated_at = now()
+			UPDATE projects
+			SET key = $3, name = $4, description = $5, status = $6,
+			    lead_agent_id = NULLIF($7,'')::uuid, lead_topic_id = NULLIF($8,'')::uuid,
+			    lead_delegated_by = NULLIF($9,'')::uuid, dispatch_mode = $10,
+			    brief = $11, repositories = $12, max_parallel_tasks = $13,
+			    avatar = $14, links = $15, version = version + 1, updated_at = now()
 			WHERE workspace_id = $1 AND id = $2`,
-			workspaceID, projectID, in.Name, in.Description, avatarValue.String(), linksJSON)
+			workspaceID, projectID, nextKey, in.Name, in.Description, nextStatus,
+			nextLeadID, nextLeadTopicID, nextDelegatedBy, nextDispatchMode,
+			nextBrief, reposJSON, nextMaxParallel, avatarValue.String(), linksJSON)
 		if sqlkit.IsUniqueViolation(err) {
-			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_name_exists"})
+			return mapProjectUniqueConflict(err)
 		}
 		if err != nil {
 			return v1.NewAPIError(v1.ErrInternal, nil)
+		}
+		if in.Members != nil {
+			if err := s.reconcileProjectMembersTx(ctx, tx, workspaceID, projectID, *in.Members); err != nil {
+				return err
+			}
 		}
 		if err := deleteProjectAppsTx(ctx, tx, workspaceID, projectID, removedApps); err != nil {
 			return err
@@ -241,90 +428,24 @@ func (s *ProjectService) Update(ctx context.Context, workspaceID, projectID, act
 		if err := rememberLinks(ctx, tx, workspaceID, actorUserID, in.Links); err != nil {
 			return err
 		}
-		var details map[string]any
+		details := map[string]any{"status": nextStatus}
 		if len(addedApps) > 0 || len(removedApps) > 0 {
-			details = map[string]any{"added_apps": addedApps, "removed_apps": removedApps}
+			details["added_apps"] = addedApps
+			details["removed_apps"] = removedApps
 		}
-		s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.updated", "project", projectID, details, meta)
+		if nextLeadID != curLeadID {
+			details["lead_agent_id"] = nextLeadID
+		}
+		s.audit(ctx, tx, workspaceID, actor, "project.updated", "project", projectID, details, meta)
 		return nil
 	})
 	if err != nil {
 		return Project{}, err
 	}
-	return s.loadProject(ctx, s.pool, workspaceID, projectID)
-}
-
-// Delete soft-deletes a project, clears topic project assignments, and removes app and ops links.
-func (s *ProjectService) Delete(ctx context.Context, workspaceID, projectID, actorUserID string, meta RequestMeta) error {
-	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
-		return err
-	}
-	return s.withTx(ctx, func(tx pgx.Tx) error {
-		manage, _, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
-		if err != nil {
-			return err
-		}
-		if !manage {
-			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
-		}
-		batch := &pgx.Batch{}
-		batch.Queue(`
-			UPDATE topics SET project_id = NULL, version = version + 1, updated_at = now()
-			WHERE workspace_id = $1 AND project_id = $2`, workspaceID, projectID)
-		batch.Queue(`DELETE FROM project_apps WHERE workspace_id = $1 AND project_id = $2`, workspaceID, projectID)
-		batch.Queue(`
-			DELETE FROM object_agent_assignments
-			WHERE workspace_id = $1 AND object_kind = 'project' AND object_id = $2`, workspaceID, projectID)
-		batch.Queue(`
-			UPDATE projects SET deleted_at = now(), version = version + 1, updated_at = now()
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`, workspaceID, projectID)
-		if err := sqlkit.ExecBatch(ctx, tx, batch); err != nil {
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		s.audit(ctx, tx, workspaceID, UserActor(actorUserID), "project.deleted", "project", projectID, nil, meta)
-		return nil
-	})
-}
-
-// SetArchived archives or restores a project without altering its apps, topics, or links.
-func (s *ProjectService) SetArchived(ctx context.Context, workspaceID, projectID, actorUserID string, archived bool, meta RequestMeta) (Project, error) {
-	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
-		return Project{}, err
-	}
-	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		manage, _, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
-		if err != nil {
-			return err
-		}
-		if !manage {
-			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
-		}
-		var archivedAt any
-		if archived {
-			archivedAt = s.now()
-		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE projects
-			SET archived_at = CASE WHEN $3::boolean THEN COALESCE(archived_at, $4::timestamptz) ELSE NULL END,
-			    version = version + 1, updated_at = now()
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-			workspaceID, projectID, archived, archivedAt)
-		if err != nil {
-			return v1.NewAPIError(v1.ErrInternal, nil)
-		}
-		if tag.RowsAffected() == 0 {
-			return v1.NewAPIError(v1.ErrNotFound, nil)
-		}
-		action := "project.archive"
-		if !archived {
-			action = "project.unarchive"
-		}
-		s.audit(ctx, tx, workspaceID, UserActor(actorUserID), action, "project", projectID,
-			map[string]any{"archived": archived}, meta)
-		return nil
-	})
+	updated, err := s.Get(ctx, workspaceID, projectID, actorUserID)
 	if err != nil {
 		return Project{}, err
 	}
-	return s.loadProject(ctx, s.pool, workspaceID, projectID)
+	s.emitProjectUpdated(ctx, workspaceID, actor, updated, meta)
+	return updated, nil
 }
