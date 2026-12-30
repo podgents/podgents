@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0.16] - 2026-12-30 — controlplane
+
+### Changed
+
+- Updated desktop release artifact metadata to `0.1.0-14` to distribute the Windows elevated startup fix.
+
+## [0.1.0-14] - 2026-12-30 — desktop
+
+### Fixed
+
+- Disabled Chromium's OS process sandbox on Windows so elevated administrator launches start GPU and renderer processes reliably.
+
 ## [0.1.0.15] - 2026-12-30 — controlplane
 
 ### Added
