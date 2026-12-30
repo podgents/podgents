@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -368,6 +369,9 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	pubLeadID := createAgent("PubLead", "public", []string{
 		string(v1.PermTopicMessage), string(v1.PermProjectRead), string(v1.PermProjectManage),
 	})
+	pubLead2ID := createAgent("PubLead2", "public", []string{
+		string(v1.PermTopicMessage), string(v1.PermProjectRead), string(v1.PermProjectManage),
+	})
 	workerAID := createAgent("WorkerA", "public", []string{string(v1.PermTopicMessage), string(v1.PermProjectRead)})
 	workerBID := createAgent("WorkerB", "public", []string{string(v1.PermTopicMessage), string(v1.PermProjectRead)})
 
@@ -522,15 +526,77 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	if str(selfCheck.body, "status") != "todo" {
 		t.Fatalf("rejected self-dispatch must leave task in todo, got %s", selfCheck.raw)
 	}
+
+	// Concurrent lock-recheck race: switch back to review_before_dispatch under PubLead, hold a DB tx
+	// that simultaneously reassigns Lead to PubLead2 and switches dispatch_mode to autonomous, and
+	// fire a concurrent DispatchTask as the soon-to-be-old PubLead. Once committed, PubLead must get 403.
+	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
+		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "review_before_dispatch",
+	}), http.StatusOK, "set review_before_dispatch for race test")
+
+	raceTx, err := env.pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin race tx: %v", err)
+	}
+	if _, err := raceTx.Exec(context.Background(), `
+		UPDATE projects SET lead_agent_id = $3, dispatch_mode = 'autonomous', version = version + 1
+		WHERE workspace_id = $1 AND id = $2`, wsID, projectID, pubLead2ID); err != nil {
+		_ = raceTx.Rollback(context.Background())
+		t.Fatalf("update project in race tx: %v", err)
+	}
+	raceCh := make(chan response, 1)
+	go func() {
+		raceCh <- env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", pubLeadRunToken, map[string]any{})
+	}()
+	time.Sleep(150 * time.Millisecond)
+	if err := raceTx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit race tx: %v", err)
+	}
+	raceResp := <-raceCh
+	expectStatus(t, raceResp, http.StatusForbidden, "concurrent old lead dispatch must be rejected after lock")
+	t1AfterRace := env.req(http.MethodGet, base+"/projects/"+projectID+"/tasks/"+t1ID, ownerToken, nil)
+	if str(t1AfterRace.body, "status") != "todo" {
+		t.Fatalf("concurrent rejected dispatch must leave task in todo, got %s", t1AfterRace.raw)
+	}
 	finishSecRun(pubLease, "sec-d")
 
-	// Blocker #2b: Clearing Lead clears lead_topic_id and disables direct trigger on the old public room.
+	// Restore PubLead as active public Lead so we can test pending work cancellation on BOTH
+	// public->public reuse switch and full unbind (retire) paths.
+	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
+		"name": "Secure Project", "description": "", "avatar": "", "lead_agent_id": pubLeadID,
+	}), http.StatusOK, "restore pubLead")
+
+	// Enqueue pending work for PubLead BEFORE switching to PubLead2 (reuse path); claim AFTER switch.
+	expectStatus(t, env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown", "body": "pending work before public->public switch",
+	}), http.StatusOK, "enqueue pending for pubLead")
+	switchPub2 := env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
+		"name": "Secure Project", "description": "", "avatar": "", "lead_agent_id": pubLead2ID,
+	})
+	expectStatus(t, switchPub2, http.StatusOK, "switch pubLead -> pubLead2")
+	claimAfterReuseSwitch := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	if claimAfterReuseSwitch.body["lease"] != nil {
+		t.Fatalf("removed old public Lead pending work must be cancelled on reuse switch, got %s", claimAfterReuseSwitch.raw)
+	}
+
+	// Enqueue pending work for PubLead2 BEFORE clearing Lead (retire path); claim AFTER clear.
+	expectStatus(t, env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown", "body": "pending work before unbind",
+	}), http.StatusOK, "enqueue pending for pubLead2")
 	clearResp := env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
 		"name": "Secure Project", "description": "", "avatar": "", "lead_agent_id": "",
 	})
 	expectStatus(t, clearResp, http.StatusOK, "clear lead")
 	if str(clearResp.body, "lead_topic_id") != "" || str(clearResp.body, "lead_agent_id") != "" {
 		t.Fatalf("clearing lead must detach lead_topic_id and lead_agent_id: %s", clearResp.raw)
+	}
+	claimAfterClearPending := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	if claimAfterClearPending.body["lease"] != nil {
+		t.Fatalf("pending work before lead unbind must be cancelled, got %s", claimAfterClearPending.raw)
 	}
 	env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", ownerToken, map[string]any{
 		"body_format": "markdown", "body": "message after unbind",

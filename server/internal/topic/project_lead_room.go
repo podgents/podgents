@@ -148,6 +148,12 @@ func (s *ProjectService) retireProjectLeadTopicTx(ctx context.Context, tx pgx.Tx
 		workspaceID, topicID); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_work_items SET state = 'cancelled', completed_at = now()
+		WHERE workspace_id = $1 AND topic_id = $2 AND state = 'pending'`,
+		workspaceID, topicID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
 	return nil
 }
 
@@ -158,6 +164,12 @@ func (s *ProjectService) syncLeadTopicParticipantsTx(ctx context.Context, tx pgx
 		SET role = 'member', removed_at = now()
 		WHERE workspace_id = $1 AND topic_id = $2 AND participant_kind = 'agent'
 		  AND participant_id <> $3 AND removed_at IS NULL`,
+		workspaceID, topicID, lead.ID); err != nil {
+		return v1.NewAPIError(v1.ErrInternal, nil)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE topic_work_items SET state = 'cancelled', completed_at = now()
+		WHERE workspace_id = $1 AND topic_id = $2 AND agent_id <> $3 AND state = 'pending'`,
 		workspaceID, topicID, lead.ID); err != nil {
 		return v1.NewAPIError(v1.ErrInternal, nil)
 	}

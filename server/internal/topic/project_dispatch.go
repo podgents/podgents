@@ -2,6 +2,7 @@ package topic
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -12,6 +13,58 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
+
+type lockedProjectDispatch struct {
+	Key          string
+	DispatchMode string
+	MaxParallel  int
+}
+
+// lockAndAuthorizeProjectDispatchTx locks the project row and atomically verifies caller
+// authority (current Lead Agent for agent callers, manager for human callers), archive state,
+// and review_before_dispatch policy against the locked snapshot.
+func (s *ProjectService) lockAndAuthorizeProjectDispatchTx(ctx context.Context, tx pgx.Tx,
+	workspaceID, projectID string, actor Actor, actorUserID string) (lockedProjectDispatch, error) {
+	if _, err := uuid.Parse(projectID); err != nil {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	var createdBy, role, leadAgentID, projectKey, dispatchMode string
+	var archived bool
+	var maxParallel int
+	err := tx.QueryRow(ctx, `
+		SELECT p.created_by::text, (p.archived_at IS NOT NULL), coalesce(p.lead_agent_id::text, ''),
+		       p.key, p.dispatch_mode, p.max_parallel_tasks, m.role
+		FROM projects p
+		JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+		WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL
+		FOR UPDATE OF p`,
+		workspaceID, projectID, actorUserID).Scan(
+		&createdBy, &archived, &leadAgentID, &projectKey, &dispatchMode, &maxParallel, &role)
+	if sqlkit.IsNotFound(err) {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
+	if err != nil {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	manage := false
+	if actor.Kind == "agent" {
+		manage = leadAgentID != "" && actor.ID == leadAgentID
+	} else {
+		manage = createdBy == actorUserID || role == "admin" || role == "superadmin"
+	}
+	if !manage {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+	}
+	if archived {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
+	}
+	if dispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
+		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
+			"reason": "human_approval_required", "dispatch_mode": dispatchMode,
+		})
+	}
+	return lockedProjectDispatch{Key: projectKey, DispatchMode: dispatchMode, MaxParallel: maxParallel}, nil
+}
 
 // DispatchTask provisions or resumes a task's dedicated project_task execution topic,
 // transitions the task to in_progress, and enqueues execution for the assigned agent.
@@ -34,30 +87,11 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 		result messageResult
 	}
 	committed, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (dispatchOut, error) {
-		manage, archived, _, err := s.canManageProjectTasksTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
+		projState, err := s.lockAndAuthorizeProjectDispatchTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
 		if err != nil {
 			return dispatchOut{}, err
 		}
-		if !manage {
-			return dispatchOut{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
-		}
-		if archived {
-			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
-		}
-
-		var projectKey, dispatchMode string
-		var maxParallel int
-		if err := tx.QueryRow(ctx, `
-			SELECT key, dispatch_mode, max_parallel_tasks FROM projects
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
-			workspaceID, projectID).Scan(&projectKey, &dispatchMode, &maxParallel); err != nil {
-			return dispatchOut{}, v1.NewAPIError(v1.ErrNotFound, nil)
-		}
-		if dispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
-			return dispatchOut{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
-				"reason": "human_approval_required", "dispatch_mode": dispatchMode,
-			})
-		}
+		projectKey, maxParallel := projState.Key, projState.MaxParallel
 
 		cur, err := s.lockTaskTx(ctx, tx, workspaceID, projectID, taskID)
 		if err != nil {
@@ -240,29 +274,11 @@ func (s *ProjectService) DispatchReadyTasks(ctx context.Context, workspaceID, pr
 	if err := requireMember(ctx, s.pool, workspaceID, actorUserID); err != nil {
 		return DispatchReadyResult{}, err
 	}
-	proj, err := s.loadProject(ctx, s.pool, workspaceID, projectID)
+	projState, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (lockedProjectDispatch, error) {
+		return s.lockAndAuthorizeProjectDispatchTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
+	})
 	if err != nil {
 		return DispatchReadyResult{}, err
-	}
-	if proj.ArchivedAt != nil {
-		return DispatchReadyResult{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
-	}
-	if err := s.withTx(ctx, func(tx pgx.Tx) error {
-		manage, _, _, err := s.canManageProjectTasksTx(ctx, tx, workspaceID, projectID, actor, actorUserID)
-		if err != nil {
-			return err
-		}
-		if !manage {
-			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
-		}
-		return nil
-	}); err != nil {
-		return DispatchReadyResult{}, err
-	}
-	if proj.DispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
-		return DispatchReadyResult{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
-			"reason": "human_approval_required", "dispatch_mode": proj.DispatchMode,
-		})
 	}
 	tasks, err := s.ListTasks(ctx, workspaceID, projectID, actorUserID, ProjectTaskListOptions{})
 	if err != nil {
@@ -278,7 +294,7 @@ func (s *ProjectService) DispatchReadyTasks(ctx context.Context, workspaceID, pr
 			candidates = append(candidates, t)
 		}
 	}
-	slots := proj.MaxParallelTasks - inProgress
+	slots := projState.MaxParallel - inProgress
 	if slots <= 0 {
 		return DispatchReadyResult{Dispatched: []ProjectTask{}, Skipped: len(candidates)}, nil
 	}
@@ -291,6 +307,10 @@ func (s *ProjectService) DispatchReadyTasks(ctx context.Context, workspaceID, pr
 		}
 		item, err := s.DispatchTask(ctx, workspaceID, projectID, cand.ID, actor, ProjectTaskDispatch{}, meta)
 		if err != nil {
+			var apiErr v1.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == v1.ErrForbidden {
+				return DispatchReadyResult{}, err
+			}
 			skipped++
 			continue
 		}
