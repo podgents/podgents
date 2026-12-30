@@ -27,6 +27,8 @@ import type {
   OperationRequestedPayload,
   OperationResultPayload,
   OperationVoidedPayload,
+  ProjectTaskUpdatedPayload,
+  ProjectUpdatedPayload,
   ReleaseCreatedPayload,
   ReleaseFinishedPayload,
   ReleasePrecheckDonePayload,
@@ -73,6 +75,8 @@ export interface EventPayloadByType {
   "operation.requested": OperationRequestedPayload;
   "operation.result": OperationResultPayload;
   "operation.voided": OperationVoidedPayload;
+  "project.task.updated": ProjectTaskUpdatedPayload;
+  "project.updated": ProjectUpdatedPayload;
   "release.created": ReleaseCreatedPayload;
   "release.finished": ReleaseFinishedPayload;
   "release.precheck_done": ReleasePrecheckDonePayload;

@@ -120,6 +120,11 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 	if err != nil {
 		return promptContext{}, err
 	}
+	projectBlock, err := s.loadProjectPromptBlock(ctx, q, workspaceID, topicID, topicRow)
+	if err != nil {
+		return promptContext{}, err
+	}
+	topicRow.ProjectContext = projectBlock
 
 	history, err := s.loadPromptMessages(ctx, q, workspaceID, topicID, run.InputWatermark)
 	if err != nil {
@@ -193,6 +198,7 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 	// Select history newest-to-oldest within dynamicBudget, capping archived bot_home tail to a warm anchor.
 	selected := make([]promptSource, 0, len(history))
 	used := estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) +
+		estimateTokens(topicRow.ProjectContext) +
 		inputsTokens + estimateTokens(intro) + estimateTokens(botBlock) + estimateTokens(reposBlock)
 	var omitted, archivedOmitted int
 	var omittedNewest, omittedOldest int64
@@ -269,7 +275,8 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 		resumeAfterSeq = plan.ResumeAfterSequence
 		deltaBudget := budget - inputsTokens - 256
 		if plan.PrevTopicStateHash != "" && plan.PrevTopicStateHash != topicStateHash {
-			deltaBudget -= estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) + estimateTokens(reposBlock)
+			deltaBudget -= estimateTokens(topicRow.Background) + estimateTokens(topicRow.GroupPrompt) +
+				estimateTokens(topicRow.ProjectContext) + estimateTokens(reposBlock)
 		}
 		deltaMessages, deltaOmitted, deltaOmittedOldest, deltaOmittedNewest =
 			selectDeltaMessages(history, resumeAfterSeq, inputWatermarks, deltaBudget)
@@ -305,6 +312,7 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 		builder.WriteByte('\n')
 	}
 	builder.WriteString(routingPrompt(topicID, topicRow, participants))
+	builder.WriteString(topicRow.ProjectContext)
 	builder.WriteString(botBlock)
 	builder.WriteString(reposBlock)
 	builder.WriteString("\n## 成员\n")

@@ -48,6 +48,10 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		w.And("t.kind = 'standard'")
 	case KindBotHome:
 		w.And("t.kind = 'bot_home'")
+	case KindProjectLead:
+		w.And("t.kind = 'project_lead'")
+	case KindProjectTask:
+		w.And("t.kind = 'project_task'")
 	case "all":
 	default:
 		return TopicList{}, invalid("kind", "invalid_kind")

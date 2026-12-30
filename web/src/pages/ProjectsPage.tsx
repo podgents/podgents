@@ -19,7 +19,7 @@ import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
 
-type Filter = "all" | "mine";
+type Filter = "all" | "mine" | "lead";
 type Sort = "updated" | "name" | "topics" | "created";
 
 const byUpdated = (left: Project, right: Project) => Date.parse(right.updated_at) - Date.parse(left.updated_at);
@@ -52,10 +52,17 @@ export function ProjectsPage() {
   const projects = (showArchived ? archivedState.data : projectsState.data) ?? [];
   const myId = session.user?.id;
   const mine = useMemo(() => projects.filter((project) => project.created_by === myId).length, [projects, myId]);
+  const leadCount = useMemo(() => projects.filter((project) => Boolean(project.lead_agent_id)).length, [projects]);
   const visible = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return projects
-      .filter((project) => (filter === "mine" ? project.created_by === myId : true))
+      .filter((project) =>
+        filter === "mine"
+          ? project.created_by === myId
+          : filter === "lead"
+            ? Boolean(project.lead_agent_id)
+            : true,
+      )
       .filter((project) =>
         keyword
           ? [project.name, project.description ?? "", ...project.links].some((value) =>
@@ -123,6 +130,7 @@ export function ProjectsPage() {
                 options={[
                   { value: "all", label: t("projects.filter.all", { count: projects.length }) },
                   { value: "mine", label: t("projects.filter.mine", { count: mine }) },
+                  ...(leadCount > 0 ? [{ value: "lead" as const, label: t("projects.filter.lead", { count: leadCount }) }] : []),
                 ]}
               />
             )}

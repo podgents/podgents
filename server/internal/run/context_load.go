@@ -15,6 +15,8 @@ type topicPromptRow struct {
 	Visibility        string
 	Mode              string
 	Status            string
+	ProjectID         string
+	ProjectContext    string
 	Background        string
 	GroupName         string
 	GroupPrompt       string
@@ -51,11 +53,12 @@ func (s *Service) loadTopicPromptRow(ctx context.Context, q sqlkit.Querier, work
 	var row topicPromptRow
 	var rulesRaw []byte
 	err := q.QueryRow(ctx, `
-		SELECT kind, title, visibility, mode, status, background, group_name, group_prompt, group_routing_rules
+		SELECT kind, title, visibility, mode, status, coalesce(project_id::text, ''),
+		       background, group_name, group_prompt, group_routing_rules
 		FROM topics WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		workspaceID, topicID,
-	).Scan(&row.Kind, &row.Title, &row.Visibility, &row.Mode, &row.Status, &row.Background, &row.GroupName,
-		&row.GroupPrompt, &rulesRaw)
+	).Scan(&row.Kind, &row.Title, &row.Visibility, &row.Mode, &row.Status, &row.ProjectID,
+		&row.Background, &row.GroupName, &row.GroupPrompt, &rulesRaw)
 	if err != nil {
 		return topicPromptRow{}, unavailable()
 	}

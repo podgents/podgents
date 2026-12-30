@@ -1,8 +1,11 @@
-import { createWorkspaceResourceClient, deleteJson, encodeSegment, getJson, patchJson, postJson, putJson, wsGet, wsPost, wsPut, type ClientConfig } from "./api";
+import { createWorkspaceResourceClient, getJson, patchJson, postJson, putJson, wsGet, wsPost, wsPut, type ClientConfig } from "./api";
 import type { BotSummary } from "./bot";
 import type { Connection } from "./identity";
 import type { AgentIntegrationSummary } from "./integrations";
+import type { Project } from "./projects";
 import type { VirtualDesktopPoolSummary } from "./vdesktop";
+
+export * from "./projects";
 
 /** Agent tools, agents, model service, skills, work groups, projects, machines, and catalog APIs. */
 
@@ -96,8 +99,6 @@ export interface Skill {
 export interface WorkGroupMember { id: string; name: string; enabled: boolean; available: boolean; }
 export interface RoutingRule { id: string; when: { kind: RoutingWhenKind; value?: string; condition?: string }; then: { action: RoutingAction; agent_ids: string[]; automation_id?: string }; }
 export interface WorkGroup { id: string; name: string; description: string; group_prompt: string; members: WorkGroupMember[]; first_handler_agent_id?: string; routing_rules: RoutingRule[]; avatar: string; created_by: string; created_at: string; updated_at: string; version: number; archived_at?: string; skipped_rules?: number; }
-export interface ProjectTopic { id: string; title: string; visibility: Visibility; status: TopicStatus; created_at: string; }
-export interface Project { id: string; name: string; description: string; links: string[]; apps: string[]; topics?: ProjectTopic[]; avatar: string; created_by: string; created_at: string; updated_at: string; version: number; archived_at?: string; }
 export const canManageProject = (s: { user?: { id: string } | null; role?: string | null; can: (p: string) => boolean }, p: Pick<Project, "created_by">): boolean =>
   s.can("collab.project.manage") && (s.role === "admin" || s.role === "superadmin" || Boolean(s.user?.id && p.created_by === s.user.id));
 export interface WorkspaceLink { url: string; created_at?: string; }
@@ -116,7 +117,6 @@ export interface Machine {
 const agents = createWorkspaceResourceClient("/agents");
 const skills = createWorkspaceResourceClient("/skills");
 const workGroups = createWorkspaceResourceClient("/work-groups");
-const projects = createWorkspaceResourceClient("/projects");
 const machines = createWorkspaceResourceClient("/machines");
 
 type AgentRestoreResult = Agent & { unrestored_secrets: string[] };
@@ -125,7 +125,6 @@ type SkillImportRequest = { source: "repo" | "runtime"; url?: string; allow_cust
 type SkillImportResult = { status: "created" | "updated" | "skipped" | "conflict"; reason?: string; skill?: Skill; existing_skill_id?: string; existing_skill_name?: string; existing_skill_version?: number };
 type SkillImportBatchResult = { items: { path: string; tool?: string; name?: string; result: Omit<SkillImportResult, "status"> & { status: SkillImportResult["status"] | "failed" } }[] };
 type WorkGroupWrite = { name: string; description?: string; group_prompt?: string; members: string[]; first_handler_agent_id?: string; routing_rules?: RoutingRule[]; avatar?: string };
-type ProjectWrite = { name: string; description?: string; avatar?: string; links?: string[]; apps?: string[] };
 
 export const listAgents = (c: ClientConfig, ws: string, s?: AbortSignal, archived = false) => agents.list<Agent[]>(c, ws, archived ? { archived: true } : undefined, s);
 export const listAgentsPage = (c: ClientConfig, ws: string, win: { limit?: number; cursor?: string }, s?: AbortSignal, archived = false) => agents.listPage<Agent[]>(c, ws, { limit: win.limit, cursor: win.cursor, archived: archived ? true : undefined }, s);
@@ -164,15 +163,7 @@ export const createWorkGroup = (c: ClientConfig, ws: string, body: WorkGroupWrit
 export const updateWorkGroup = (c: ClientConfig, ws: string, id: string, body: WorkGroupWrite, ifMatch: number) => workGroups.put<WorkGroup>(c, ws, id, body, { ifMatch });
 export const duplicateWorkGroup = (c: ClientConfig, ws: string, id: string) => postJson<WorkGroup>(c, workGroups.item(ws, id, "/duplicate"));
 export const deleteWorkGroup = (c: ClientConfig, ws: string, id: string) => workGroups.remove(c, ws, id);
-export const listProjects = (c: ClientConfig, ws: string, s?: AbortSignal, archived = false) => projects.list<Project[]>(c, ws, archived ? { archived: true } : undefined, s);
-export const setProjectArchived = (c: ClientConfig, ws: string, id: string, archived: boolean) => patchJson<Project>(c, projects.item(ws, id, "/archive"), { archived });
 export const listWorkspaceLinks = (c: ClientConfig, ws: string, s?: AbortSignal) => wsGet<WorkspaceLink[]>(c, ws, "/links", undefined, s);
-export const getProject = (c: ClientConfig, ws: string, id: string, s?: AbortSignal) => projects.get<Project>(c, ws, id, s);
-export const createProject = (c: ClientConfig, ws: string, body: ProjectWrite) => projects.create<Project>(c, ws, body);
-export const updateProject = (c: ClientConfig, ws: string, id: string, body: ProjectWrite, ifMatch: number) => projects.patch<Project>(c, ws, id, body, { ifMatch });
-export const deleteProject = (c: ClientConfig, ws: string, id: string) => projects.remove(c, ws, id);
-export const linkProjectApp = (c: ClientConfig, ws: string, projectId: string, appId: string) => putJson<Project>(c, projects.item(ws, projectId, `/apps/${encodeSegment(appId)}`));
-export const unlinkProjectApp = (c: ClientConfig, ws: string, projectId: string, appId: string) => deleteJson<Project>(c, projects.item(ws, projectId, `/apps/${encodeSegment(appId)}`));
 export const listMachines = (c: ClientConfig, ws: string, s?: AbortSignal) => machines.list<Machine[]>(c, ws, undefined, s);
 export const probeMachineTools = (c: ClientConfig, ws: string, id: string) => postJson<{ requested: boolean }>(c, machines.item(ws, id, "/tool-probe"));
 export const listMcpConnections = (c: ClientConfig, ws: string, s?: AbortSignal) => wsGet<Connection[]>(c, ws, "/connections", undefined, s);

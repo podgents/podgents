@@ -16,11 +16,20 @@ import (
 )
 
 const projectSelectColumns = `
-	p.id::text, p.name, p.description, p.links, p.avatar, p.created_by::text,
+	p.id::text, p.key, p.name, p.description, p.status,
+	coalesce(p.lead_agent_id::text, ''), coalesce(la.name, ''), coalesce(la.avatar, ''),
+	coalesce(p.lead_topic_id::text, ''), coalesce(p.lead_delegated_by::text, ''),
+	p.dispatch_mode, p.brief, p.repositories, p.max_parallel_tasks,
+	p.links, p.avatar, p.created_by::text,
 	p.created_at, p.updated_at, p.version, p.archived_at,
 	coalesce((SELECT json_agg(pa.app_id ORDER BY pa.app_id)
 	          FROM project_apps pa
 	          WHERE pa.workspace_id = p.workspace_id AND pa.project_id = p.id), '[]'::json)`
+
+const projectFromClause = `
+	FROM projects p
+	LEFT JOIN agents la
+	  ON la.workspace_id = p.workspace_id AND la.id = p.lead_agent_id AND la.deleted_at IS NULL`
 
 func normalizeProjectWrite(in *ProjectWrite) error {
 	in.Name = strings.TrimSpace(in.Name)
@@ -45,6 +54,64 @@ func normalizeProjectWrite(in *ProjectWrite) error {
 			return err
 		}
 		in.Links = links
+	}
+	if in.Key != nil {
+		key, err := normalizeProjectKey(*in.Key)
+		if err != nil {
+			return err
+		}
+		in.Key = &key
+	}
+	if in.Status != nil {
+		status, err := normalizeProjectStatus(*in.Status)
+		if err != nil {
+			return err
+		}
+		in.Status = &status
+	}
+	if in.LeadAgentID != nil {
+		leadID := strings.TrimSpace(*in.LeadAgentID)
+		if leadID != "" {
+			if _, err := uuid.Parse(leadID); err != nil {
+				return invalid("lead_agent_id", "invalid_uuid")
+			}
+		}
+		in.LeadAgentID = &leadID
+	}
+	if in.DispatchMode != nil {
+		mode, err := normalizeProjectDispatchMode(*in.DispatchMode)
+		if err != nil {
+			return err
+		}
+		in.DispatchMode = &mode
+	}
+	if in.Brief != nil {
+		brief, err := normalizeProjectBrief(*in.Brief)
+		if err != nil {
+			return err
+		}
+		in.Brief = &brief
+	}
+	if in.Repositories != nil {
+		repos, err := normalizeProjectRepositories(*in.Repositories)
+		if err != nil {
+			return err
+		}
+		in.Repositories = &repos
+	}
+	if in.Members != nil {
+		members, err := normalizeProjectMembers(*in.Members)
+		if err != nil {
+			return err
+		}
+		in.Members = &members
+	}
+	if in.MaxParallelTasks != nil {
+		maxParallel, err := normalizeProjectMaxParallel(*in.MaxParallelTasks)
+		if err != nil {
+			return err
+		}
+		in.MaxParallelTasks = &maxParallel
 	}
 	return nil
 }
@@ -98,9 +165,15 @@ func normalizeProjectApps(items []string) []string {
 
 func scanProjectRow(row sqlkit.Scanner) (Project, error) {
 	var item Project
-	var appsRaw, linksRaw []byte
-	if err := row.Scan(&item.ID, &item.Name, &item.Description, &linksRaw, &item.Avatar, &item.CreatedBy,
-		&item.CreatedAt, &item.UpdatedAt, &item.Version, &item.ArchivedAt, &appsRaw); err != nil {
+	var appsRaw, linksRaw, reposRaw []byte
+	if err := row.Scan(
+		&item.ID, &item.Key, &item.Name, &item.Description, &item.Status,
+		&item.LeadAgentID, &item.LeadAgentName, &item.LeadAgentAvatar,
+		&item.LeadTopicID, &item.LeadDelegatedBy,
+		&item.DispatchMode, &item.Brief, &reposRaw, &item.MaxParallelTasks,
+		&linksRaw, &item.Avatar, &item.CreatedBy,
+		&item.CreatedAt, &item.UpdatedAt, &item.Version, &item.ArchivedAt, &appsRaw,
+	); err != nil {
 		return Project{}, err
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
@@ -110,6 +183,9 @@ func scanProjectRow(row sqlkit.Scanner) (Project, error) {
 		item.ArchivedAt = &archived
 	}
 	item.Links = decodeLinks(linksRaw)
+	item.Repositories = decodeRepositories(reposRaw)
+	item.Members = []ProjectMember{}
+	item.Topics = []ProjectTopic{}
 	item.Apps = []string{}
 	if len(appsRaw) > 0 {
 		if err := json.Unmarshal(appsRaw, &item.Apps); err != nil {
@@ -124,12 +200,47 @@ func (s *ProjectService) loadProject(ctx context.Context, q sqlkit.Querier, work
 		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	item, err := sqlkit.QueryOneOrNotFound(ctx, q, v1.NewAPIError(v1.ErrNotFound, nil),
-		`SELECT `+projectSelectColumns+` FROM projects p WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
+		`SELECT `+projectSelectColumns+projectFromClause+` WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL`,
 		scanProjectRow, workspaceID, projectID)
 	if err != nil {
 		return Project{}, mapDBErr(err, v1.ErrUnavailable)
 	}
 	return item, nil
+}
+
+func (s *ProjectService) hydrateProjects(ctx context.Context, workspaceID, viewerID string, items []Project) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+	}
+	topicsByProject, err := loadProjectTopics(ctx, s.pool, workspaceID, ids, viewerID)
+	if err != nil {
+		return err
+	}
+	membersByProject, err := loadProjectMembers(ctx, s.pool, workspaceID, ids)
+	if err != nil {
+		return err
+	}
+	countsByProject, err := loadProjectTaskCounts(ctx, s.pool, workspaceID, ids)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if topics := topicsByProject[items[i].ID]; topics != nil {
+			items[i].Topics = topics
+		}
+		if members := membersByProject[items[i].ID]; members != nil {
+			items[i].Members = members
+		}
+		if counts, ok := countsByProject[items[i].ID]; ok {
+			copyCounts := counts
+			items[i].TaskCounts = &copyCounts
+		}
+	}
+	return nil
 }
 
 func loadProjectTopics(ctx context.Context, q sqlkit.Querier, workspaceID string, projectIDs []string, viewerID string) (map[string][]ProjectTopic, error) {
@@ -140,7 +251,7 @@ func loadProjectTopics(ctx context.Context, q sqlkit.Querier, workspaceID string
 		SELECT project_id::text, id::text, title, visibility, status, created_at
 		FROM topics
 		WHERE workspace_id = $1 AND project_id = ANY($2::uuid[]) AND deleted_at IS NULL
-		  AND NOT hidden
+		  AND kind = 'standard' AND NOT hidden
 		  AND (visibility = 'public' OR EXISTS (
 		      SELECT 1 FROM topic_participants p
 		      WHERE p.workspace_id = topics.workspace_id AND p.topic_id = topics.id
@@ -310,5 +421,5 @@ func (s *ProjectService) mutateAppLink(ctx context.Context, workspaceID, project
 	if err != nil {
 		return Project{}, err
 	}
-	return s.loadProject(ctx, s.pool, workspaceID, projectID)
+	return s.Get(ctx, workspaceID, projectID, actorUserID)
 }

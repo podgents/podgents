@@ -278,10 +278,12 @@ type MessagePage[T any] struct {
 	HasMore bool  `json:"has_more"`
 }
 
-// Topic kind identifiers distinguish standard topics from dedicated bot home topics.
+// Topic kind identifiers distinguish standard topics from bot home and project topics.
 const (
-	KindStandard = "standard"
-	KindBotHome  = "bot_home"
+	KindStandard    = "standard"
+	KindBotHome     = "bot_home"
+	KindProjectLead = "project_lead"
+	KindProjectTask = "project_task"
 )
 
 // Trigger sources matching the Run.trigger enum.

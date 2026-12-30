@@ -1,0 +1,387 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+
+import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
+import type { Agent, Machine, Project, ProjectTask } from "@/lib/catalog";
+import type { App } from "@/lib/delivery";
+import type { Member } from "@/lib/identity";
+import { ProjectDetailPage } from "@/pages/ProjectDetailPage";
+import { ProjectsPage } from "@/pages/ProjectsPage";
+import { makeAgent, makeMachine, makeTopic, TEST_NOW } from "@/test/fixtures";
+import { setEditorText } from "@/test/editor";
+import { renderApp } from "@/test/harness";
+
+const mocks = vi.hoisted(() => ({
+  session: {
+    config: { baseUrl: "", workspaceId: "w1", token: "t" },
+    user: { id: "u1", display_name: "林知远" },
+    role: "admin",
+    can: () => true,
+  },
+  agents: [] as Agent[],
+  machines: [] as Machine[],
+  members: [{ user_id: "u1", display_name: "林知远", email: "lin@example.com", role: "admin" }] as unknown as Member[],
+  projects: [] as Project[],
+  detailProject: null as Project | null,
+  tasks: [] as ProjectTask[],
+  apps: [] as App[],
+  repos: [{ id: "r1", name: "payments", url: "https://github.com/acme/payments", default_branch: "main", visibility: "public" }],
+  openTopic: vi.fn(),
+  navigate: vi.fn(),
+  reloadProject: vi.fn(),
+  reloadTasks: vi.fn(),
+  setTasks: vi.fn(),
+  api: {
+    createProject: vi.fn(),
+    updateProject: vi.fn(),
+    setProjectArchived: vi.fn(),
+    createProjectTask: vi.fn(),
+    updateProjectTask: vi.fn(),
+    deleteProjectTask: vi.fn(),
+    dispatchProjectTask: vi.fn(),
+    dispatchReadyProjectTasks: vi.fn(),
+  },
+}));
+
+const ok = <T,>(data: T) => ({ data, loading: false, failure: null, reload: vi.fn() });
+
+vi.mock("@/lib/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/session")>()),
+  useSession: () => mocks.session,
+  useOptionalSession: () => mocks.session,
+}));
+vi.mock("@/lib/router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/router")>()),
+  navigate: mocks.navigate,
+  replaceHash: vi.fn(),
+}));
+vi.mock("@/providers/topicDrawer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/providers/topicDrawer")>()),
+  useOptionalTopicDrawer: () => ({ openTopic: mocks.openTopic }),
+}));
+vi.mock("@/lib/catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/catalog")>()),
+  ...mocks.api,
+}));
+vi.mock("@/hooks/useCatalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useCatalog")>()),
+  useAgents: () => ok(mocks.agents),
+  useMachines: () => ok(mocks.machines),
+  useProjects: (_c: unknown, archived = false) => ok(archived ? [] : mocks.projects),
+  useWorkspaceLinks: () => ok([]),
+}));
+vi.mock("@/hooks/use-mobile", () => ({
+  useBelow: () => false,
+  useIsMobile: () => false,
+}));
+vi.mock("@/hooks/useRepositories", () => ({ useRepositories: () => ok(mocks.repos) }));
+vi.mock("@/hooks/useMembers", () => ({ useMembers: () => ({ members: mocks.members, loading: false, failure: null, reload: vi.fn() }) }));
+vi.mock("@/hooks/useInfra", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/hooks/useInfra")>()), useEnvironments: () => ok([]) }));
+vi.mock("@/hooks/useDelivery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useDelivery")>()),
+  useApps: () => ok(mocks.apps),
+  useAppEnvironmentIndex: () => ok({ byApp: new Map() }),
+}));
+vi.mock("@/hooks/useControlPlane", () => ({
+  useMeta: () => ({ meta: null, loading: false, failure: null }),
+  useEventStream: () => ({ connected: true, lastEvent: null, subscribe: () => () => undefined }),
+}));
+vi.mock("@/hooks/useProjectDetails", () => ({
+  useProjectDetails: () => ({
+    project: mocks.detailProject,
+    allProjects: mocks.projects,
+    loading: false,
+    failure: null,
+    reload: mocks.reloadProject,
+  }),
+}));
+vi.mock("@/hooks/useProjectTasks", () => ({
+  useProjectTasks: () => ({
+    tasks: mocks.tasks,
+    loading: false,
+    failure: null,
+    reload: mocks.reloadTasks,
+    setTasks: mocks.setTasks,
+  }),
+}));
+vi.mock("@/hooks/useConversation", () => ({
+  useConversation: () => ({
+    topic: makeTopic({
+      id: "lead-topic-1",
+      title: "Payment Platform · Lead",
+      participants: [
+        { kind: "user", id: "u1", name: "林知远", role: "owner" },
+        { kind: "agent", id: "a-lead", name: "LeadBot", role: "member" },
+      ],
+    }),
+    messages: [],
+    workItems: [],
+    runs: [],
+    operations: [],
+    presence: new Map(),
+    loading: false,
+    failure: null,
+    hasEarlier: false,
+    loadingEarlier: false,
+    hasLater: false,
+    loadingLater: false,
+    loadingRange: false,
+    actions: {
+      send: vi.fn().mockResolvedValue(undefined),
+      sync: vi.fn().mockResolvedValue(undefined),
+      decide: vi.fn().mockResolvedValue(undefined),
+      withdraw: vi.fn().mockResolvedValue(undefined),
+      loadEarlier: vi.fn().mockResolvedValue(undefined),
+      loadLater: vi.fn().mockResolvedValue(undefined),
+      loadUntilSequence: vi.fn().mockResolvedValue(undefined),
+      loadRangeAfterSequence: vi.fn().mockResolvedValue(undefined),
+      jumpToLatest: vi.fn().mockResolvedValue(undefined),
+      submitInteraction: vi.fn().mockResolvedValue(undefined),
+    },
+  }),
+}));
+
+const LEAD_PROJECT: Project = {
+  id: "p-lead",
+  name: "Payment Platform",
+  description: "Checkout and ledger revamp",
+  key: "PAY",
+  status: "active",
+  lead_agent_id: "a-lead",
+  lead_agent_name: "LeadBot",
+  lead_topic_id: "lead-topic-1",
+  dispatch_mode: "review_before_dispatch",
+  brief: "Keep all migrations reversible and test with PostgreSQL.",
+  max_parallel_tasks: 3,
+  repositories: [{ name: "payments", url: "https://github.com/acme/payments", default_branch: "main" }],
+  members: [
+    { agent_id: "a-worker", name: "WorkerBot", role: "worker", enabled: true },
+    { agent_id: "a-rev", name: "ReviewBot", role: "reviewer", enabled: true },
+  ],
+  task_counts: {
+    total: 3,
+    backlog: 0,
+    todo: 2,
+    in_progress: 1,
+    in_review: 0,
+    blocked: 0,
+    done: 0,
+    cancelled: 0,
+    running: 1,
+  },
+  links: [],
+  apps: [],
+  topics: [],
+  avatar: "",
+  created_by: "u1",
+  created_at: TEST_NOW,
+  updated_at: TEST_NOW,
+  version: 2,
+};
+
+const CLASSIC_PROJECT: Project = {
+  id: "p-classic",
+  name: "Legacy Portal",
+  description: "Maintenance",
+  links: [],
+  apps: [],
+  topics: [],
+  avatar: "",
+  created_by: "u1",
+  created_at: TEST_NOW,
+  updated_at: TEST_NOW,
+  version: 1,
+};
+
+const SAMPLE_TASKS: ProjectTask[] = [
+  {
+    id: "t-1",
+    project_id: "p-lead",
+    seq: 1,
+    key: "PAY-1",
+    title: "Add invoice schema",
+    spec: "Create invoices table",
+    status: "in_progress",
+    priority: "high",
+    position: 0,
+    assignee: { kind: "agent", id: "a-worker", name: "WorkerBot" },
+    reviewer: { kind: "agent", id: "a-rev", name: "ReviewBot" },
+    topic_id: "task-topic-1",
+    depends_on: [],
+    blocked_by_count: 0,
+    ready: true,
+    running_agents: ["a-worker"],
+    branch: "feat/invoice-schema",
+    pr_url: "https://github.com/acme/payments/pull/12",
+    created_at: TEST_NOW,
+    updated_at: TEST_NOW,
+    version: 1,
+  },
+  {
+    id: "t-2",
+    project_id: "p-lead",
+    seq: 2,
+    key: "PAY-2",
+    title: "Implement export endpoint",
+    spec: "GET /invoices/export",
+    status: "todo",
+    priority: "medium",
+    position: 1,
+    assignee: { kind: "agent", id: "a-worker", name: "WorkerBot" },
+    depends_on: [],
+    blocked_by_count: 0,
+    ready: true,
+    created_at: TEST_NOW,
+    updated_at: TEST_NOW,
+    version: 1,
+  },
+  {
+    id: "t-3",
+    project_id: "p-lead",
+    seq: 3,
+    key: "PAY-3",
+    title: "Build CSV UI download",
+    spec: "Download button on invoice history table",
+    status: "todo",
+    priority: "low",
+    position: 2,
+    assignee: { kind: "agent", id: "a-worker", name: "WorkerBot" },
+    depends_on: ["t-1"],
+    blocked_by_count: 1,
+    ready: false,
+    created_at: TEST_NOW,
+    updated_at: TEST_NOW,
+    version: 1,
+  },
+];
+
+describe("Lead Agent project workbench UI", () => {
+  beforeEach(() => {
+    mocks.agents = [
+      makeAgent({ id: "a-lead", name: "LeadBot", enabled: true, can_use: true }),
+      makeAgent({ id: "a-worker", name: "WorkerBot", enabled: true, can_use: true }),
+      makeAgent({ id: "a-rev", name: "ReviewBot", enabled: true, can_use: true }),
+    ];
+    mocks.machines = [makeMachine({ id: "m1", name: "dev-box" })];
+    mocks.projects = [LEAD_PROJECT, CLASSIC_PROJECT];
+    mocks.detailProject = LEAD_PROJECT;
+    mocks.tasks = SAMPLE_TASKS;
+    mocks.openTopic.mockReset();
+    mocks.navigate.mockReset();
+    mocks.reloadProject.mockReset();
+    mocks.reloadTasks.mockReset();
+    mocks.setTasks.mockReset();
+    Object.values(mocks.api).forEach((fn) => fn.mockReset());
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("filters Lead-led projects on ProjectsPage and shows Lead progress badges", () => {
+    renderApp(<ProjectsPage />, { locale: "zh-CN", withSession: false });
+
+    expect(screen.getByText("Payment Platform")).toBeTruthy();
+    expect(screen.getByText("Legacy Portal")).toBeTruthy();
+    expect(screen.getByText("LeadBot")).toBeTruthy();
+    expect(screen.getByText("0/3")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Lead 主导 1" }));
+    expect(screen.getByText("Payment Platform")).toBeTruthy();
+    expect(screen.queryByText("Legacy Portal")).toBeNull();
+  });
+
+  it("renders Lead Workbench board, list quick-add, overview tab, dispatch actions, and task topic drawer", async () => {
+    mocks.api.dispatchReadyProjectTasks.mockResolvedValue({ dispatched: [SAMPLE_TASKS[1]], skipped: [] });
+    mocks.api.createProjectTask.mockResolvedValue({ ...SAMPLE_TASKS[1], id: "t-4", key: "PAY-4", title: "Audit logs" });
+
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    // Board shows tasks, Lead header badges, and docked Lead Room starter actions.
+    expect(screen.getByText("PAY-1")).toBeTruthy();
+    expect(screen.getByText("Add invoice schema")).toBeTruthy();
+    expect(screen.getByText("PAY-2")).toBeTruthy();
+    expect(screen.getByText("拆解项目任务")).toBeTruthy();
+
+    // Dispatch ready button dispatches ready todo tasks.
+    const dispatchReadyBtn = screen.getByRole("button", { name: /派发就绪 \(1\)/ });
+    fireEvent.click(dispatchReadyBtn);
+    await waitFor(() => expect(mocks.api.dispatchReadyProjectTasks).toHaveBeenCalledWith(mocks.session.config, "w1", "p-lead"));
+
+    // Clicking execution topic icon opens TopicDrawer for PAY-1's task topic.
+    const topicButtons = screen.getAllByTitle("执行话题");
+    fireEvent.click(topicButtons[0]!);
+    expect(mocks.openTopic).toHaveBeenCalledWith("task-topic-1");
+
+    // Switch to List view and quick-add a task.
+    fireEvent.click(screen.getByRole("radio", { name: "列表" }));
+    const quickInput = screen.getByPlaceholderText("输入任务标题后回车…");
+    fireEvent.change(quickInput, { target: { value: "Audit logs" } });
+    fireEvent.keyDown(quickInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(mocks.api.createProjectTask).toHaveBeenCalledWith(mocks.session.config, "w1", "p-lead", {
+        title: "Audit logs",
+        status: "todo",
+      }),
+    );
+
+    // Switch to Overview tab and verify Brief, Team Roster, and Repositories.
+    fireEvent.click(screen.getByRole("radio", { name: "概览" }));
+    expect(screen.getByText(/Keep all migrations reversible/)).toBeTruthy();
+    expect(screen.getByText("WorkerBot")).toBeTruthy();
+    expect(screen.getByText("ReviewBot")).toBeTruthy();
+    expect(screen.getByText("payments")).toBeTruthy();
+  });
+
+  it("keeps classic project layout clean with Assign Lead action when no Lead Agent is configured", () => {
+    mocks.detailProject = CLASSIC_PROJECT;
+    mocks.tasks = [];
+
+    renderApp(<ProjectDetailPage projectId="p-classic" />, { locale: "zh-CN", withSession: false });
+
+    expect(screen.getByText("Legacy Portal")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /指定 Lead/ })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "看板" })).toBeNull();
+  });
+
+  it("creates a Lead-configured project from ProjectEditorSheet", async () => {
+    mocks.api.createProject.mockResolvedValue(LEAD_PROJECT);
+    const onSaved = vi.fn();
+
+    renderApp(
+      <ProjectEditorSheet open project={null} onClose={vi.fn()} onSaved={onSaved} />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    fireEvent.change(screen.getByPlaceholderText("例如：结算中心 2.0"), { target: { value: "Payment Platform" } });
+    fireEvent.change(screen.getByPlaceholderText("PG"), { target: { value: "pay" } });
+    setEditorText(screen.getByRole("textbox", { name: "项目上下文" }), "Use Go 1.26 and PostgreSQL.");
+
+    // Select LeadBot in the Radix Lead Agent Select.
+    const leadTrigger = screen.getByRole("combobox", { name: "Lead Agent" });
+    fireEvent.click(leadTrigger);
+    fireEvent.click(await screen.findByRole("option", { name: "LeadBot" }));
+
+    // Add WorkerBot to team roster and toggle payments repository.
+    fireEvent.click(screen.getByRole("button", { name: "WorkerBot" }));
+    fireEvent.click(screen.getByRole("button", { name: "payments" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(mocks.api.createProject).toHaveBeenCalledTimes(1));
+    expect(mocks.api.createProject).toHaveBeenCalledWith(
+      mocks.session.config,
+      "w1",
+      expect.objectContaining({
+        name: "Payment Platform",
+        key: "PAY",
+        lead_agent_id: "a-lead",
+        dispatch_mode: "review_before_dispatch",
+        brief: "Use Go 1.26 and PostgreSQL.",
+        members: [{ agent_id: "a-worker", role: "worker" }],
+        repositories: [{ name: "payments", url: "https://github.com/acme/payments", default_branch: "main" }],
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+});

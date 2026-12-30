@@ -74,6 +74,9 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 			b.WriteString("工作群约定（" + topicRow.GroupName + "）：（无）\n")
 		}
 		b.WriteString(routingPrompt(topicID, topicRow, participants))
+		if strings.TrimSpace(topicRow.ProjectContext) != "" {
+			b.WriteString(topicRow.ProjectContext)
+		}
 		b.WriteString(reposBlock)
 		b.WriteString("\n#### 成员\n")
 		b.WriteString(participantRoster(participants, execution.Name, execution.AgentID))

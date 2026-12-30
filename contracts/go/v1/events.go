@@ -74,6 +74,10 @@ const (
 
 	// Agent integrations.
 	EventAgentIntegrationUpdated EventType = "agent.integration.updated"
+
+	// Projects and project tasks.
+	EventProjectUpdated     EventType = "project.updated"
+	EventProjectTaskUpdated EventType = "project.task.updated"
 )
 
 // MessageCreatedPayload: a user/Agent message was persisted. kind distinguishes human/agent/system.
@@ -435,6 +439,26 @@ type AgentIntegrationUpdatedPayload struct {
 	Version       int    `json:"version,omitempty"`
 }
 
+// ProjectUpdatedPayload: a project's configuration, status, or lead mode changed.
+type ProjectUpdatedPayload struct {
+	ProjectID    string `json:"project_id"`
+	Status       string `json:"status" jsonschema:"enum=planned,enum=active,enum=paused,enum=completed,enum=cancelled"`
+	LeadAgentID  string `json:"lead_agent_id,omitempty"`
+	LeadTopicID  string `json:"lead_topic_id,omitempty"`
+	DispatchMode string `json:"dispatch_mode,omitempty" jsonschema:"enum=review_before_dispatch,enum=autonomous"`
+	Version      int    `json:"version"`
+}
+
+// ProjectTaskUpdatedPayload: a project task was created, updated, dispatched, or deleted.
+type ProjectTaskUpdatedPayload struct {
+	ProjectID string `json:"project_id"`
+	TaskID    string `json:"task_id"`
+	Action    string `json:"action" jsonschema:"enum=created,enum=updated,enum=dispatched,enum=deleted"`
+	Status    string `json:"status,omitempty" jsonschema:"enum=backlog,enum=todo,enum=in_progress,enum=in_review,enum=blocked,enum=done,enum=cancelled"`
+	TopicID   string `json:"topic_id,omitempty"`
+	Version   int    `json:"version,omitempty"`
+}
+
 // payloadRegistry maps event types to payload prototypes. New events must be registered here,
 // otherwise validation and JSON Schema generation fail, preventing events without a contract.
 var payloadRegistry = map[EventType]func() any{
@@ -487,6 +511,8 @@ var payloadRegistry = map[EventType]func() any{
 	EventBotWebhookUpdated:       func() any { return &BotWebhookUpdatedPayload{} },
 	EventBotTakeoverUpdated:      func() any { return &BotTakeoverUpdatedPayload{} },
 	EventAgentIntegrationUpdated: func() any { return &AgentIntegrationUpdatedPayload{} },
+	EventProjectUpdated:          func() any { return &ProjectUpdatedPayload{} },
+	EventProjectTaskUpdated:      func() any { return &ProjectTaskUpdatedPayload{} },
 }
 
 // requiredSubject lists the minimum subject identifiers each event requires.
@@ -541,6 +567,8 @@ var requiredSubject = map[EventType][]string{
 	EventBotWebhookUpdated:       {"agent_id"},
 	EventBotTakeoverUpdated:      {"agent_id"},
 	EventAgentIntegrationUpdated: {"agent_id"},
+	EventProjectUpdated:          {"project_id"},
+	EventProjectTaskUpdated:      {"project_id", "task_id"},
 }
 
 // EventTypes returns registered event types sorted by name ascending (generated artifacts depend on this order).

@@ -1,67 +1,114 @@
-import { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, ArrowUpRight, Link2, Pencil } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  PanelRightOpen,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Sparkles,
+} from "lucide-react";
 
-import { targetToneOf, worstTone, type AppHealthTone } from "@/components/apps/shared";
+import { AgentMark } from "@/components/agents/AgentMark";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { ProjectMark } from "@/components/avatars/EntityMarks";
 import { UserAvatar } from "@/components/avatars/UserAvatar";
-import { EmptyState } from "@/components/EmptyState";
 import { ErrorNotice } from "@/components/ErrorNotice";
-import { ProjectAppMonogram } from "@/components/projects/ProjectAppMonogram";
 import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
-import { linkHost, linkPath } from "@/components/projects/projectLinks";
-import { TopicStatusIcon } from "@/components/projects/TopicStatusIcon";
+import { ProjectLeadRoom } from "@/components/projects/ProjectLeadRoom";
+import { ProjectOverviewTab } from "@/components/projects/ProjectOverviewTab";
+import { ProjectTaskBoard } from "@/components/projects/ProjectTaskBoard";
+import { ProjectTaskList } from "@/components/projects/ProjectTaskList";
+import { ProjectTaskSheet } from "@/components/projects/ProjectTaskSheet";
 import { memberName } from "@/components/settings/shared";
-import { BackLink, DetailHeader, DetailSplit, SectionCard } from "@/components/shell/ModulePage";
-import { ResponsibleAgentControl } from "@/components/ops/ResponsibleAgentControl";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
+import { BackLink, DetailHeader } from "@/components/shell/ModulePage";
 import { NewTopicButton } from "@/components/shell/NewTopicButton";
 import { Button } from "@/components/ui/button";
-import { EmptyHint } from "@/components/ui/empty";
-import { EntityLink } from "@/components/ui/entity-link";
-import { Pill, StatusDot } from "@/components/ui/pill";
+import { Pill } from "@/components/ui/pill";
 import { Segmented } from "@/components/ui/segmented";
 import { StatePanel } from "@/components/ui/state-panel";
-import { Timeline, TimelineIndicator, TimelineItem, TimelineSeparator } from "@/components/ui/timeline";
-import { useToast } from "@/components/ui/toast";
+import { useBelow } from "@/hooks/use-mobile";
+import { useAgents, useMachines } from "@/hooks/useCatalog";
+import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { useAppEnvironmentIndex, useApps } from "@/hooks/useDelivery";
 import { useEnvironments } from "@/hooks/useInfra";
 import { useMembers } from "@/hooks/useMembers";
 import { useProjectDetails } from "@/hooks/useProjectDetails";
-import { useFormat } from "@/lib/useFormat";
+import { useProjectTasks } from "@/hooks/useProjectTasks";
+import { useProjectWorkbench } from "@/hooks/useProjectWorkbench";
+import {
+  canManageProject,
+  type ProjectStatus,
+  type ProjectTask,
+  type ProjectTaskStatus,
+} from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/cn";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
-import { canManageProject, setProjectArchived, type TopicStatus } from "@/lib/catalog";
-import type { App } from "@/lib/delivery";
-import { ApiFailure } from "@/lib/errors";
+import { eventStreamStallTimeoutMs } from "@/lib/streamHealth";
+import { useFormat } from "@/lib/useFormat";
+import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
 
-type TopicFilter = "all" | "open" | "closed";
+type ProjectView = "board" | "list" | "overview" | "lead";
 
-const isOpenTopic = (status: TopicStatus) => status !== "done" && status !== "cancelled";
+function statusToneOf(status?: ProjectStatus): "ok" | "warn" | "neutral" | "brand" {
+  switch (status) {
+    case "active":
+      return "brand";
+    case "completed":
+      return "ok";
+    case "paused":
+      return "warn";
+    default:
+      return "neutral";
+  }
+}
 
 /**
- * Project detail.
+ * Project detail and Lead Agent development workbench.
  *
- * One page shows what the project gathers: its topics, the apps it references and its public
- * links. Every change (identity, links, app references, delete) happens in the editor sheet,
- * so the page itself stays read-only; links to apps are references and never copy app config.
+ * Classic projects without a Lead Agent show the overview directly; configuring a Lead Agent
+ * unlocks the Kanban board, task list, and docked Lead Room conversation pane.
  */
 export function ProjectDetailPage({ projectId }: { projectId: string }) {
   const { t } = useI18n();
   const session = useSession();
   const format = useFormat();
-  const { project, allProjects, loading, failure, reload } = useProjectDetails(session.config, projectId);
+  const topicDrawer = useOptionalTopicDrawer();
+  const narrow = useBelow(1100);
+  const workspaceId = session.config.workspaceId ?? "";
+
+  const metaState = useMeta(session.config);
+  const stream = useEventStream(session.config, Boolean(workspaceId && session.config.token), {
+    stallTimeoutMs: eventStreamStallTimeoutMs(metaState.meta),
+  });
+  const { project, allProjects, loading, failure, reload } = useProjectDetails(session.config, projectId, stream);
+  const hasLead = Boolean(project?.lead_agent_id);
+  const tasksState = useProjectTasks(session.config, projectId, {
+    enabled: Boolean(project && (hasLead || (project.task_counts?.total ?? 0) > 0)),
+    stream,
+  });
+
   const { members } = useMembers(session.config);
+  const agentsState = useAgents(session.config);
+  const machinesState = useMachines(session.config);
   const appsState = useApps(session.config);
   const environmentsState = useEnvironments(session.config);
   const environments = environmentsState.data ?? [];
   const envIndex = useAppEnvironmentIndex(session.config, environments);
+
+  const [viewFor, setViewFor] = useState<{ projectId: string; value: ProjectView } | null>(null);
+  const [leadDockOpen, setLeadDockOpen] = useState(true);
+  const [showBacklog, setShowBacklog] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [archiving, setArchiving] = useState(false);
-  const { toast } = useToast();
-  // The status filter belongs to the project it was picked in; switching projects starts from all topics.
-  const [topicFilterFor, setTopicFilterFor] = useState<{ projectId: string; value: TopicFilter } | null>(null);
+  const [taskSheet, setTaskSheet] = useState<{ open: boolean; task: ProjectTask | null; status: ProjectTaskStatus }>({
+    open: false,
+    task: null,
+    status: "todo",
+  });
 
   usePageCrumb(project ? [project.name] : null);
 
@@ -69,66 +116,45 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
   const creatorLabel = creator ? memberName(creator) : project?.created_by.slice(0, 8) ?? "";
   const canManage = Boolean(project && canManageProject(session, project));
   const canCreateTopic = canManage && session.can("collab.topic.create");
-
-  const appsById = useMemo(
-    () => new Map((appsState.data ?? []).map((app) => [app.id, app])),
-    [appsState.data],
-  );
-  const linkedApps = useMemo(
-    () => (project?.apps ?? []).map((appId) => appsById.get(appId)).filter((app): app is App => Boolean(app)),
-    [project?.apps, appsById],
-  );
   const envKnown = Boolean(envIndex.data) || environments.length === 0;
-  const appEnvRows = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; tone: AppHealthTone }[]>();
-    for (const app of linkedApps) {
-      const perEnv = envIndex.data?.byApp.get(app.id);
-      const rows = environments
-        .filter((env) => perEnv?.has(env.id))
-        .map((env) => ({
-          id: env.id,
-          name: env.name,
-          tone: targetToneOf(perEnv?.get(env.id)?.states ?? []),
-        }));
-      map.set(app.id, rows);
-    }
-    return map;
-  }, [linkedApps, environments, envIndex.data]);
 
-  const appOwners = useMemo(() => {
-    const owners = new Map<string, Array<{ id: string; name: string }>>();
-    for (const item of allProjects) {
-      for (const appId of item.apps) {
-        owners.set(appId, [...(owners.get(appId) ?? []), { id: item.id, name: item.name }]);
-      }
-    }
-    return owners;
-  }, [allProjects]);
+  const wb = useProjectWorkbench({
+    config: session.config,
+    workspaceId,
+    projectId,
+    project,
+    allProjects,
+    canManage,
+    tasks: tasksState.tasks,
+    setTasks: tasksState.setTasks,
+    reloadProject: reload,
+    reloadTasks: tasksState.reload,
+    apps: appsState.data ?? [],
+    environments,
+    envByApp: envIndex.data?.byApp,
+  });
+
+  const activeView: ProjectView = useMemo(() => {
+    const current = viewFor?.projectId === projectId ? viewFor.value : hasLead ? "board" : "overview";
+    if (!hasLead && current === "lead") return "overview";
+    if (!narrow && current === "lead") return "board";
+    return current;
+  }, [viewFor, projectId, hasLead, narrow]);
 
   const back = () => navigate("projects");
 
-  /** Archive keeps the linked apps and topics; a restore brings the same project back. */
-  const toggleArchived = async () => {
-    if (!project || !canManage || archiving) return;
-    setArchiving(true);
-    try {
-      const saved = await setProjectArchived(
-        session.config,
-        session.config.workspaceId ?? "",
-        project.id,
-        !project.archived_at,
-      );
-      toast({
-        message: t(saved.archived_at ? "projects.archive.done" : "projects.restore.done", { name: saved.name }),
-      });
-      reload();
-    } catch (error) {
-      const failure = error instanceof ApiFailure ? error : null;
-      toast({ message: failure ? t(failure.messageKey) : t("error.internal_error"), tone: "error" });
-    } finally {
-      setArchiving(false);
-    }
-  };
+  const openTaskTopic = useCallback(
+    (topicId: string) => {
+      if (topicDrawer) topicDrawer.openTopic(topicId);
+      else navigate(`topics/${topicId}`);
+    },
+    [topicDrawer],
+  );
+
+  const openNewTask = useCallback(
+    (status: ProjectTaskStatus = "todo") => setTaskSheet({ open: true, task: null, status }),
+    [],
+  );
 
   if (loading && !project) {
     return (
@@ -137,7 +163,6 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
       </PagePad>
     );
   }
-
   if (failure && !project) {
     return (
       <PagePad wide>
@@ -146,11 +171,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
             kind="notFound"
             title={t("projects.notFound.title")}
             body={t("projects.notFound.body")}
-            action={
-              <Button size="sm" variant="primary" onClick={back}>
-                {t("projects.back")}
-              </Button>
-            }
+            action={<Button size="sm" variant="primary" onClick={back}>{t("projects.back")}</Button>}
           />
         ) : (
           <ErrorNotice failure={failure} onRetry={reload} />
@@ -158,24 +179,28 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
       </PagePad>
     );
   }
-
   if (!project) return null;
 
-  const topics = [...(project.topics ?? [])].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-  const links = project.links ?? [];
-  const openTopics = topics.filter((topic) => isOpenTopic(topic.status));
-  const topicFilter = topicFilterFor?.projectId === project.id ? topicFilterFor.value : "all";
-  const filteredTopics =
-    topicFilter === "all" ? topics : topics.filter((topic) => isOpenTopic(topic.status) === (topicFilter === "open"));
+  const tasks = tasksState.tasks;
+  const backlogCount = tasks.filter((item) => item.status === "backlog").length;
+  const showWorkbench = hasLead || tasks.length > 0;
+  const projectStatus: ProjectStatus = project.status ?? "active";
+  const viewOptions: { value: ProjectView; label: string }[] = [
+    { value: "board", label: t("projects.view.board") },
+    { value: "list", label: t("projects.view.list") },
+    { value: "overview", label: t("projects.view.overview") },
+    ...(narrow && hasLead ? [{ value: "lead" as const, label: t("projects.view.lead") }] : []),
+  ];
 
   return (
     <>
       <PageScaffold
-        wide
-        fill
+        wide={!showWorkbench}
+        bleed={showWorkbench}
+        fill={showWorkbench}
         header={
           <>
-            <div className="mb-3">
+            <div className="mb-2">
               <BackLink label={t("projects.back")} onClick={back} />
             </div>
             <DetailHeader
@@ -184,44 +209,91 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                 <EntityAvatar
                   value={project.avatar}
                   name={project.name}
-                  size={60}
-                  fallback={<ProjectMark id={project.id} size={60} />}
+                  size={showWorkbench ? 48 : 56}
+                  fallback={<ProjectMark id={project.id} size={showWorkbench ? 48 : 56} />}
                 />
               }
               title={project.name}
               badges={
-                project.archived_at ? (
-                  <Pill tone="neutral" size="sm">
-                    {t("projects.status.archived")}
-                  </Pill>
-                ) : undefined
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {project.key ? <Pill tone="neutral" size="sm" className="font-mono">{project.key}</Pill> : null}
+                  {project.archived_at ? (
+                    <Pill tone="neutral" size="sm">{t("projects.status.archived")}</Pill>
+                  ) : hasLead || projectStatus !== "active" ? (
+                    <Pill tone={statusToneOf(projectStatus)} size="sm">{t(`projects.status.${projectStatus}`)}</Pill>
+                  ) : null}
+                  {hasLead && project.dispatch_mode ? (
+                    <Pill tone="neutral" size="sm">{t(`projects.dispatch.${project.dispatch_mode}`)}</Pill>
+                  ) : null}
+                  {wb.activeTaskCount > 0 ? (
+                    <Pill tone={wb.runningCount > 0 ? "brand" : "neutral"} size="sm" className="font-mono">
+                      {wb.runningCount > 0 ? <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-terra" /> : null}
+                      {t("projects.tasks.progress", { done: wb.doneCount, total: wb.activeTaskCount })}
+                    </Pill>
+                  ) : null}
+                </div>
               }
               subtitle={project.description || undefined}
               meta={
                 <>
-                  <span className="inline-flex items-center gap-1.5">
-                    <UserAvatar name={creatorLabel} avatar={creator?.avatar} color={creator?.avatar_color} size={20} />
-                    {t("projects.createdBy", { name: creatorLabel })}
-                  </span>
+                  {hasLead ? (
+                    <a href={`#/agents/${project.lead_agent_id}`} className="inline-flex items-center gap-1.5 text-ink-2 hover:text-ink">
+                      <EntityAvatar
+                        value={project.lead_agent_avatar}
+                        name={project.lead_agent_name ?? "Lead"}
+                        size={18}
+                        fallback={<AgentMark agentId={project.lead_agent_id!} name={project.lead_agent_name ?? "Lead"} size={18} />}
+                      />
+                      <span>{project.lead_agent_name}</span>
+                    </a>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5">
+                      <UserAvatar name={creatorLabel} avatar={creator?.avatar} color={creator?.avatar_color} size={20} />
+                      {t("projects.createdBy", { name: creatorLabel })}
+                    </span>
+                  )}
                   <span>{t("projects.updated", { time: format.relative(project.updated_at) })}</span>
                 </>
               }
               actions={
                 <>
-                  {project.archived_at ? null : (
-                    <>
-                      <ResponsibleAgentControl
-                        objectKind="project"
-                        objectId={project.id}
-                        objectName={project.name}
-                        canManage={canManage}
-                      />
-                      {canCreateTopic ? <NewTopicButton projectId={project.id} /> : null}
-                    </>
-                  )}
+                  {!project.archived_at && canManage ? (
+                    hasLead ? (
+                      <>
+                        {wb.readyTodoCount > 0 ? (
+                          <Button variant="primary" size="sm" disabled={wb.dispatchingReady} onClick={() => void wb.dispatchReady()}>
+                            <Play className="ic" aria-hidden="true" />
+                            {t("projects.tasks.dispatchReady", { count: wb.readyTodoCount })}
+                          </Button>
+                        ) : null}
+                        <Button size="sm" variant={wb.readyTodoCount > 0 ? "default" : "primary"} onClick={() => openNewTask("todo")}>
+                          <Plus className="ic" aria-hidden="true" />
+                          {t("projects.tasks.new")}
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          disabled={wb.togglingPause}
+                          aria-label={t(projectStatus === "paused" ? "projects.status.active" : "projects.status.paused")}
+                          title={t(projectStatus === "paused" ? "projects.status.active" : "projects.status.paused")}
+                          onClick={() => void wb.togglePause()}
+                        >
+                          {projectStatus === "paused" ? <Play className="ic" aria-hidden="true" /> : <Pause className="ic" aria-hidden="true" />}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button size="sm" variant="default" onClick={() => setEditing(true)}>
+                          <Sparkles className="ic" aria-hidden="true" />
+                          {t("projects.assignLead")}
+                        </Button>
+                        {canCreateTopic ? <NewTopicButton projectId={project.id} /> : null}
+                      </>
+                    )
+                  ) : null}
                   {canManage ? (
                     project.archived_at ? (
-                      <Button onClick={() => void toggleArchived()} disabled={archiving}>
+                      <Button onClick={() => void wb.toggleArchived()} disabled={wb.archiving}>
                         <ArchiveRestore className="ic" aria-hidden="true" />
                         {t("common.restore")}
                       </Button>
@@ -231,14 +303,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                           <Pencil className="ic" aria-hidden="true" />
                           {t("common.edit")}
                         </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={t("common.archive")}
-                          title={t("common.archive")}
-                          onClick={() => void toggleArchived()}
-                          disabled={archiving}
-                        >
+                        <Button size="icon" variant="ghost" aria-label={t("common.archive")} title={t("common.archive")} onClick={() => void wb.toggleArchived()} disabled={wb.archiving}>
                           <Archive className="ic" aria-hidden="true" />
                         </Button>
                       </>
@@ -249,201 +314,129 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
             />
           </>
         }
+        tabs={
+          showWorkbench ? (
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <Segmented<ProjectView>
+                size="sm"
+                value={activeView}
+                onValueChange={(value) => setViewFor({ projectId, value })}
+                label={t("nav.projects")}
+                options={viewOptions}
+              />
+              <div className="flex items-center gap-2">
+                {activeView === "board" && (backlogCount > 0 || showBacklog) ? (
+                  <button
+                    type="button"
+                    aria-pressed={showBacklog}
+                    onClick={() => setShowBacklog((v) => !v)}
+                    className={cn(
+                      "inline-flex h-7 items-center gap-1.5 rounded-pill border px-2.5 text-micro transition-colors",
+                      showBacklog
+                        ? "border-brand bg-sage-100 text-brand-soft"
+                        : "border-line bg-surface text-ink-3 hover:border-line-2 hover:text-ink",
+                    )}
+                  >
+                    {t("projects.tasks.showBacklog", { count: backlogCount })}
+                  </button>
+                ) : null}
+                {!narrow && hasLead && !leadDockOpen ? (
+                  <Button size="sm" variant="ghost" onClick={() => setLeadDockOpen(true)}>
+                    <PanelRightOpen className="ic" aria-hidden="true" />
+                    {t("projects.leadRoom.title")}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : undefined
+        }
       >
-        {failure ? <ErrorNotice failure={failure} onRetry={reload} className="mt-3" /> : null}
+        {failure ? <ErrorNotice failure={failure} onRetry={reload} className="mb-3" /> : null}
 
-        <DetailSplit
-          columns="desk:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
-          main={
-            <SectionCard
-              title={t("projects.topics")}
-              count={topics.length}
-              action={
-                topics.length >= 5 ? (
-                  <Segmented<TopicFilter>
-                    size="sm"
-                    value={topicFilter}
-                    onValueChange={(value) => setTopicFilterFor({ projectId: project.id, value })}
-                    label={t("projects.topicFilter.label")}
-                    options={[
-                      {
-                        value: "all",
-                        label: (
-                          <span className="inline-flex items-center gap-1">
-                            {t("projects.topicFilter.all")}
-                            <span className="tabular-nums text-ink-4">{topics.length}</span>
-                          </span>
-                        ),
-                      },
-                      {
-                        value: "open",
-                        label: (
-                          <span className="inline-flex items-center gap-1">
-                            {t("projects.topicFilter.open")}
-                            <span className="tabular-nums text-ink-4">{openTopics.length}</span>
-                          </span>
-                        ),
-                      },
-                      {
-                        value: "closed",
-                        label: (
-                          <span className="inline-flex items-center gap-1">
-                            {t("projects.topicFilter.closed")}
-                            <span className="tabular-nums text-ink-4">{topics.length - openTopics.length}</span>
-                          </span>
-                        ),
-                      },
-                    ]}
-                  />
-                ) : null
-              }
-            >
-              {topics.length === 0 ? (
-                <EmptyState
-                  title={t("projects.noTopics")}
-                  prop="box"
-                  expression="idle"
-                  size="sm"
-                  action={
-                    !project.archived_at && canCreateTopic ? (
-                      <NewTopicButton projectId={project.id} className="h-7 px-2.5 text-mini" />
-                    ) : undefined
-                  }
+        {!showWorkbench ? (
+          <ProjectOverviewTab
+            project={project}
+            linkedApps={wb.linkedApps}
+            appOwners={wb.appOwners}
+            appEnvRows={wb.appEnvRows}
+            envKnown={envKnown}
+            canManage={canManage}
+            canCreateTopic={canCreateTopic}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1 gap-3.5">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {activeView === "board" ? (
+                <ProjectTaskBoard
+                  tasks={tasks}
+                  canManage={canManage && !project.archived_at}
+                  dispatchingId={wb.dispatchingId}
+                  showBacklog={showBacklog}
+                  onSelectTask={(task) => setTaskSheet({ open: true, task, status: task.status })}
+                  onCreateInStatus={openNewTask}
+                  onMoveTask={(id, st) => void wb.moveTask(id, st)}
+                  onDispatchTask={(task) => void wb.dispatchTask(task)}
+                  onOpenTopic={openTaskTopic}
                 />
-              ) : filteredTopics.length === 0 ? (
-                <EmptyHint className="py-10" title={t("projects.topicFilter.empty")} />
+              ) : activeView === "list" ? (
+                <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                  <ProjectTaskList
+                    tasks={tasks}
+                    canManage={canManage && !project.archived_at}
+                    dispatchingId={wb.dispatchingId}
+                    onSelectTask={(task) => setTaskSheet({ open: true, task, status: task.status })}
+                    onQuickCreate={wb.quickCreateTask}
+                    onDispatchTask={(task) => void wb.dispatchTask(task)}
+                    onOpenTopic={openTaskTopic}
+                  />
+                </div>
+              ) : activeView === "lead" && hasLead ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <ProjectLeadRoom
+                    config={session.config}
+                    project={project}
+                    stream={stream}
+                    agents={agentsState.data ?? []}
+                    members={members}
+                    machines={machinesState.data ?? []}
+                    currentUserId={session.user?.id ?? null}
+                    onOpenTaskTopic={openTaskTopic}
+                    onCreateTask={canManage && !project.archived_at ? () => openNewTask("todo") : undefined}
+                  />
+                </div>
               ) : (
-                <div className="px-2 pb-2 pt-0.5">
-                  <Timeline defaultValue={0}>
-                    {filteredTopics.map((topic, index) => (
-                      <TimelineItem
-                        key={topic.id}
-                        step={index + 1}
-                        className="group-data-[orientation=vertical]/timeline:ms-0 group-data-[orientation=vertical]/timeline:pb-0"
-                      >
-                        <TimelineSeparator className="pointer-events-none z-0 group-data-[orientation=vertical]/timeline:left-6 group-data-[orientation=vertical]/timeline:top-1/2 group-data-[orientation=vertical]/timeline:h-[calc(100%-1.75rem)] group-data-[orientation=vertical]/timeline:translate-y-3.5" />
-                        <a
-                          href={`#/topics/${topic.id}`}
-                          aria-label={t("projects.openTopic", { title: topic.title })}
-                          className="group relative flex items-center gap-3 rounded-lg py-2.5 pl-12 pr-3 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
-                        >
-                          <TimelineIndicator className="pointer-events-none z-10 flex size-6 items-center justify-center border border-line-soft bg-surface transition-colors duration-150 group-hover:border-sage-300 group-data-[orientation=vertical]/timeline:left-6 group-data-[orientation=vertical]/timeline:top-1/2 group-data-[orientation=vertical]/timeline:-translate-y-1/2">
-                            <TopicStatusIcon status={topic.status} />
-                          </TimelineIndicator>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-body font-medium text-ink">{topic.title}</span>
-                            <span className="mt-0.5 block text-micro text-ink-4">{t(`topic.status.${topic.status}`)}</span>
-                          </span>
-                          <span className="flex-none text-micro tabular-nums text-ink-4">
-                            {format.relative(topic.created_at)}
-                          </span>
-                          <ArrowUpRight
-                            className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                            aria-hidden="true"
-                          />
-                        </a>
-                      </TimelineItem>
-                    ))}
-                  </Timeline>
+                <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                  <ProjectOverviewTab
+                    project={project}
+                    linkedApps={wb.linkedApps}
+                    appOwners={wb.appOwners}
+                    appEnvRows={wb.appEnvRows}
+                    envKnown={envKnown}
+                    canManage={canManage}
+                    canCreateTopic={canCreateTopic}
+                  />
                 </div>
               )}
-            </SectionCard>
-          }
-          rail={
-            <>
-              <SectionCard title={t("projects.apps")} count={linkedApps.length} bodyClassName="px-3 pb-3 pt-1">
-                {linkedApps.length === 0 ? (
-                  <p className="m-0 px-1 py-3 text-small text-ink-4">{t("projects.noApps")}</p>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {linkedApps.map((app) => {
-                      const others = (appOwners.get(app.id) ?? []).filter((item) => item.id !== project.id);
-                      const envRows = appEnvRows.get(app.id) ?? [];
-                      const overallTone: AppHealthTone = envKnown ? worstTone(envRows.map((row) => row.tone)) : "off";
-                      return (
-                        <div
-                          key={app.id}
-                          className="group relative flex flex-col gap-2 rounded-lg border border-line-soft bg-surface-2 p-2.5 transition-colors duration-150 hover:border-sage-300 hover:bg-surface"
-                        >
-                          <a
-                            href={`#/apps/${app.id}`}
-                            aria-label={app.name}
-                            className="absolute inset-0 z-0 rounded-lg focus-visible:outline-none focus-visible:shadow-ring"
-                          />
-                          <div className="pointer-events-none relative z-10 flex items-center gap-2.5">
-                            <ProjectAppMonogram id={app.id} name={app.name} size={30} />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-mini font-medium text-ink">{app.name}</span>
-                                {envKnown && envRows.length > 0 ? <StatusDot tone={overallTone} /> : null}
-                              </div>
-                              {others.length > 0 ? (
-                                <span className="pointer-events-auto flex items-center gap-1 truncate text-[10.5px] text-ink-4">
-                                  <EntityLink
-                                    kind="project"
-                                    id={others[0]!.id}
-                                    name={t("projects.alsoIn", { name: others[0]!.name })}
-                                    className="text-ink-4"
-                                  />
-                                  {others.length > 1 ? <span>+{others.length - 1}</span> : null}
-                                </span>
-                              ) : null}
-                            </div>
-                            <ArrowUpRight
-                              className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                              aria-hidden="true"
-                            />
-                          </div>
-                          {envRows.length > 0 ? (
-                            <div className="relative z-20 flex flex-wrap gap-1.5 pl-[40px]">
-                              {envRows.map((env) => (
-                                <a
-                                  key={env.id}
-                                  href={`#/apps/${app.id}/${env.id}/deploy`}
-                                  className="inline-flex items-center gap-1.5 rounded-pill border border-line-soft bg-surface px-2 py-0.5 text-micro text-ink-2 transition-colors hover:border-sage-300 hover:text-ink focus-visible:outline-none focus-visible:shadow-ring"
-                                >
-                                  <StatusDot tone={env.tone} />
-                                  <span className="max-w-[110px] truncate">{env.name}</span>
-                                </a>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </SectionCard>
+            </div>
 
-              {links.length > 0 ? (
-                <SectionCard title={t("projects.linksSection")} count={links.length}>
-                  <div className="flex flex-col gap-0.5 px-2 pb-2 pt-1">
-                    {links.map((link) => (
-                      <a
-                        key={link}
-                        href={link}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        title={link}
-                        className="group flex min-w-0 items-center gap-2.5 rounded-md px-3 py-2 transition-colors duration-150 hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
-                      >
-                        <Link2 className="ic h-3.5 w-3.5 flex-none text-ink-4" aria-hidden="true" />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-2">
-                          {linkHost(link)}
-                          {linkPath(link)}
-                        </span>
-                        <ArrowUpRight
-                          className="ic h-3.5 w-3.5 flex-none text-ink-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-                          aria-hidden="true"
-                        />
-                      </a>
-                    ))}
-                  </div>
-                </SectionCard>
-              ) : null}
-            </>
-          }
-        />
+            {!narrow && hasLead && leadDockOpen && project.lead_topic_id ? (
+              <aside className="flex h-full min-h-0 w-[348px] flex-none flex-col">
+                <ProjectLeadRoom
+                  config={session.config}
+                  project={project}
+                  stream={stream}
+                  agents={agentsState.data ?? []}
+                  members={members}
+                  machines={machinesState.data ?? []}
+                  currentUserId={session.user?.id ?? null}
+                  onOpenTaskTopic={openTaskTopic}
+                  onCreateTask={canManage && !project.archived_at ? () => openNewTask("todo") : undefined}
+                  onCollapse={() => setLeadDockOpen(false)}
+                />
+              </aside>
+            ) : null}
+          </div>
+        )}
       </PageScaffold>
 
       <ProjectEditorSheet
@@ -457,6 +450,38 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
         onDeleted={() => {
           setEditing(false);
           navigate("projects");
+        }}
+      />
+
+      <ProjectTaskSheet
+        open={taskSheet.open}
+        projectId={project.id}
+        projectName={project.name}
+        task={taskSheet.task}
+        defaultStatus={taskSheet.status}
+        allTasks={tasks}
+        agents={agentsState.data ?? []}
+        members={members}
+        canManage={canManage && !project.archived_at}
+        onClose={() => setTaskSheet((cur) => ({ ...cur, open: false }))}
+        onSaved={(saved) => {
+          tasksState.setTasks((cur) => {
+            const list = cur ?? [];
+            return list.some((item) => item.id === saved.id)
+              ? list.map((item) => (item.id === saved.id ? saved : item))
+              : [...list, saved];
+          });
+          setTaskSheet((cur) => ({ ...cur, open: false }));
+          reload();
+        }}
+        onDeleted={(taskId) => {
+          tasksState.setTasks((cur) => (cur ?? []).filter((item) => item.id !== taskId));
+          setTaskSheet((cur) => ({ ...cur, open: false }));
+          reload();
+        }}
+        onOpenTopic={(topicId) => {
+          setTaskSheet((cur) => ({ ...cur, open: false }));
+          openTaskTopic(topicId);
         }}
       />
     </>
