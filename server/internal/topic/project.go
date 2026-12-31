@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
@@ -161,9 +162,6 @@ func (s *ProjectService) CreateWithActor(ctx context.Context, workspaceID string
 	}
 	dispatchMode := ProjectDispatchReview
 	if in.DispatchMode != nil {
-		if actor.Kind == "agent" && *in.DispatchMode == ProjectDispatchAutonomous {
-			return Project{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
-		}
 		dispatchMode = *in.DispatchMode
 	}
 	brief := ""
@@ -197,9 +195,6 @@ func (s *ProjectService) CreateWithActor(ctx context.Context, workspaceID string
 		leadID := ""
 		delegatedBy := ""
 		if in.LeadAgentID != nil && *in.LeadAgentID != "" {
-			if actor.Kind == "agent" {
-				return "", v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_set_lead"})
-			}
 			rec, err := s.validateLeadAgentTx(ctx, tx, workspaceID, *in.LeadAgentID, actorUserID)
 			if err != nil {
 				return "", err
@@ -285,18 +280,13 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 	if err := normalizeProjectWrite(&in); err != nil {
 		return Project{}, err
 	}
+	if _, err := uuid.Parse(projectID); err != nil {
+		return Project{}, v1.NewAPIError(v1.ErrNotFound, nil)
+	}
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
-		manage, archived, err := s.projectAccess(ctx, tx, workspaceID, projectID, actorUserID)
-		if err != nil {
-			return err
-		}
-		if !manage {
-			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
-		}
-		if archived {
-			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
-		}
 		var (
+			createdBy, role                              string
+			archived                                     bool
 			currentVersion                               int
 			curKey, curStatus, curLeadID, curLeadTopicID string
 			curDelegatedBy, curDispatchMode, curBrief    string
@@ -304,14 +294,30 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 			curLinks, curRepos                           []byte
 		)
 		if err := tx.QueryRow(ctx, `
-			SELECT version, key, status, coalesce(lead_agent_id::text, ''), coalesce(lead_topic_id::text, ''),
-			       coalesce(lead_delegated_by::text, ''), dispatch_mode, brief, repositories, max_parallel_tasks, links
-			FROM projects WHERE workspace_id = $1 AND id = $2 FOR UPDATE`,
-			workspaceID, projectID).Scan(
+			SELECT p.created_by::text, (p.archived_at IS NOT NULL), m.role,
+			       p.version, p.key, p.status, coalesce(p.lead_agent_id::text, ''), coalesce(p.lead_topic_id::text, ''),
+			       coalesce(p.lead_delegated_by::text, ''), p.dispatch_mode, p.brief, p.repositories, p.max_parallel_tasks, p.links
+			FROM projects p
+			JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = $3 AND m.removed_at IS NULL
+			WHERE p.workspace_id = $1 AND p.id = $2 AND p.deleted_at IS NULL
+			FOR UPDATE OF p`,
+			workspaceID, projectID, actorUserID).Scan(
+			&createdBy, &archived, &role,
 			&currentVersion, &curKey, &curStatus, &curLeadID, &curLeadTopicID,
 			&curDelegatedBy, &curDispatchMode, &curBrief, &curRepos, &curMaxParallel, &curLinks,
 		); err != nil {
-			return v1.NewAPIError(v1.ErrNotFound, nil)
+			if sqlkit.IsNotFound(err) {
+				return v1.NewAPIError(v1.ErrNotFound, nil)
+			}
+			return v1.NewAPIError(v1.ErrUnavailable, nil)
+		}
+		isManager := createdBy == actorUserID || role == "admin" || role == "superadmin"
+		manage := isManager || (actor.Kind == "agent" && curLeadID != "" && actor.ID == curLeadID)
+		if !manage {
+			return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
+		}
+		if archived {
+			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
 		}
 		if ifMatch != nil && *ifMatch != currentVersion {
 			return v1.NewAPIError(v1.ErrPrecondition, map[string]any{"expected": *ifMatch, "actual": currentVersion})
@@ -333,9 +339,6 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 			nextStatus = *in.Status
 		}
 		if in.DispatchMode != nil {
-			if *in.DispatchMode != curDispatchMode && actor.Kind == "agent" {
-				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_dispatch_mode"})
-			}
 			nextDispatchMode = *in.DispatchMode
 		}
 		if in.Brief != nil {
@@ -353,9 +356,6 @@ func (s *ProjectService) UpdateWithActor(ctx context.Context, workspaceID, proje
 
 		nextLeadID, nextLeadTopicID, nextDelegatedBy := curLeadID, curLeadTopicID, curDelegatedBy
 		if in.LeadAgentID != nil {
-			if *in.LeadAgentID != curLeadID && actor.Kind == "agent" {
-				return v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_cannot_change_lead"})
-			}
 			if *in.LeadAgentID == "" {
 				if curLeadTopicID != "" {
 					if err := s.retireProjectLeadTopicTx(ctx, tx, workspaceID, curLeadTopicID, actorUserID); err != nil {

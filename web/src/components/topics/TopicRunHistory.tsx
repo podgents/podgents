@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Check, ChevronRight, CircleStop, Clock, MessageSquareOff, TriangleAlert } from "lucide-react";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -19,16 +20,20 @@ import type { Directory } from "./directory";
  * and when. The name column stays narrow so the reply preview keeps the readable width,
  * and the full text is always in the row's accessible name and tooltip.
  */
-export function TopicRunHistory({ history, directory, onOpenRun }: {
+export function TopicRunHistory({ history, directory, onOpenRun, headerAction }: {
   history: History;
   directory: Directory;
   onOpenRun: (runId: string) => void;
+  headerAction?: ReactNode;
 }) {
   const { t } = useI18n();
   const format = useFormat();
   return (
     <section className="detail-sec" data-slot="topic-run-history" aria-label={t("chat.run.debug")}>
-      <h4>{t("chat.run.debug")}</h4>
+      <h4>
+        <span>{t("chat.run.debug")}</span>
+        {headerAction ? <span className="right">{headerAction}</span> : null}
+      </h4>
       {history.runs.length === 0 ? <p className="m-0 text-small text-ink-3">{t("chat.noRuns")}</p> : null}
       <div className="run-history">
         {history.runs.map((run) => {

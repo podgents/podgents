@@ -21,8 +21,7 @@ type lockedProjectDispatch struct {
 }
 
 // lockAndAuthorizeProjectDispatchTx locks the project row and atomically verifies caller
-// authority (current Lead Agent for agent callers, manager for human callers), archive state,
-// and review_before_dispatch policy against the locked snapshot.
+// authority and archive state against the locked snapshot.
 func (s *ProjectService) lockAndAuthorizeProjectDispatchTx(ctx context.Context, tx pgx.Tx,
 	workspaceID, projectID string, actor Actor, actorUserID string) (lockedProjectDispatch, error) {
 	if _, err := uuid.Parse(projectID); err != nil {
@@ -46,22 +45,13 @@ func (s *ProjectService) lockAndAuthorizeProjectDispatchTx(ctx context.Context, 
 	if err != nil {
 		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	manage := false
-	if actor.Kind == "agent" {
-		manage = leadAgentID != "" && actor.ID == leadAgentID
-	} else {
-		manage = createdBy == actorUserID || role == "admin" || role == "superadmin"
-	}
+	isManager := createdBy == actorUserID || role == "admin" || role == "superadmin"
+	manage := isManager || (actor.Kind == "agent" && leadAgentID != "" && actor.ID == leadAgentID)
 	if !manage {
 		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_project_manager"})
 	}
 	if archived {
 		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "project_archived"})
-	}
-	if dispatchMode == ProjectDispatchReview && actor.Kind == "agent" {
-		return lockedProjectDispatch{}, v1.NewAPIError(v1.ErrForbidden, map[string]any{
-			"reason": "human_approval_required", "dispatch_mode": dispatchMode,
-		})
 	}
 	return lockedProjectDispatch{Key: projectKey, DispatchMode: dispatchMode, MaxParallel: maxParallel}, nil
 }
@@ -102,9 +92,6 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 		}
 		if cur.AssigneeKind != "agent" || cur.AssigneeID == "" {
 			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "task_assignee_agent_required"})
-		}
-		if actor.Kind == "agent" && actor.ID == cur.AssigneeID {
-			return dispatchOut{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "cannot_self_dispatch"})
 		}
 
 		assignee, err := s.validateLeadAgentTx(ctx, tx, workspaceID, cur.AssigneeID, actorUserID)
@@ -210,23 +197,49 @@ func (s *ProjectService) DispatchTask(ctx context.Context, workspaceID, projectI
 			}
 		}
 
+		// When an agent dispatches a task assigned to itself, post the kickoff as a system dispatch
+		// message in the isolated project_task topic and enqueue a direct work item for the assignee
+		// so task execution stays completely independent from the Lead Room session.
+		selfDispatch := actor.Kind == "agent" && actor.ID == assignee.ID
+		draftAuthorKind := authorKind(actor)
+		draftAuthorID := actor.ID
+		metaMap := map[string]any{
+			"type":       "project_task_dispatch",
+			"project_id": projectID,
+			"task_id":    taskID,
+			"task_key":   taskKey,
+		}
+		if selfDispatch {
+			draftAuthorKind = "system"
+			draftAuthorID = "system"
+			metaMap["dispatched_by_agent_id"] = actor.ID
+		}
 		result, err := s.topics.startMessageTx(ctx, tx, &item, messageDraft{
-			AuthorKind: authorKind(actor),
-			AuthorID:   actor.ID,
+			AuthorKind: draftAuthorKind,
+			AuthorID:   draftAuthorID,
 			CausedBy:   actorUserID,
 			BodyFormat: "markdown",
 			Body:       msgBody,
 			Mentions:   []string{assignee.ID},
-			Meta: map[string]any{
-				"type":       "project_task_dispatch",
-				"project_id": projectID,
-				"task_id":    taskID,
-				"task_key":   taskKey,
-			},
-			Trigger: true,
+			Meta:       metaMap,
+			Trigger:    !selfDispatch,
 		})
 		if err != nil {
 			return dispatchOut{}, err
+		}
+		if selfDispatch {
+			created, err := s.topics.recordWorkItemTx(ctx, tx, item, result.Round, assignee.ID,
+				[]string{TriggerDirect}, "message:"+result.Message.ID, result.Message.ID, "",
+				result.Message.Sequence, actorUserID)
+			if err != nil {
+				return dispatchOut{}, err
+			}
+			result.Targets = append(result.Targets, targetHit{
+				AgentID: assignee.ID, Triggers: []string{TriggerDirect}, Created: created,
+			})
+			if err := s.topics.refreshMessageStateTx(ctx, tx, workspaceID, item.ID, result.Message.ID); err != nil {
+				return dispatchOut{}, err
+			}
 		}
 		triggered := false
 		for _, target := range result.Targets {

@@ -4,6 +4,7 @@ import { ArrowUpRight, Check, GitBranch, GitPullRequest, MessageSquare, Play, Tr
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TaskStatusIcon } from "@/components/projects/ProjectTaskCard";
+import { ProjectTaskRuns } from "@/components/projects/ProjectTaskRuns";
 import { ConfirmDialog, memberName } from "@/components/settings/shared";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,7 @@ import { RichTextInput } from "@/components/ui/rich-text-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
+import type { ProjectEventStreamLike } from "@/hooks/useProjectTasks";
 import {
   createProjectTask,
   deleteProjectTask,
@@ -57,11 +59,13 @@ export interface ProjectTaskSheetProps {
   allTasks: ProjectTask[];
   agents: Agent[];
   members: Member[];
+  stream?: ProjectEventStreamLike;
   canManage: boolean;
   onClose: () => void;
   onSaved: (task: ProjectTask) => void;
   onDeleted: (taskId: string) => void;
   onOpenTopic: (topicId: string) => void;
+  onOpenRun?: (topicId: string, runId: string) => void;
 }
 
 /**
@@ -76,11 +80,13 @@ export function ProjectTaskSheet({
   allTasks,
   agents,
   members,
+  stream,
   canManage,
   onClose,
   onSaved,
   onDeleted,
   onOpenTopic,
+  onOpenRun,
 }: ProjectTaskSheetProps) {
   const { t } = useI18n();
   const session = useSession();
@@ -445,6 +451,17 @@ export function ProjectTaskSheet({
                         onChange={(e) => setInstruction(e.target.value)}
                       />
                     </FormField>
+                  ) : null}
+
+                  {task.topic_id && onOpenRun ? (
+                    <ProjectTaskRuns
+                      config={session.config}
+                      topicId={task.topic_id}
+                      stream={stream}
+                      agents={agents}
+                      members={members}
+                      onOpenRun={onOpenRun}
+                    />
                   ) : null}
                 </>
               ) : null}

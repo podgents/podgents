@@ -22,6 +22,7 @@ import { memberName } from "@/components/settings/shared";
 import { PagePad, PageScaffold, usePageCrumb } from "@/components/shell/AppShell";
 import { BackLink, DetailHeader } from "@/components/shell/ModulePage";
 import { NewTopicButton } from "@/components/shell/NewTopicButton";
+import { RunDetailDialog } from "@/components/topics/RunDetailDialog";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { StatePanel } from "@/components/ui/state-panel";
@@ -39,6 +40,8 @@ import {
   type ProjectTask,
   type ProjectTaskStatus,
 } from "@/lib/catalog";
+import { cn } from "@/lib/cn";
+import type { TopicParticipant } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { navigate } from "@/lib/router";
 import { useSession } from "@/lib/session";
@@ -92,6 +95,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
     task: null,
     status: "todo",
   });
+  const [openRun, setOpenRun] = useState<{ topicId: string; runId: string; participants?: TopicParticipant[] } | null>(null);
 
   usePageCrumb(project ? [project.name] : null);
 
@@ -132,6 +136,13 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
       else navigate(`topics/${topicId}`);
     },
     [topicDrawer],
+  );
+
+  const openRunDetail = useCallback(
+    (topicId: string, runId: string, participants?: TopicParticipant[]) => {
+      setOpenRun({ topicId, runId, participants });
+    },
+    [],
   );
 
   const openNewTask = useCallback(
@@ -286,10 +297,11 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
           ) : null}
 
           <div
+            data-lead-split=""
             className="flex min-h-0 flex-1 overflow-hidden"
             style={{ "--lead-w": `${leadDock.width}px` } as CSSProperties}
           >
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col p-3 desk:p-4">
+            <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", activeView !== "lead" && "p-3 desk:p-4")}>
               {activeView === "board" ? (
                 <ProjectTaskBoard
                   tasks={tasks}
@@ -325,6 +337,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
                     machines={machinesState.data ?? []}
                     currentUserId={session.user?.id ?? null}
                     onOpenTaskTopic={openTaskTopic}
+                    onOpenRun={openRunDetail}
                     onCreateTask={canManage && !project.archived_at ? () => openNewTask("todo") : undefined}
                   />
                 </div>
@@ -345,27 +358,25 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
             </div>
 
             {showDockedLead ? (
-              <>
+              <aside
+                className="relative flex h-full min-h-0 flex-none flex-col border-l border-line-soft"
+                style={{ width: "min(var(--lead-w, 440px), 65%)" }}
+              >
                 <ProjectLeadSplitter width={leadDock.width} onResize={leadDock.resize} />
-                <aside
-                  className="flex h-full min-h-0 flex-none flex-col"
-                  style={{ width: "min(var(--lead-w, 440px), 65%)" }}
-                >
-                  <ProjectLeadRoom
-                    flush
-                    config={session.config}
-                    project={project}
-                    stream={stream}
-                    agents={agentsState.data ?? []}
-                    members={members}
-                    machines={machinesState.data ?? []}
-                    currentUserId={session.user?.id ?? null}
-                    onOpenTaskTopic={openTaskTopic}
-                    onCreateTask={canManage && !project.archived_at ? () => openNewTask("todo") : undefined}
-                    onCollapse={() => setLeadDockOpen(false)}
-                  />
-                </aside>
-              </>
+                <ProjectLeadRoom
+                  config={session.config}
+                  project={project}
+                  stream={stream}
+                  agents={agentsState.data ?? []}
+                  members={members}
+                  machines={machinesState.data ?? []}
+                  currentUserId={session.user?.id ?? null}
+                  onOpenTaskTopic={openTaskTopic}
+                  onOpenRun={openRunDetail}
+                  onCreateTask={canManage && !project.archived_at ? () => openNewTask("todo") : undefined}
+                  onCollapse={() => setLeadDockOpen(false)}
+                />
+              </aside>
             ) : null}
           </div>
         </div>
@@ -394,6 +405,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
         allTasks={tasks}
         agents={agentsState.data ?? []}
         members={members}
+        stream={stream}
         canManage={canManage && !project.archived_at}
         onClose={() => setTaskSheet((cur) => ({ ...cur, open: false }))}
         onSaved={(saved) => {
@@ -415,7 +427,19 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
           setTaskSheet((cur) => ({ ...cur, open: false }));
           openTaskTopic(topicId);
         }}
+        onOpenRun={(topicId, runId) => openRunDetail(topicId, runId)}
       />
+
+      {openRun ? (
+        <RunDetailDialog
+          key={openRun.runId}
+          config={session.config}
+          topicId={openRun.topicId}
+          runId={openRun.runId}
+          participants={openRun.participants}
+          onClose={() => setOpenRun(null)}
+        />
+      ) : null}
     </>
   );
 }

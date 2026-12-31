@@ -9,6 +9,7 @@ import type { Message, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { useFormat } from "@/lib/useFormat";
 import type { Directory } from "../directory";
+import { Markdown } from "../Markdown";
 
 export interface SystemNoteProps {
   message: Message;
@@ -129,7 +130,13 @@ export const SystemNote = memo(function SystemNote({
             </div>
           ) : null}
           {type !== "subtopic_event" ? (
-            <div className={heading ? "text-tiny text-ink-2" : undefined}>{message.body}</div>
+            type === "project_task_dispatch" || type === "project_task_event" ? (
+              <div className="min-w-0 text-small text-ink">
+                <Markdown source={message.body ?? ""} />
+              </div>
+            ) : (
+              <div className={heading ? "text-tiny text-ink-2" : undefined}>{message.body}</div>
+            )
           ) : null}
           {type === "conclusion" && child ? (
             <button

@@ -113,9 +113,21 @@ func (s *ProjectService) postLeadNotice(ctx context.Context, workspaceID, projec
 	if err != nil {
 		return v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	// Never wake the Lead for changes it made itself.
+	// Suppress self-wake loops when the update originates from the Lead Room itself.
+	// Reports from an independent project_task execution topic by the same agent still wake the Lead Room.
 	if actor.Kind == "agent" && leadAgentID != "" && actor.ID == leadAgentID {
-		return nil
+		sameAsLeadRoom := true
+		if actor.RunID != "" {
+			var runTopicID string
+			if rErr := tx.QueryRow(ctx, `
+				SELECT topic_id::text FROM runs WHERE workspace_id = $1 AND id = $2`,
+				workspaceID, actor.RunID).Scan(&runTopicID); rErr == nil && runTopicID != "" {
+				sameAsLeadRoom = runTopicID == leadTopicID
+			}
+		}
+		if sameAsLeadRoom {
+			return nil
+		}
 	}
 
 	task, err := sqlkit.QueryOneOrNotFound(ctx, tx, v1.NewAPIError(v1.ErrNotFound, nil),

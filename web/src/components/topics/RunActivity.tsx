@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, CircleStop, Clock, History, Square, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, Check, ChevronRight, CircleStop, Clock, History, Square, TriangleAlert } from "lucide-react";
 
 import { RunPlanView } from "@/components/ai-elements/plan";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
@@ -280,7 +280,7 @@ export function RunActivity({
         />
       ) : null}
       <CollapsibleContent className="min-w-0 overflow-hidden outline-none data-[state=open]:animate-none">
-        {open && (processSteps.length > 0 || !latestPlan || log.loading || Boolean(log.failure)) ? (
+        {open && (processSteps.length > 0 || !latestPlan || log.loading || Boolean(log.failure) || Boolean(onOpenRun)) ? (
           <div
             className="flex min-w-0 flex-col gap-0.5 border-t border-line-soft px-2.5 py-2"
             data-slot="run-process"
@@ -294,6 +294,19 @@ export function RunActivity({
               onCancel={onStop}
               onOpenRun={onOpenRun}
             />
+            {onOpenRun ? (
+              <div className="mt-1 flex justify-end border-t border-line-soft/60 pt-1.5">
+                <button
+                  type="button"
+                  data-slot="run-open-detail"
+                  onClick={onOpenRun}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-micro font-medium text-ink-3 transition-colors hover:bg-surface-3 hover:text-ink"
+                >
+                  <span>{t("chat.run.open")}</span>
+                  <ArrowUpRight className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </CollapsibleContent>

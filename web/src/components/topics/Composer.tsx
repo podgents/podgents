@@ -110,6 +110,8 @@ export interface ComposerProps {
   onSubmitted?: () => void
   /** Custom placeholder override (used by Bot home topics where direct messages wake without `@`). */
   placeholder?: string
+  /** Omit the keyboard-shortcut suffix from the placeholder in narrow docked panes. */
+  hideShortcutHint?: boolean
 }
 
 /**
@@ -162,6 +164,7 @@ export function Composer({
   mentionRequest = null,
   onSubmitted,
   placeholder,
+  hideShortcutHint = false,
 }: ComposerProps) {
   const { t } = useI18n()
   const session = useOptionalSession()
@@ -725,12 +728,12 @@ export function Composer({
               ariaLabel={placeholder ?? t("chat.composerPlaceholder")}
               placeholder={
                 placeholder
-                  ? isMobile || compact
+                  ? isMobile || compact || hideShortcutHint
                     ? placeholder
                     : `${placeholder} · ${t("chat.composerPlaceholderKeys")}`
                   : compact
                     ? t("topics.cards.replyPlaceholder")
-                    : isMobile
+                    : isMobile || hideShortcutHint
                       ? t("chat.composerPlaceholder")
                       : `${t("chat.composerPlaceholder")} · ${t("chat.composerPlaceholderKeys")}`
               }

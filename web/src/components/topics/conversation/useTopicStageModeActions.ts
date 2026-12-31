@@ -10,6 +10,7 @@ import {
   isVirtualDesktopStageSession,
   type BotTakeover,
 } from "@/lib/bot";
+import type { Topic } from "@/lib/conversation";
 import type {
   DesktopLiveStageBridge,
   DesktopLiveStageSessionSummary,
@@ -17,10 +18,11 @@ import type {
   StageDisplayMode,
 } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
-import { botBrowserSessionName } from "@/lib/topicStage";
+import { defaultTopicBrowserSessionName } from "@/lib/topicStage";
 import { localizeTopicFailure } from "../topicMutations";
 
 export interface UseTopicStageModeActionsParams {
+  topic: Topic | null;
   stageDisplayMode: StageDisplayMode;
   setStageDisplayMode: (mode: StageDisplayMode) => Promise<void>;
   desktopBridge: DesktopLiveStageBridge | null;
@@ -48,6 +50,7 @@ export interface UseTopicStageModeActionsParams {
 
 /** Provides user-facing callbacks for switching stage agents, surfaces, display modes, and takeovers. */
 export function useTopicStageModeActions({
+  topic,
   stageDisplayMode,
   setStageDisplayMode,
   desktopBridge,
@@ -197,7 +200,7 @@ export function useTopicStageModeActions({
 
   const openTakeoverInTopicStage = useCallback(
     (takeover: BotTakeover) => {
-      const requested = takeover.session_name?.trim() || botBrowserSessionName(takeover.agent_id);
+      const requested = takeover.session_name?.trim() || defaultTopicBrowserSessionName(topic, takeover.agent_id, true);
       const targetSurface: TopicStageSurface = isVirtualDesktopStageSession(requested)
         ? "virtual"
         : isHostDesktopStageSession(requested)
@@ -219,6 +222,7 @@ export function useTopicStageModeActions({
           : requested;
     },
     [
+      topic,
       useNativeFloatingStage,
       desktopBridge,
       onCloseDetailColumn,

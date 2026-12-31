@@ -337,12 +337,14 @@ func TestProjectLeadModeEndToEnd(t *testing.T) {
 	}
 }
 
-// TestProjectLeadSecurityAndConcurrencyGuards verifies review-critical invariants:
-// 1) Admin-triggered unassigned agents cannot report unrelated tasks via PermTopicMessage.
-// 2) Switching a private Lead to public (or clearing Lead) never widens old room visibility or leaves old Lead triggerable.
-// 3) review_before_dispatch blocks agent dispatch & agent self-relaxation server-side until human switches/dispatches.
-// 4) Uppercase UUID dependency cycles are rejected.
-// 5) Lead self-dispatch is rejected without transitioning the task to in_progress.
+// TestProjectLeadSecurityAndConcurrencyGuards verifies project configuration, isolation, and concurrency invariants:
+//  1. Admin-triggered unassigned agents cannot report unrelated tasks via PermTopicMessage.
+//  2. Switching a private Lead to public (or clearing Lead) never widens old room visibility or leaves old Lead triggerable.
+//  3. Agents with PermProjectManage can configure all project fields (lead, dispatch_mode, etc.) and dispatch tasks.
+//  4. Uppercase UUID dependency cycles are rejected.
+//  5. Lead dispatching a task assigned to itself isolates execution in a dedicated project_task topic/session
+//     and reports back to wake the Lead Room without cross-talk or self-wake loops.
+//  6. Concurrent Lead reassignment rejects a non-manager-triggered removed Lead after acquiring the project lock.
 func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	env := newGovernanceTestEnv(t, "podgents_project_lead_sec")
 	ownerToken, _, wsID := env.registerAndWorkspace("sec-owner@example.dev", "SecOwner", "SecWS")
@@ -420,17 +422,27 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	})
 	expectStatus(t, upperCycle, http.StatusBadRequest, "reject uppercase uuid cycle")
 
-	// Blocker #3: Agent cannot self-relax dispatch_mode or dispatch under review_before_dispatch.
-	relax := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
+	// Agents with PermProjectManage can create projects with lead & autonomous dispatch_mode,
+	// update dispatch_mode / lead freely, and dispatch tasks directly.
+	agentCreatedProj := env.req(http.MethodPost, base+"/projects", privLeadRunToken, map[string]any{
+		"name": "Agent Configured Project", "key": "ACP", "lead_agent_id": pubLeadID, "dispatch_mode": "autonomous",
+	})
+	expectStatus(t, agentCreatedProj, http.StatusCreated, "agent creates project with lead and autonomous mode")
+	if str(agentCreatedProj.body, "lead_agent_id") != pubLeadID || str(agentCreatedProj.body, "dispatch_mode") != "autonomous" {
+		t.Fatalf("unexpected agent-created project config: %s", agentCreatedProj.raw)
+	}
+
+	switchToAuto := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
 		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "autonomous",
 	})
-	expectStatus(t, relax, http.StatusForbidden, "block agent relaxing dispatch_mode")
-
-	agentSingleDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", privLeadRunToken, map[string]any{})
-	expectStatus(t, agentSingleDispatch, http.StatusForbidden, "block agent single dispatch before approval")
-
-	agentBatchDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/dispatch-ready", privLeadRunToken, map[string]any{})
-	expectStatus(t, agentBatchDispatch, http.StatusForbidden, "block agent dispatch-ready before approval")
+	expectStatus(t, switchToAuto, http.StatusOK, "agent switches dispatch_mode to autonomous")
+	if str(switchToAuto.body, "dispatch_mode") != "autonomous" {
+		t.Fatalf("expected autonomous dispatch_mode, got %s", switchToAuto.raw)
+	}
+	switchBackReview := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
+		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "review_before_dispatch",
+	})
+	expectStatus(t, switchBackReview, http.StatusOK, "agent switches dispatch_mode back to review_before_dispatch")
 
 	// Blocker #1: Mint a real run token for WorkerB (initiated by superadmin ownerToken) and verify
 	// WorkerB cannot report on Task A (assigned only to WorkerA).
@@ -438,17 +450,27 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 		t.Helper()
 		runID := str(lease, "run_id")
 		attemptID := str(lease, "attempt_id")
+		sessionReuse := "new"
+		dirReuse := "new"
+		sessionRef := "sess-" + runID
+		if avail, _ := lease["session_available"].(bool); avail {
+			sessionReuse = "resumed"
+			dirReuse = "resumed"
+			if prev := str(lease, "session_ref"); prev != "" {
+				sessionRef = prev
+			}
+		}
 		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+runID+"/started", machineToken, map[string]any{
 			"attempt_id": attemptID, "daemon_instance": daemonInstance,
 			"tool": "claude-code", "tool_version": "1.0.0",
-			"session_reuse": "new", "dir_reuse": "new",
-			"session_ref": "sess-" + runID, "dir_ref": str(lease, "dir_ref"),
+			"session_reuse": sessionReuse, "dir_reuse": dirReuse,
+			"session_ref": sessionRef, "dir_ref": str(lease, "dir_ref"),
 			"started_at": time.Now().UTC().Format(time.RFC3339),
 		}), http.StatusOK, "start sec run "+runID)
 		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+runID+"/result", machineToken, map[string]any{
 			"attempt_id": attemptID, "daemon_instance": daemonInstance,
 			"state": "succeeded", "outcome": "replied", "duration_ms": 50,
-			"session_ref": "sess-" + runID, "dir_ref": str(lease, "dir_ref"),
+			"session_ref": sessionRef, "dir_ref": str(lease, "dir_ref"),
 			"reply": map[string]any{"body_format": "markdown", "body": "ok"},
 		}), http.StatusOK, "finish sec run "+runID)
 	}
@@ -501,7 +523,8 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 		t.Fatalf("retired private lead room must not trigger old Lead, got %s", claimAfterRetire.raw)
 	}
 
-	// Should-fix #5: In autonomous mode, PubLead cannot self-dispatch a task assigned to itself.
+	// Lead dispatching a task assigned to the same agent must execute in an independent project_task
+	// topic/session (separate topic_id, dir_ref, and session) and reporting back must wake Lead Room.
 	env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", ownerToken, map[string]any{
 		"body_format": "markdown", "body": "start autonomous mode",
 	})
@@ -521,32 +544,93 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	selfTaskID := str(selfTaskResp.body, "id")
 
 	selfDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+selfTaskID+"/dispatch", pubLeadRunToken, map[string]any{})
-	expectStatus(t, selfDispatch, http.StatusConflict, "reject lead self-dispatch")
-	selfCheck := env.req(http.MethodGet, base+"/projects/"+projectID+"/tasks/"+selfTaskID, ownerToken, nil)
-	if str(selfCheck.body, "status") != "todo" {
-		t.Fatalf("rejected self-dispatch must leave task in todo, got %s", selfCheck.raw)
+	expectStatus(t, selfDispatch, http.StatusOK, "lead dispatches self-assigned task to isolated topic")
+	selfTaskTopicID := str(selfDispatch.body, "topic_id")
+	if selfTaskTopicID == "" || selfTaskTopicID == pubLeadTopicID {
+		t.Fatalf("self-assigned task must get its own isolated topic_id (lead=%s task=%s)", pubLeadTopicID, selfTaskTopicID)
+	}
+	if str(selfDispatch.body, "status") != "in_progress" {
+		t.Fatalf("expected self-assigned task in_progress, got %s", selfDispatch.raw)
 	}
 
-	// Concurrent lock-recheck race: switch back to review_before_dispatch under PubLead, hold a DB tx
-	// that simultaneously reassigns Lead to PubLead2 and switches dispatch_mode to autonomous, and
-	// fire a concurrent DispatchTask as the soon-to-be-old PubLead. Once committed, PubLead must get 403.
-	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
-		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "review_before_dispatch",
-	}), http.StatusOK, "set review_before_dispatch for race test")
+	// Finish the Lead Room run first so the machine (capacity=1) can claim the independent task execution run.
+	finishSecRun(pubLease, "sec-d")
+
+	claimSelfTask := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	expectStatus(t, claimSelfTask, http.StatusOK, "claim isolated self-assigned task run")
+	selfTaskLease, _ := claimSelfTask.body["lease"].(map[string]any)
+	if selfTaskLease == nil || str(selfTaskLease, "topic_id") != selfTaskTopicID {
+		t.Fatalf("expected run on isolated task topic %s, got %s", selfTaskTopicID, claimSelfTask.raw)
+	}
+	if str(selfTaskLease, "dir_ref") == str(pubLease, "dir_ref") {
+		t.Fatalf("task run must use separate dir_ref from lead room: %s", str(selfTaskLease, "dir_ref"))
+	}
+	if avail, _ := selfTaskLease["session_available"].(bool); avail {
+		t.Fatalf("first task execution must start a fresh session, not reuse lead session: %s", claimSelfTask.raw)
+	}
+	selfTaskRunToken := str(selfTaskLease, "run_token")
+
+	// Reporting in_review from the task run must notify and wake the Lead Room even though agent_id == lead_agent_id.
+	selfReport := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+selfTaskID+"/report", selfTaskRunToken, map[string]any{
+		"status": "in_review", "result_summary": "Done in isolated task session",
+	})
+	expectStatus(t, selfReport, http.StatusOK, "self-assigned worker reports in_review")
+	finishSecRun(selfTaskLease, "sec-d")
+
+	claimLeadReviewWake := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	expectStatus(t, claimLeadReviewWake, http.StatusOK, "claim lead wakeup after self-assigned task report")
+	leadWakeLease, _ := claimLeadReviewWake.body["lease"].(map[string]any)
+	if leadWakeLease == nil || str(leadWakeLease, "topic_id") != pubLeadTopicID {
+		t.Fatalf("expected Lead Room (%s) wakeup after task report, got %s", pubLeadTopicID, claimLeadReviewWake.raw)
+	}
+	if avail, _ := leadWakeLease["session_available"].(bool); !avail || str(leadWakeLease, "session_ref") != "sess-"+str(pubLease, "run_id") {
+		t.Fatalf("lead room wakeup must resume its own session independently of task run, got %s", claimLeadReviewWake.raw)
+	}
+	// Lead marking the task done from inside the Lead Room must NOT self-wake again.
+	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID+"/tasks/"+selfTaskID, str(leadWakeLease, "run_token"), map[string]any{
+		"status": "done",
+	}), http.StatusOK, "lead marks self task done")
+	finishSecRun(leadWakeLease, "sec-d")
+
+	noLoopClaim := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	if noLoopClaim.body["lease"] != nil {
+		t.Fatalf("lead updating task from lead room must not trigger self-wake loop, got %s", noLoopClaim.raw)
+	}
+
+	// Concurrent lock-recheck race: trigger PubLead from a non-admin member so PubLead's authority
+	// depends solely on being the current Lead, hold a DB tx that reassigns Lead to PubLead2, and
+	// fire a concurrent DispatchTask as the soon-to-be-old PubLead. Once committed, PubLead gets 403.
+	expectStatus(t, env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", memberToken, map[string]any{
+		"body_format": "markdown", "body": "member trigger for race test",
+	}), http.StatusOK, "member triggers pubLead")
+	claimPubMember := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	pubMemberLease, _ := claimPubMember.body["lease"].(map[string]any)
+	if pubMemberLease == nil || str(pubMemberLease, "run_token") == "" {
+		t.Fatalf("expected PubLead member-triggered lease, got %s", claimPubMember.raw)
+	}
+	pubMemberRunToken := str(pubMemberLease, "run_token")
 
 	raceTx, err := env.pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin race tx: %v", err)
 	}
 	if _, err := raceTx.Exec(context.Background(), `
-		UPDATE projects SET lead_agent_id = $3, dispatch_mode = 'autonomous', version = version + 1
+		UPDATE projects SET lead_agent_id = $3, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`, wsID, projectID, pubLead2ID); err != nil {
 		_ = raceTx.Rollback(context.Background())
 		t.Fatalf("update project in race tx: %v", err)
 	}
 	raceCh := make(chan response, 1)
 	go func() {
-		raceCh <- env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", pubLeadRunToken, map[string]any{})
+		raceCh <- env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", pubMemberRunToken, map[string]any{})
 	}()
 	time.Sleep(150 * time.Millisecond)
 	if err := raceTx.Commit(context.Background()); err != nil {
@@ -558,7 +642,7 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	if str(t1AfterRace.body, "status") != "todo" {
 		t.Fatalf("concurrent rejected dispatch must leave task in todo, got %s", t1AfterRace.raw)
 	}
-	finishSecRun(pubLease, "sec-d")
+	finishSecRun(pubMemberLease, "sec-d")
 
 	// Restore PubLead as active public Lead so we can test pending work cancellation on BOTH
 	// public->public reuse switch and full unbind (retire) paths.
@@ -606,6 +690,186 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	})
 	if claimAfterClear.body["lease"] != nil {
 		t.Fatalf("unbound lead room must not trigger old Lead, got %s", claimAfterClear.raw)
+	}
+}
+
+// TestProjectBotEnabledSelfDispatchBrowserIsolation verifies that a Bot-enabled agent serving as both
+// Project Lead and Task Assignee receives distinct topic-scoped browser sessions across its Lead Room
+// and Task Execution topic in leases, prompt instructions, default takeover requests, and stage tickets.
+func TestProjectBotEnabledSelfDispatchBrowserIsolation(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_project_bot_browser_iso")
+	env.setNow(time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC))
+	env.runs.SetClock(env.now)
+
+	ownerToken, _ := env.registerUser("pbot-owner@example.dev", "Owner")
+	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Project Bot WS"}).body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	machineID, machineToken := env.enrollDualToolMachine(ownerToken, wsID, 4)
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET last_seen_at = $2 WHERE id = $1`, machineID, env.now()); err != nil {
+		t.Fatal(err)
+	}
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "BotLead", "private")
+	env.grantAgentPermissions(ownerToken, wsID, botID, []v1.PermissionPoint{
+		v1.PermTopicMessage, v1.PermProjectRead, v1.PermProjectManage,
+	})
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable bot")
+
+	projResp := env.request(http.MethodPost, base+"/projects", ownerToken, map[string]any{
+		"name":          "Aquarium",
+		"key":           "AQ",
+		"lead_agent_id": botID,
+		"dispatch_mode": "autonomous",
+	})
+	expectStatus(t, projResp, http.StatusCreated, "create project with bot lead")
+	projectID := str(projResp.body, "id")
+	leadTopicID := str(projResp.body, "lead_topic_id")
+	leadSession := v1.TopicBrowserSessionName(leadTopicID, botID)
+	sharedBotSession := v1.BotBrowserSessionName(botID)
+
+	// Trigger Lead Room run and verify browser_session, prompt, takeover default, and stage ticket all match leadSession.
+	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown", "body": "Start task 1 in an isolated session.",
+	}), http.StatusOK, "post in lead room")
+	leadLease := leaseOf(t, env.claim(machineToken), "claim bot lead run")
+	if str(leadLease, "browser_session") != leadSession {
+		t.Fatalf("lead browser_session = %q, want %q (not %q)", str(leadLease, "browser_session"), leadSession, sharedBotSession)
+	}
+	leadPrompt := str(leadLease, "dynamic_context")
+	if !strings.Contains(leadPrompt, "agent-browser --session "+leadSession) || !strings.Contains(leadPrompt, "--session "+leadSession) {
+		t.Fatalf("lead prompt must instruct topic-scoped session %q:\n%s", leadSession, leadPrompt)
+	}
+	if strings.Contains(leadPrompt, "agent-browser --session "+sharedBotSession) {
+		t.Fatalf("lead prompt must not instruct shared bot session %q:\n%s", sharedBotSession, leadPrompt)
+	}
+	leadRunToken := str(leadLease, "run_token")
+
+	leadTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", leadRunToken, map[string]any{
+		"reason": "Need login in lead room",
+	})
+	expectStatus(t, leadTakeover, http.StatusCreated, "lead default takeover")
+	if str(leadTakeover.body, "session_name") != leadSession {
+		t.Fatalf("lead takeover session_name = %q, want %q", str(leadTakeover.body, "session_name"), leadSession)
+	}
+	leadTakeoverID := str(leadTakeover.body, "id")
+
+	leadStage := env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": botID})
+	expectStatus(t, leadStage, http.StatusOK, "lead stage ticket")
+	if str(leadStage.body, "session_name") != leadSession {
+		t.Fatalf("lead stage ticket session_name = %q, want %q", str(leadStage.body, "session_name"), leadSession)
+	}
+	leadStageTk := env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": leadTakeoverID,
+	})
+	expectStatus(t, leadStageTk, http.StatusOK, "lead stage ticket with takeover")
+	if str(leadStageTk.body, "session_name") != leadSession {
+		t.Fatalf("lead takeover stage ticket session_name = %q, want %q", str(leadStageTk.body, "session_name"), leadSession)
+	}
+
+	// Lead dispatches a self-assigned task and finishes its own turn; task run must get its own taskSession.
+	taskResp := env.request(http.MethodPost, base+"/projects/"+projectID+"/tasks", leadRunToken, map[string]any{
+		"title": "Build renderer", "status": "todo", "assignee_kind": "agent", "assignee_id": botID,
+	})
+	expectStatus(t, taskResp, http.StatusCreated, "create self-assigned task")
+	taskID := str(taskResp.body, "id")
+
+	dispResp := env.request(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+taskID+"/dispatch", leadRunToken, map[string]any{})
+	expectStatus(t, dispResp, http.StatusOK, "self-dispatch task")
+	taskTopicID := str(dispResp.body, "topic_id")
+	taskSession := v1.TopicBrowserSessionName(taskTopicID, botID)
+	if taskTopicID == "" || taskTopicID == leadTopicID || taskSession == leadSession {
+		t.Fatalf("expected distinct task topic/session: lead=%s/%s task=%s/%s", leadTopicID, leadSession, taskTopicID, taskSession)
+	}
+
+	taskLease := leaseOf(t, env.claim(machineToken), "claim bot task run")
+	if str(taskLease, "topic_id") != taskTopicID {
+		t.Fatalf("task lease topic_id = %q, want %q", str(taskLease, "topic_id"), taskTopicID)
+	}
+	if str(taskLease, "browser_session") != taskSession {
+		t.Fatalf("task browser_session = %q, want %q", str(taskLease, "browser_session"), taskSession)
+	}
+	taskPrompt := str(taskLease, "dynamic_context")
+	if !strings.Contains(taskPrompt, "agent-browser --session "+taskSession) || !strings.Contains(taskPrompt, "--session "+taskSession) {
+		t.Fatalf("task prompt must instruct topic-scoped session %q:\n%s", taskSession, taskPrompt)
+	}
+	if strings.Contains(taskPrompt, "agent-browser --session "+sharedBotSession) {
+		t.Fatalf("task prompt must not instruct shared bot session %q:\n%s", sharedBotSession, taskPrompt)
+	}
+	taskRunToken := str(taskLease, "run_token")
+
+	taskTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", taskRunToken, map[string]any{
+		"reason": "Need captcha in task topic",
+	})
+	expectStatus(t, taskTakeover, http.StatusCreated, "task default takeover")
+	if str(taskTakeover.body, "session_name") != taskSession {
+		t.Fatalf("task takeover session_name = %q, want %q", str(taskTakeover.body, "session_name"), taskSession)
+	}
+	taskTakeoverID := str(taskTakeover.body, "id")
+
+	taskStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": botID})
+	expectStatus(t, taskStage, http.StatusOK, "task stage ticket")
+	if str(taskStage.body, "session_name") != taskSession {
+		t.Fatalf("task stage ticket session_name = %q, want %q", str(taskStage.body, "session_name"), taskSession)
+	}
+	taskStageTk := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": taskTakeoverID,
+	})
+	expectStatus(t, taskStageTk, http.StatusOK, "task stage ticket with takeover")
+	if str(taskStageTk.body, "session_name") != taskSession {
+		t.Fatalf("task takeover stage ticket session_name = %q, want %q", str(taskStageTk.body, "session_name"), taskSession)
+	}
+	// Takeovers remain scoped to their originating topic.
+	crossStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": leadTakeoverID,
+	})
+	expectStatus(t, crossStage, http.StatusNotFound, "lead takeover must not attach to task topic stage")
+
+	// A non-manager workspace member with access to the task topic must be rejected when passing
+	// only the Lead Room's active takeover session_name, while a custom takeover session created
+	// on the task topic itself remains allowed.
+	memberToken, memberID := env.registerUser("pbot-member@example.dev", "Member")
+	if _, err := env.pool.Exec(context.Background(),
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'member')`,
+		wsID, memberID); err != nil {
+		t.Fatal(err)
+	}
+	customTaskSession := "task-custom-login"
+	customTaskTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", taskRunToken, map[string]any{
+		"reason": "Need custom login in task topic", "session_name": customTaskSession,
+	})
+	expectStatus(t, customTaskTakeover, http.StatusCreated, "task custom session takeover")
+
+	// Simulate a member-accessible task topic and Bot agent while Lead Room stays private.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE agents SET visibility = 'public' WHERE workspace_id = $1 AND id = $2`,
+		wsID, botID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE topics SET visibility = 'public' WHERE workspace_id = $1 AND id = $2`,
+		wsID, taskTopicID); err != nil {
+		t.Fatal(err)
+	}
+
+	memberDefaultTaskStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID,
+	})
+	expectStatus(t, memberDefaultTaskStage, http.StatusOK, "member default task stage ticket")
+	if str(memberDefaultTaskStage.body, "session_name") != taskSession {
+		t.Fatalf("member default task stage session_name = %q, want %q", str(memberDefaultTaskStage.body, "session_name"), taskSession)
+	}
+
+	memberCrossSession := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID, "session_name": leadSession,
+	})
+	expectStatus(t, memberCrossSession, http.StatusForbidden, "non-manager must not attach to lead takeover session from task topic")
+
+	memberSameTopicCustom := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID, "session_name": customTaskSession,
+	})
+	expectStatus(t, memberSameTopicCustom, http.StatusOK, "non-manager may attach to same-topic active takeover session")
+	if str(memberSameTopicCustom.body, "session_name") != customTaskSession {
+		t.Fatalf("member same-topic custom session_name = %q, want %q", str(memberSameTopicCustom.body, "session_name"), customTaskSession)
 	}
 }
 

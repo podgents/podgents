@@ -34,8 +34,9 @@ export interface TopicFieldValue { field_id: string; key: string; label: string;
 export interface Round { id: string; topic_id: string; state: "open" | "ended"; mode: TopicMode; opened_at?: string; ended_at?: string; ended_by?: string; silent: boolean; in_flight?: number; cancelled_free_replies?: number; watermark: number; }
 export interface TopicGroupSnapshot { group_id: string; name: string; prompt?: string; first_handler_agent_id?: string; routing_rules: RoutingRule[]; roster: string[]; }
 export interface TopicLastMessage { kind: "user" | "agent" | "system"; author_id: string; author_name?: string; body_format: BodyFormat; excerpt: string; attachments: number; sequence: number; created_at: string; }
+export type TopicKind = "standard" | "bot_home" | "project_lead" | "project_task";
 export interface Topic {
-  id: string; workspace_id: string; parent_topic_id?: string; title: string; visibility: TopicVisibility; status: TopicStatus; mode: TopicMode;
+  id: string; workspace_id: string; parent_topic_id?: string; kind?: TopicKind; title: string; visibility: TopicVisibility; status: TopicStatus; mode: TopicMode;
   owner: TopicOwner; participants: TopicParticipant[]; project_id?: string; group?: TopicGroupSnapshot; direct_model?: DirectModelInfo; background?: string;
   subtopics: SubtopicSummary[]; subtopic_progress?: SubtopicProgress; fields?: TopicFieldValue[]; round?: Round; watermark: number;
   pending_work: number; last_message?: TopicLastMessage; running_agents?: string[]; creator?: TopicOwner; started_at?: string;

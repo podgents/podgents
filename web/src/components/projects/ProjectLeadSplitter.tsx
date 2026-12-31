@@ -57,14 +57,17 @@ export function ProjectLeadSplitter({
   const origin = useRef<{ x: number; width: number; containerWidth: number } | null>(null);
   const [dragging, setDragging] = useState(false);
 
-  const paint = (parent: HTMLElement | null, value: number, containerWidth?: number) => {
-    parent?.style.setProperty("--lead-w", `${clampDockWidth(value, containerWidth)}px`);
+  const resolveContainer = (el: HTMLElement | null): HTMLElement | null =>
+    el?.closest<HTMLElement>("[data-lead-split]") ?? el?.parentElement ?? null;
+
+  const paint = (container: HTMLElement | null, value: number, containerWidth?: number) => {
+    container?.style.setProperty("--lead-w", `${clampDockWidth(value, containerWidth)}px`);
   };
 
-  const commit = (parent: HTMLElement | null, value: number, containerWidth?: number) => {
+  const commit = (container: HTMLElement | null, value: number, containerWidth?: number) => {
     document.body.classList.remove("col-resizing");
     setDragging(false);
-    paint(parent, value, containerWidth);
+    paint(container, value, containerWidth);
     onResize(value, containerWidth);
   };
 
@@ -74,7 +77,7 @@ export function ProjectLeadSplitter({
     origin.current = null;
     // Dragging left widens the right-docked Lead Room; dragging right narrows it.
     const next = startW + (x - event.clientX);
-    commit(event.currentTarget.parentElement, next, containerWidth);
+    commit(resolveContainer(event.currentTarget), next, containerWidth);
   };
 
   return (
@@ -90,46 +93,46 @@ export function ProjectLeadSplitter({
         if (event.button !== 0) return;
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
-        const parent = event.currentTarget.parentElement;
-        const containerWidth = parent?.getBoundingClientRect().width ?? 0;
-        const rawVisual = Number.parseFloat(parent?.style.getPropertyValue("--lead-w") || "") || width;
+        const container = resolveContainer(event.currentTarget);
+        const containerWidth = container?.getBoundingClientRect().width ?? 0;
+        const rawVisual = Number.parseFloat(container?.style.getPropertyValue("--lead-w") || "") || width;
         const startWidth = clampDockWidth(rawVisual, containerWidth);
         origin.current = { x: event.clientX, width: startWidth, containerWidth };
-        paint(parent, startWidth, containerWidth);
+        paint(container, startWidth, containerWidth);
         document.body.classList.add("col-resizing");
         setDragging(true);
       }}
       onPointerMove={(event) => {
         if (!origin.current) return;
         const { x, width: startW, containerWidth } = origin.current;
-        paint(event.currentTarget.parentElement, startW + (x - event.clientX), containerWidth);
+        paint(resolveContainer(event.currentTarget), startW + (x - event.clientX), containerWidth);
       }}
       onPointerUp={finish}
       onPointerCancel={finish}
       onDoubleClick={(event) => {
-        const parent = event.currentTarget.parentElement;
-        commit(parent, LEAD_DOCK_DEFAULT, parent?.getBoundingClientRect().width);
+        const container = resolveContainer(event.currentTarget);
+        commit(container, LEAD_DOCK_DEFAULT, container?.getBoundingClientRect().width);
       }}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         const delta = (event.key === "ArrowLeft" ? 1 : -1) * LEAD_DOCK_STEP;
-        const parent = event.currentTarget.parentElement;
-        const containerWidth = parent?.getBoundingClientRect().width;
+        const container = resolveContainer(event.currentTarget);
+        const containerWidth = container?.getBoundingClientRect().width;
         const current = clampDockWidth(width, containerWidth);
         const next = clampDockWidth(current + delta, containerWidth);
-        paint(parent, next, containerWidth);
+        paint(container, next, containerWidth);
         onResize(next, containerWidth);
       }}
-      className="group relative flex w-2.5 flex-none cursor-col-resize touch-none select-none items-center justify-center outline-none"
+      className="group absolute -left-[6px] bottom-0 top-0 z-10 flex w-[11px] cursor-col-resize touch-none select-none items-center justify-center outline-none"
     >
       <span
         aria-hidden="true"
         className={cn(
-          "h-full transition-all duration-150",
+          "h-full w-[3px] rounded-full transition-colors duration-150",
           dragging
-            ? "w-[3px] bg-terra"
-            : "w-px bg-line-soft group-hover:w-[3px] group-hover:bg-line-2 group-focus-visible:w-[3px] group-focus-visible:bg-brand",
+            ? "bg-terra"
+            : "bg-transparent group-hover:bg-line-2 group-focus-visible:bg-brand",
         )}
       />
     </div>

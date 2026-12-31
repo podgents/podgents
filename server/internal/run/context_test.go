@@ -759,10 +759,23 @@ func TestBotPromptMemoryBudgetDisplay(t *testing.T) {
 		MemoryBytes:   len(content),
 		MemoryMax:     defaultBotMemoryMaxBytes,
 	}
-	section := renderBotPromptSection("agent-1", "bot_home", ctx)
+	section := renderBotPromptSection("agent-1", "topic-home", "bot_home", ctx)
 	wantMeta := "已用 12000 / 32768 字节，剩余 20768 字节"
 	if !strings.Contains(section, wantMeta) {
 		t.Fatalf("renderBotPromptSection missing %q:\n%s", wantMeta, section)
+	}
+	if !strings.Contains(section, "agent-browser --session bot-agent1") {
+		t.Fatalf("bot_home section should keep bot browser session:\n%s", section)
+	}
+
+	leadSection := renderBotPromptSection("a9eba0c2-08f3-443a-aed5-eaf671efe03b", "394662f9-ca22-4691-a1b1-084c61d5634e", "project_lead", ctx)
+	if !strings.Contains(leadSection, "agent-browser --session topic-394662f9-a9eba0c2") ||
+		!strings.Contains(leadSection, "--session topic-394662f9-a9eba0c2") {
+		t.Fatalf("project_lead section must use topic-scoped browser session:\n%s", leadSection)
+	}
+	taskSection := renderBotPromptSection("a9eba0c2-08f3-443a-aed5-eaf671efe03b", "11223344-ca22-4691-a1b1-084c61d5634e", "project_task", ctx)
+	if !strings.Contains(taskSection, "agent-browser --session topic-11223344-a9eba0c2") {
+		t.Fatalf("project_task section must use topic-scoped browser session:\n%s", taskSection)
 	}
 
 	var delta strings.Builder
