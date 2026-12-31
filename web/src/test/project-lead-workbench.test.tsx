@@ -5,11 +5,29 @@ import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
 import { ProjectTaskSheet } from "@/components/projects/ProjectTaskSheet";
 import { DEFAULT_NAV } from "@/components/shell/nav";
 import type { Agent, Machine, Project, ProjectTask } from "@/lib/catalog";
+import type { Run, Topic } from "@/lib/conversation";
 import type { App } from "@/lib/delivery";
 import type { Member } from "@/lib/identity";
 import { ProjectDetailPage } from "@/pages/ProjectDetailPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { makeAgent, makeMachine, makeTopic, TEST_NOW } from "@/test/fixtures";
+
+function sampleRun(overrides: Partial<Run>): Run {
+  return {
+    id: "run-1",
+    topic_id: "lead-topic-1",
+    agent_id: "a-lead",
+    trigger: "direct",
+    input_watermark: 1,
+    config_version: 1,
+    state: "succeeded",
+    attempt_count: 1,
+    attempts: [],
+    created_at: TEST_NOW,
+    updated_at: TEST_NOW,
+    ...overrides,
+  };
+}
 import { setEditorText } from "@/test/editor";
 import { renderApp } from "@/test/harness";
 
@@ -26,6 +44,9 @@ const mocks = vi.hoisted(() => ({
   members: [{ user_id: "u1", display_name: "林知远", email: "lin@example.com", role: "admin" }] as unknown as Member[],
   projects: [] as Project[],
   detailProject: null as Project | null,
+  conversationTopic: null as Topic | null,
+  conversationRuns: [] as Run[],
+  listTopicRuns: vi.fn(),
   tasks: [] as ProjectTask[],
   apps: [] as App[],
   repos: [{ id: "r1", name: "payments", url: "https://github.com/acme/payments", default_branch: "main", visibility: "public" }],
@@ -65,6 +86,17 @@ vi.mock("@/providers/topicDrawer", async (importOriginal) => ({
 vi.mock("@/lib/catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/catalog")>()),
   ...mocks.api,
+}));
+vi.mock("@/lib/conversation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/conversation")>()),
+  listTopicRuns: (...args: unknown[]) => mocks.listTopicRuns(...args),
+}));
+vi.mock("@/components/topics/RunDetailDialog", () => ({
+  RunDetailDialog: ({ topicId, runId, onClose }: { topicId: string; runId: string; onClose: () => void }) => (
+    <div role="dialog" data-testid="run-detail-dialog" data-topic={topicId} data-run={runId}>
+      <button type="button" onClick={onClose}>关闭运行详情</button>
+    </div>
+  ),
 }));
 vi.mock("@/hooks/useCatalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/useCatalog")>()),
@@ -109,17 +141,10 @@ vi.mock("@/hooks/useProjectTasks", () => ({
 }));
 vi.mock("@/hooks/useConversation", () => ({
   useConversation: () => ({
-    topic: makeTopic({
-      id: "lead-topic-1",
-      title: "Payment Platform · Lead",
-      participants: [
-        { kind: "user", id: "u1", name: "林知远", role: "owner" },
-        { kind: "agent", id: "a-lead", name: "LeadBot", role: "member" },
-      ],
-    }),
+    topic: mocks.conversationTopic,
     messages: [],
     workItems: [],
-    runs: [],
+    runs: mocks.conversationRuns,
     operations: [],
     presence: new Map(),
     loading: false,
@@ -269,6 +294,16 @@ describe("Lead Agent project workbench UI", () => {
     mocks.machines = [makeMachine({ id: "m1", name: "dev-box" })];
     mocks.projects = [LEAD_PROJECT, CLASSIC_PROJECT];
     mocks.detailProject = LEAD_PROJECT;
+    mocks.conversationTopic = makeTopic({
+      id: "lead-topic-1",
+      title: "Payment Platform · Lead",
+      participants: [
+        { kind: "user", id: "u1", name: "林知远", role: "owner" },
+        { kind: "agent", id: "a-lead", name: "LeadBot", role: "member" },
+      ],
+    });
+    mocks.conversationRuns = [];
+    mocks.listTopicRuns.mockReset().mockResolvedValue([]);
     mocks.tasks = SAMPLE_TASKS;
     mocks.openTopic.mockReset();
     mocks.navigate.mockReset();
@@ -448,7 +483,7 @@ describe("Lead Agent project workbench UI", () => {
     renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
 
     const splitter = screen.getByRole("separator", { name: "拖动调整对话区宽度" });
-    const container = splitter.parentElement!;
+    const container = splitter.closest("[data-lead-split]") as HTMLElement;
     vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
       width: 1000,
       height: 800,
@@ -465,6 +500,39 @@ describe("Lead Agent project workbench UI", () => {
     fireEvent.keyDown(splitter, { key: "ArrowRight" });
     expect(splitter.getAttribute("aria-valuenow")).toBe("630");
     expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("630");
+  });
+
+  it("measures floating composer height once the lead topic finishes loading", () => {
+    mocks.conversationTopic = null;
+    const view = renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    expect(view.container.querySelector(".chat-stage")).toBeNull();
+
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.classList.contains("chat-composer")) {
+        return { width: 440, height: 124, top: 676, left: 0, right: 440, bottom: 800, x: 0, y: 676, toJSON: () => ({}) } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+
+    try {
+      mocks.conversationTopic = makeTopic({
+        id: "lead-topic-1",
+        title: "Payment Platform · Lead",
+        participants: [
+          { kind: "user", id: "u1", name: "林知远", role: "owner" },
+          { kind: "agent", id: "a-lead", name: "LeadBot", role: "member" },
+        ],
+      });
+      view.rerender(<ProjectDetailPage projectId="p-lead" />);
+
+      const stage = view.container.querySelector(".chat-stage") as HTMLElement | null;
+      expect(stage).not.toBeNull();
+      expect(stage!.style.getPropertyValue("--composer-h")).toBe("124px");
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it("exposes archive in overflow menu and keeps all 4 view tabs accessible on narrow viewports", async () => {
@@ -484,5 +552,66 @@ describe("Lead Agent project workbench UI", () => {
     const archiveItem = await screen.findByRole("menuitem", { name: "归档" });
     fireEvent.click(archiveItem);
     await waitFor(() => expect(mocks.api.setProjectArchived).toHaveBeenCalledWith(mocks.session.config, "w1", "p-lead", true));
+  });
+
+  it("opens Lead Room run details in-place from header run history popover", async () => {
+    mocks.conversationRuns = [
+      sampleRun({
+        id: "run-lead-1",
+        topic_id: "lead-topic-1",
+        agent_id: "a-lead",
+        state: "running",
+      }),
+    ];
+    renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+
+    // Open Lead Room run history popover from header.
+    fireEvent.click(screen.getByRole("button", { name: "运行详情" }));
+    const runRow = await screen.findByRole("button", { name: /LeadBot 的运行/ });
+    fireEvent.click(runRow);
+
+    const dialog = await screen.findByTestId("run-detail-dialog");
+    expect(dialog.getAttribute("data-topic")).toBe("lead-topic-1");
+    expect(dialog.getAttribute("data-run")).toBe("run-lead-1");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭运行详情" }));
+    expect(screen.queryByTestId("run-detail-dialog")).toBeNull();
+  });
+
+  it("displays execution run history inside ProjectTaskSheet and opens selected run", async () => {
+    mocks.listTopicRuns.mockResolvedValue([
+      sampleRun({
+        id: "run-task-1",
+        topic_id: "task-topic-1",
+        agent_id: "a-worker",
+        state: "succeeded",
+        result_preview: "Schema migration complete",
+      }),
+    ]);
+    const onOpenRun = vi.fn();
+
+    renderApp(
+      <ProjectTaskSheet
+        open
+        projectId="p-lead"
+        projectName="Payment Platform"
+        task={SAMPLE_TASKS[0]!}
+        allTasks={SAMPLE_TASKS}
+        agents={mocks.agents}
+        members={mocks.members}
+        canManage
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+        onOpenTopic={vi.fn()}
+        onOpenRun={onOpenRun}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    const row = await screen.findByRole("button", { name: /WorkerBot 的运行/ });
+    fireEvent.click(row);
+    expect(onOpenRun).toHaveBeenCalledWith("task-topic-1", "run-task-1");
   });
 });

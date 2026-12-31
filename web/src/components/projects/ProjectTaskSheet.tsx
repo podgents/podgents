@@ -4,6 +4,7 @@ import { ArrowUpRight, Check, GitBranch, GitPullRequest, MessageSquare, Play, Tr
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
 import { TaskStatusIcon } from "@/components/projects/ProjectTaskCard";
+import { ProjectTaskRuns } from "@/components/projects/ProjectTaskRuns";
 import { ConfirmDialog, memberName } from "@/components/settings/shared";
 import { EditorSheetHeader } from "@/components/shell/EditorSheetHeader";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,7 @@ export interface ProjectTaskSheetProps {
   onSaved: (task: ProjectTask) => void;
   onDeleted: (taskId: string) => void;
   onOpenTopic: (topicId: string) => void;
+  onOpenRun?: (topicId: string, runId: string) => void;
 }
 
 /**
@@ -81,6 +83,7 @@ export function ProjectTaskSheet({
   onSaved,
   onDeleted,
   onOpenTopic,
+  onOpenRun,
 }: ProjectTaskSheetProps) {
   const { t } = useI18n();
   const session = useSession();
@@ -445,6 +448,16 @@ export function ProjectTaskSheet({
                         onChange={(e) => setInstruction(e.target.value)}
                       />
                     </FormField>
+                  ) : null}
+
+                  {task.topic_id && onOpenRun ? (
+                    <ProjectTaskRuns
+                      config={session.config}
+                      topicId={task.topic_id}
+                      agents={agents}
+                      members={members}
+                      onOpenRun={onOpenRun}
+                    />
                   ) : null}
                 </>
               ) : null}

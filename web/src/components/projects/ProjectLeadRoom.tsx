@@ -1,24 +1,28 @@
 import { memo, useCallback, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, ListChecks, PanelRightClose, Sparkles } from "lucide-react";
+import { ArrowUpRight, History, ListChecks, PanelRightClose, Sparkles } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { EntityAvatar } from "@/components/avatars/EntityAvatar";
 import { AttachmentPreviewDialog } from "@/components/topics/AttachmentPreviewDialog";
 import { Composer } from "@/components/topics/Composer";
+import { Markdown } from "@/components/topics/Markdown";
 import { draftQuoteFromMessage } from "@/components/topics/MessageQuoteBar";
 import { MessageStream } from "@/components/topics/MessageStream";
+import { TopicRunHistory } from "@/components/topics/TopicRunHistory";
 import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
 import { buildDirectory } from "@/components/topics/directory";
 import { deriveMessageDeliveries, interruptibleActiveRuns } from "@/components/topics/messageDelivery";
 import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import { useMessageJump } from "@/components/topics/useMessageJump";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { StatePanel } from "@/components/ui/state-panel";
 import { useToast } from "@/components/ui/toast";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useEventStream } from "@/hooks/useControlPlane";
 import { useConversation } from "@/hooks/useConversation";
+import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import type { ClientConfig } from "@/lib/api";
 import type { Agent, Machine, Project } from "@/lib/catalog";
 import { enqueueDraftQuote, scopedDraftKey } from "@/lib/composerDraft";
@@ -32,10 +36,10 @@ import {
   type MessageDeliveryMode,
   type Operation,
   type Run,
+  type TopicParticipant,
 } from "@/lib/conversation";
 import { ApiFailure } from "@/lib/errors";
 import type { Member } from "@/lib/identity";
-import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { errorReasonKey } from "@/lib/messages";
 import { navigate } from "@/lib/router";
@@ -50,10 +54,9 @@ export interface ProjectLeadRoomProps {
   machines: Machine[];
   currentUserId: string | null;
   onOpenTaskTopic: (topicId: string) => void;
+  onOpenRun?: (topicId: string, runId: string, participants?: TopicParticipant[]) => void;
   onCreateTask?: () => void;
   onCollapse?: () => void;
-  /** Flush right-docked mode: edge-to-edge surface without an outer rounded card border. */
-  flush?: boolean;
 }
 
 /**
@@ -70,9 +73,9 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   machines,
   currentUserId,
   onOpenTaskTopic,
+  onOpenRun,
   onCreateTask,
   onCollapse,
-  flush = false,
 }: ProjectLeadRoomProps) {
   const { t } = useI18n();
   const { toast } = useToast();
@@ -84,7 +87,6 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   const conversation = useConversation(config, leadTopicId, stream);
   const attachmentDraft = useAttachmentDraft(config, draftKey);
   const composerRef = useRef<HTMLDivElement | null>(null);
-  const composerHeight = useFloatingComposerHeight(composerRef, leadTopicId ?? undefined);
 
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -93,9 +95,13 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
   const [stopPending, setStopPending] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [preview, setPreview] = useState<{ attachment: MessageAttachment; gallery?: MessageAttachment[] } | null>(null);
 
   const topic = conversation.topic;
+  // Pass topic?.id (not leadTopicId) so measurement runs once the topic loads and composer mounts.
+  const composerHeight = useFloatingComposerHeight(composerRef, topic?.id);
+  const runHistory = useTopicRunHistory(config, topic?.id ?? null, conversation.runs);
   const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
   const workStates = useMemo(
     () => describeWorkItems(conversation.workItems, conversation.runs, agents, machines),
@@ -258,22 +264,41 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
     [directory, draftScope, topic],
   );
 
+  const openRunDetail = useCallback(
+    (runId: string) => {
+      if (!topic) return;
+      if (onOpenRun) onOpenRun(topic.id, runId, topic.participants);
+      else navigate(`topics/${topic.id}/runs/${runId}`);
+    },
+    [onOpenRun, topic],
+  );
+
   const renderTaskNotice = useCallback(
-    (message: { id: string; created_at: string; meta?: Record<string, unknown> }) => {
+    (message: { id: string; body?: string; created_at: string; meta?: Record<string, unknown> }) => {
       const meta = (message.meta ?? {}) as Record<string, unknown>;
       if (meta["type"] !== "project_task_event") return null;
       const taskTopicId = typeof meta["task_topic_id"] === "string" ? meta["task_topic_id"] : "";
-      if (!taskTopicId) return null;
       return (
-        <div className="mx-3 mb-1 flex justify-end">
-          <button
-            type="button"
-            onClick={() => onOpenTaskTopic(taskTopicId)}
-            className="inline-flex items-center gap-1 rounded-pill border border-line-soft bg-surface px-2.5 py-0.5 text-micro text-ink-3 transition-colors hover:border-sage-300 hover:text-ink"
-          >
-            {t("projects.leadRoom.openTaskTopic")}
-            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-          </button>
+        <div className="mx-4 my-2 desk:mx-6">
+          <div className="rounded-xl border border-line-soft bg-surface-2/70 px-3.5 py-2.5 text-mini text-ink-2">
+            {message.body ? (
+              <div className="min-w-0 text-small text-ink">
+                <Markdown source={message.body} />
+              </div>
+            ) : null}
+            {taskTopicId ? (
+              <div className="mt-1.5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => onOpenTaskTopic(taskTopicId)}
+                  className="inline-flex items-center gap-1 rounded-pill border border-line-soft bg-surface px-2.5 py-0.5 text-micro text-ink-3 transition-colors hover:border-sage-300 hover:text-ink"
+                >
+                  {t("projects.leadRoom.openTaskTopic")}
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : null}
+          </div>
         </div>
       );
     },
@@ -315,13 +340,8 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
   );
 
   return (
-    <div
-      className={cn(
-        "flex h-full min-h-0 flex-col overflow-hidden bg-surface",
-        !flush && "rounded-2xl border border-line-soft",
-      )}
-    >
-      <header className="flex h-10 flex-none items-center gap-2 border-b border-line-soft px-3">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-surface">
+      <header className="flex h-10 flex-none items-center gap-2 border-b border-line-soft px-4 desk:px-6">
         <EntityAvatar
           value={project.lead_agent_avatar || leadAgent?.avatar}
           name={leadName}
@@ -329,8 +349,45 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
           fallback={<AgentMark agentId={project.lead_agent_id ?? ""} name={leadName} size={22} />}
         />
         <span className="min-w-0 flex-1 truncate text-mini font-semibold text-ink">{leadName}</span>
-        {leadWorking ? (
-          <span className="size-2 flex-none animate-pulse rounded-full bg-terra" title={t("projects.tasks.running")} />
+        {leadWorking && activeRuns[0] ? (
+          <button
+            type="button"
+            onClick={() => openRunDetail(activeRuns[0]!.id)}
+            title={t("chat.run.open")}
+            aria-label={t("chat.run.open")}
+            className="inline-flex size-6 flex-none items-center justify-center rounded-md transition-colors hover:bg-surface-2"
+          >
+            <span className="size-2 animate-pulse rounded-full bg-terra" aria-hidden="true" />
+          </button>
+        ) : null}
+        {topic ? (
+          <Popover open={runsOpen} onOpenChange={setRunsOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                title={t("chat.run.debug")}
+                aria-label={t("chat.run.debug")}
+              >
+                <History className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              className="w-[min(360px,calc(100vw-24px))] max-h-[min(420px,65dvh)] overflow-y-auto p-0"
+            >
+              <TopicRunHistory
+                history={runHistory}
+                directory={directory}
+                onOpenRun={(runId) => {
+                  setRunsOpen(false);
+                  openRunDetail(runId);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
         ) : null}
         {leadTopicId ? (
           <Button
@@ -365,7 +422,10 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
       ) : null}
 
       {topic ? (
-        <div className="chat-stage min-h-0 flex-1" style={{ "--composer-h": `${composerHeight}px` } as React.CSSProperties}>
+        <div
+          className="chat-stage min-h-0 flex-1 [&_[data-slot=message-scroller-viewport]]:pb-0 [&_[data-slot=message][data-align=end]]:pe-4 [&_[data-slot=message][data-align=start]]:px-4 desk:[&_[data-slot=message][data-align=end]]:pe-6 desk:[&_[data-slot=message][data-align=start]]:px-6"
+          style={{ "--composer-h": `${composerHeight}px`, "--composer-fade": "24px" } as React.CSSProperties}
+        >
           <MessageStream
             key={topic.id}
             viewportId={`project-lead-stream-${topic.id}`}
@@ -383,7 +443,7 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
             onStopRun={(r: Run) => void stopRuns([r.id])}
             onRetryRun={(id) => void handleRetryRun(id)}
             retryingRunId={retryingRunId}
-            onOpenRun={(runId) => navigate(`topics/${topic.id}/runs/${runId}`)}
+            onOpenRun={openRunDetail}
             onOpenSubtopic={(subId) => onOpenTaskTopic(subId)}
             onPreviewAttachment={(attachment, gallery) => setPreview({ attachment, gallery })}
             onDownload={(att) => void handleDownload(att)}
@@ -447,8 +507,8 @@ export const ProjectLeadRoom = memo(function ProjectLeadRoom({
                 if (onCreateTask) onCreateTask();
                 else if (leadTopicId) navigate(`topics/${leadTopicId}`);
               }}
-              compact
               placeholder={t("projects.leadRoom.placeholder", { name: leadName })}
+              hideShortcutHint
             />
           </div>
         </div>

@@ -337,12 +337,14 @@ func TestProjectLeadModeEndToEnd(t *testing.T) {
 	}
 }
 
-// TestProjectLeadSecurityAndConcurrencyGuards verifies review-critical invariants:
+// TestProjectLeadSecurityAndConcurrencyGuards verifies project configuration, isolation, and concurrency invariants:
 // 1) Admin-triggered unassigned agents cannot report unrelated tasks via PermTopicMessage.
 // 2) Switching a private Lead to public (or clearing Lead) never widens old room visibility or leaves old Lead triggerable.
-// 3) review_before_dispatch blocks agent dispatch & agent self-relaxation server-side until human switches/dispatches.
+// 3) Agents with PermProjectManage can configure all project fields (lead, dispatch_mode, etc.) and dispatch tasks.
 // 4) Uppercase UUID dependency cycles are rejected.
-// 5) Lead self-dispatch is rejected without transitioning the task to in_progress.
+// 5) Lead dispatching a task assigned to itself isolates execution in a dedicated project_task topic/session
+//    and reports back to wake the Lead Room without cross-talk or self-wake loops.
+// 6) Concurrent Lead reassignment rejects a non-manager-triggered removed Lead after acquiring the project lock.
 func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	env := newGovernanceTestEnv(t, "podgents_project_lead_sec")
 	ownerToken, _, wsID := env.registerAndWorkspace("sec-owner@example.dev", "SecOwner", "SecWS")
@@ -420,17 +422,27 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	})
 	expectStatus(t, upperCycle, http.StatusBadRequest, "reject uppercase uuid cycle")
 
-	// Blocker #3: Agent cannot self-relax dispatch_mode or dispatch under review_before_dispatch.
-	relax := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
+	// Agents with PermProjectManage can create projects with lead & autonomous dispatch_mode,
+	// update dispatch_mode / lead freely, and dispatch tasks directly.
+	agentCreatedProj := env.req(http.MethodPost, base+"/projects", privLeadRunToken, map[string]any{
+		"name": "Agent Configured Project", "key": "ACP", "lead_agent_id": pubLeadID, "dispatch_mode": "autonomous",
+	})
+	expectStatus(t, agentCreatedProj, http.StatusCreated, "agent creates project with lead and autonomous mode")
+	if str(agentCreatedProj.body, "lead_agent_id") != pubLeadID || str(agentCreatedProj.body, "dispatch_mode") != "autonomous" {
+		t.Fatalf("unexpected agent-created project config: %s", agentCreatedProj.raw)
+	}
+
+	switchToAuto := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
 		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "autonomous",
 	})
-	expectStatus(t, relax, http.StatusForbidden, "block agent relaxing dispatch_mode")
-
-	agentSingleDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", privLeadRunToken, map[string]any{})
-	expectStatus(t, agentSingleDispatch, http.StatusForbidden, "block agent single dispatch before approval")
-
-	agentBatchDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/dispatch-ready", privLeadRunToken, map[string]any{})
-	expectStatus(t, agentBatchDispatch, http.StatusForbidden, "block agent dispatch-ready before approval")
+	expectStatus(t, switchToAuto, http.StatusOK, "agent switches dispatch_mode to autonomous")
+	if str(switchToAuto.body, "dispatch_mode") != "autonomous" {
+		t.Fatalf("expected autonomous dispatch_mode, got %s", switchToAuto.raw)
+	}
+	switchBackReview := env.req(http.MethodPatch, base+"/projects/"+projectID, privLeadRunToken, map[string]any{
+		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "review_before_dispatch",
+	})
+	expectStatus(t, switchBackReview, http.StatusOK, "agent switches dispatch_mode back to review_before_dispatch")
 
 	// Blocker #1: Mint a real run token for WorkerB (initiated by superadmin ownerToken) and verify
 	// WorkerB cannot report on Task A (assigned only to WorkerA).
@@ -501,7 +513,8 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 		t.Fatalf("retired private lead room must not trigger old Lead, got %s", claimAfterRetire.raw)
 	}
 
-	// Should-fix #5: In autonomous mode, PubLead cannot self-dispatch a task assigned to itself.
+	// Lead dispatching a task assigned to the same agent must execute in an independent project_task
+	// topic/session (separate topic_id, dir_ref, and session) and reporting back must wake Lead Room.
 	env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", ownerToken, map[string]any{
 		"body_format": "markdown", "body": "start autonomous mode",
 	})
@@ -521,32 +534,90 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	selfTaskID := str(selfTaskResp.body, "id")
 
 	selfDispatch := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+selfTaskID+"/dispatch", pubLeadRunToken, map[string]any{})
-	expectStatus(t, selfDispatch, http.StatusConflict, "reject lead self-dispatch")
-	selfCheck := env.req(http.MethodGet, base+"/projects/"+projectID+"/tasks/"+selfTaskID, ownerToken, nil)
-	if str(selfCheck.body, "status") != "todo" {
-		t.Fatalf("rejected self-dispatch must leave task in todo, got %s", selfCheck.raw)
+	expectStatus(t, selfDispatch, http.StatusOK, "lead dispatches self-assigned task to isolated topic")
+	selfTaskTopicID := str(selfDispatch.body, "topic_id")
+	if selfTaskTopicID == "" || selfTaskTopicID == pubLeadTopicID {
+		t.Fatalf("self-assigned task must get its own isolated topic_id (lead=%s task=%s)", pubLeadTopicID, selfTaskTopicID)
+	}
+	if str(selfDispatch.body, "status") != "in_progress" {
+		t.Fatalf("expected self-assigned task in_progress, got %s", selfDispatch.raw)
 	}
 
-	// Concurrent lock-recheck race: switch back to review_before_dispatch under PubLead, hold a DB tx
-	// that simultaneously reassigns Lead to PubLead2 and switches dispatch_mode to autonomous, and
-	// fire a concurrent DispatchTask as the soon-to-be-old PubLead. Once committed, PubLead must get 403.
-	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID, ownerToken, map[string]any{
-		"name": "Secure Project", "description": "", "avatar": "", "dispatch_mode": "review_before_dispatch",
-	}), http.StatusOK, "set review_before_dispatch for race test")
+	// Finish the Lead Room run first so the machine (capacity=1) can claim the independent task execution run.
+	finishSecRun(pubLease, "sec-d")
+
+	claimSelfTask := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	expectStatus(t, claimSelfTask, http.StatusOK, "claim isolated self-assigned task run")
+	selfTaskLease, _ := claimSelfTask.body["lease"].(map[string]any)
+	if selfTaskLease == nil || str(selfTaskLease, "topic_id") != selfTaskTopicID {
+		t.Fatalf("expected run on isolated task topic %s, got %s", selfTaskTopicID, claimSelfTask.raw)
+	}
+	if str(selfTaskLease, "dir_ref") == str(pubLease, "dir_ref") {
+		t.Fatalf("task run must use separate dir_ref from lead room: %s", str(selfTaskLease, "dir_ref"))
+	}
+	if avail, _ := selfTaskLease["session_available"].(bool); avail {
+		t.Fatalf("first task execution must start a fresh session, not reuse lead session: %s", claimSelfTask.raw)
+	}
+	selfTaskRunToken := str(selfTaskLease, "run_token")
+
+	// Reporting in_review from the task run must notify and wake the Lead Room even though agent_id == lead_agent_id.
+	selfReport := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+selfTaskID+"/report", selfTaskRunToken, map[string]any{
+		"status": "in_review", "result_summary": "Done in isolated task session",
+	})
+	expectStatus(t, selfReport, http.StatusOK, "self-assigned worker reports in_review")
+	finishSecRun(selfTaskLease, "sec-d")
+
+	claimLeadReviewWake := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	expectStatus(t, claimLeadReviewWake, http.StatusOK, "claim lead wakeup after self-assigned task report")
+	leadWakeLease, _ := claimLeadReviewWake.body["lease"].(map[string]any)
+	if leadWakeLease == nil || str(leadWakeLease, "topic_id") != pubLeadTopicID {
+		t.Fatalf("expected Lead Room (%s) wakeup after task report, got %s", pubLeadTopicID, claimLeadReviewWake.raw)
+	}
+	// Lead marking the task done from inside the Lead Room must NOT self-wake again.
+	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID+"/tasks/"+selfTaskID, str(leadWakeLease, "run_token"), map[string]any{
+		"status": "done",
+	}), http.StatusOK, "lead marks self task done")
+	finishSecRun(leadWakeLease, "sec-d")
+
+	noLoopClaim := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	if noLoopClaim.body["lease"] != nil {
+		t.Fatalf("lead updating task from lead room must not trigger self-wake loop, got %s", noLoopClaim.raw)
+	}
+
+	// Concurrent lock-recheck race: trigger PubLead from a non-admin member so PubLead's authority
+	// depends solely on being the current Lead, hold a DB tx that reassigns Lead to PubLead2, and
+	// fire a concurrent DispatchTask as the soon-to-be-old PubLead. Once committed, PubLead gets 403.
+	expectStatus(t, env.req(http.MethodPost, base+"/topics/"+pubLeadTopicID+"/messages", memberToken, map[string]any{
+		"body_format": "markdown", "body": "member trigger for race test",
+	}), http.StatusOK, "member triggers pubLead")
+	claimPubMember := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "sec-d", "capacity": 1,
+	})
+	pubMemberLease, _ := claimPubMember.body["lease"].(map[string]any)
+	if pubMemberLease == nil || str(pubMemberLease, "run_token") == "" {
+		t.Fatalf("expected PubLead member-triggered lease, got %s", claimPubMember.raw)
+	}
+	pubMemberRunToken := str(pubMemberLease, "run_token")
 
 	raceTx, err := env.pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin race tx: %v", err)
 	}
 	if _, err := raceTx.Exec(context.Background(), `
-		UPDATE projects SET lead_agent_id = $3, dispatch_mode = 'autonomous', version = version + 1
+		UPDATE projects SET lead_agent_id = $3, version = version + 1
 		WHERE workspace_id = $1 AND id = $2`, wsID, projectID, pubLead2ID); err != nil {
 		_ = raceTx.Rollback(context.Background())
 		t.Fatalf("update project in race tx: %v", err)
 	}
 	raceCh := make(chan response, 1)
 	go func() {
-		raceCh <- env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", pubLeadRunToken, map[string]any{})
+		raceCh <- env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+t1ID+"/dispatch", pubMemberRunToken, map[string]any{})
 	}()
 	time.Sleep(150 * time.Millisecond)
 	if err := raceTx.Commit(context.Background()); err != nil {
@@ -558,7 +629,7 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	if str(t1AfterRace.body, "status") != "todo" {
 		t.Fatalf("concurrent rejected dispatch must leave task in todo, got %s", t1AfterRace.raw)
 	}
-	finishSecRun(pubLease, "sec-d")
+	finishSecRun(pubMemberLease, "sec-d")
 
 	// Restore PubLead as active public Lead so we can test pending work cancellation on BOTH
 	// public->public reuse switch and full unbind (retire) paths.

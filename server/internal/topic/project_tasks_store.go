@@ -328,15 +328,11 @@ func (s *ProjectService) canManageProjectTasksTx(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return false, false, "", v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	// Agent callers are authorized strictly by their own agent identity (Lead Agent),
-	// never inheriting the originating human's admin or creator status.
+	isManager := createdBy == actorUserID || role == "admin" || role == "superadmin"
 	if actor.Kind == "agent" {
-		return leadAgentID != "" && actor.ID == leadAgentID, archived, leadAgentID, nil
+		return (leadAgentID != "" && actor.ID == leadAgentID) || isManager, archived, leadAgentID, nil
 	}
-	if createdBy == actorUserID || role == "admin" || role == "superadmin" {
-		return true, archived, leadAgentID, nil
-	}
-	return false, archived, leadAgentID, nil
+	return isManager, archived, leadAgentID, nil
 }
 
 func (s *ProjectService) emitProjectTaskUpdated(ctx context.Context, workspaceID string, actor Actor, task ProjectTask, action string, meta RequestMeta) {

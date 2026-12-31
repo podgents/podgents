@@ -343,13 +343,15 @@ func renderProjectLeadContext(proj promptProjectInfo, members []promptProjectMem
 	}
 
 	b.WriteString("\n### Lead 编排指令\n")
+	fmt.Fprintf(&b, "- 职责隔离：Lead 会话只负责需求对齐、拆解、派发、验收与推进，不要在 Lead 窗口直接执行具体开发任务；即使任务的执行者与 Lead 是同一个智能体，也必须通过 `podgents project task dispatch` 或 `dispatch-ready` 为任务创建独立执行话题与会话，避免串台。\n")
+	fmt.Fprintf(&b, "- 更新项目配置：`podgents project update %s [--lead <agent-id>|none] [--dispatch-mode autonomous|review_before_dispatch] [--status active|paused|completed] [--brief-file <path>] [--max-parallel <n>]`\n", proj.ID)
 	fmt.Fprintf(&b, "- 创建任务：`podgents project task create %s --title \"...\" --spec-file ./spec.md --priority high --assignee agent:<id> [--depends-on <task-id>]`\n", proj.ID)
 	fmt.Fprintf(&b, "- 更新任务：`podgents project task update %s <task-id> --status done|todo|blocked ...`\n", proj.ID)
 	fmt.Fprintf(&b, "- 派发任务：`podgents project task dispatch %s <task-id>` 或一键派发就绪任务 `podgents project task dispatch-ready %s`\n", proj.ID, proj.ID)
 	if proj.DispatchMode == topic.ProjectDispatchAutonomous {
 		b.WriteString("- 当前为自主推进模式：拆解任务与依赖后可直接按并发上限派发就绪任务；收到任务完成/验收/阻塞事件后主动验收并推进下游，仅在关键决策或无法自动解除的阻塞时用 `--form-file`/`--blocks-file` 向人确认。\n")
 	} else {
-		b.WriteString("- 当前为先确认后派发模式（服务端限制 Agent 直接派发）：拆解好任务与依赖后，先向用户展示计划摘要，待用户在工作台点击派发或将项目切换为自主推进后再执行。\n")
+		b.WriteString("- 当前为先确认后派发模式：拆解好任务与依赖后，先向用户展示计划摘要并等待用户确认；收到用户确认后由你派发（或由用户在工作台直接派发）。\n")
 	}
 	return b.String()
 }
@@ -360,6 +362,7 @@ func renderProjectTaskContext(proj promptProjectInfo, item promptProjectTask, up
 	b.WriteString("\n## 项目任务上下文\n")
 	fmt.Fprintf(&b, "所属项目：%s（ID：`%s`）\n", proj.Name, proj.ID)
 	fmt.Fprintf(&b, "当前任务：**%s** %s（任务 ID：`%s`｜状态：%s｜优先级：%s）\n", key, item.Title, item.ID, item.Status, item.Priority)
+	b.WriteString("执行隔离：这是该任务的独立执行会话，与项目 Lead 指挥窗口相互独立，请专注完成当前任务并通过汇报命令回传结果。\n")
 	if item.ReviewerName != "" {
 		fmt.Fprintf(&b, "评审者：%s\n", item.ReviewerName)
 	}
