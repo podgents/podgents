@@ -172,6 +172,7 @@ var (
 		"session does not exist",
 		"session expired",
 		"thread not found",
+		"no rollout found for thread",
 		"failed to resume session",
 		"cannot resume session",
 		"could not resume",

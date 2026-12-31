@@ -3,6 +3,7 @@ package toolchain
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 )
@@ -56,8 +57,8 @@ func TestCodexAppServerHandshakeAndTurn(t *testing.T) {
 	if params["cwd"] != "/tmp/work" || params["model"] != "gpt-5" {
 		t.Fatalf("thread params = %v", params)
 	}
-	if params["approvalPolicy"] != "never" || params["sandbox"] != "workspace-write" {
-		t.Fatalf("thread must run non-interactive in a workspace sandbox: %v", params)
+	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
+		t.Fatalf("thread must run non-interactive with danger-full-access sandbox: %v", params)
 	}
 
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thread-1"}}}`, run)
@@ -160,33 +161,91 @@ func TestCodexAppServerRejectsAppendAfterTurn(t *testing.T) {
 	}
 }
 
-// TestCodexAppServerResumeFallsBackToNewThread starts a new thread when resume fails (thread was cleaned up).
-func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
-	adapter, run, buffer := codexTestRun(t, Request{Prompt: "start", Dir: "/tmp/work"}, "thread-old", true)
-	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
+// TestCodexAppServerResumeFailureReportsErrorWithoutNewThread fails the run and closes stdin
+// when thread/resume returns an error, so a delta resume prompt is never executed on a blank thread.
+func TestCodexAppServerResumeFailureReportsErrorWithoutNewThread(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{name: "missing rollout", message: "no rollout found for thread id thread-old"},
+		{name: "other resume error", message: "backend temporarily unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, run, buffer := codexTestRun(t, Request{Prompt: "continue", Dir: "/tmp/work"}, "thread-old", true)
+			run.setSession("thread-old")
+			closed := false
+			run.stdin = &nopWriteCloser{}
+			run.closer = func(w io.WriteCloser) error {
+				closed = true
+				return w.Close()
+			}
+			adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
 
-	resume := lastCodexFrame(t, buffer)
-	if resume["method"] != "thread/resume" {
-		t.Fatalf("resume must reuse the thread id, got %v", resume)
-	}
-	params, _ := resume["params"].(map[string]any)
-	if params["threadId"] != "thread-old" {
-		t.Fatalf("resume params = %v", params)
-	}
-	// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
-	if params["excludeTurns"] != true {
-		t.Fatalf("resume must ask for thread metadata only, got %v", params)
-	}
-	adapter.parse(`{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"thread not found"}}`, run)
-	fallback := lastCodexFrame(t, buffer)
-	if fallback["method"] != "thread/start" {
-		t.Fatalf("failed resume must fall back to a new thread, got %v", fallback)
-	}
-	fallbackParams, _ := fallback["params"].(map[string]any)
-	if _, exists := fallbackParams["excludeTurns"]; exists {
-		t.Fatalf("a new thread has nothing to exclude, got %v", fallbackParams)
+			resume := lastCodexFrame(t, buffer)
+			if resume["method"] != "thread/resume" {
+				t.Fatalf("resume must reuse the thread id, got %v", resume)
+			}
+			params, _ := resume["params"].(map[string]any)
+			if params["threadId"] != "thread-old" {
+				t.Fatalf("resume params = %v", params)
+			}
+			if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
+				t.Fatalf("resume must apply danger-full-access sandbox: %v", params)
+			}
+			// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
+			if params["excludeTurns"] != true {
+				t.Fatalf("resume must ask for thread metadata only, got %v", params)
+			}
+
+			sentBeforeErr := buffer.Len()
+			events := adapter.parse(`{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"`+tc.message+`"}}`, run)
+			if len(events) != 1 || events[0].Kind != EventError || events[0].RawType != "thread/resume" {
+				t.Fatalf("resume error events = %+v, want single thread/resume EventError", events)
+			}
+			if events[0].Error != tc.message {
+				t.Fatalf("event error = %q, want %q", events[0].Error, tc.message)
+			}
+			if buffer.Len() != sentBeforeErr {
+				t.Fatalf("failed resume must not send thread/start or turn/start, wrote extra frames: %s", buffer.String()[sentBeforeErr:])
+			}
+			if !closed {
+				t.Fatal("failed resume must close app-server stdin")
+			}
+			if !strings.Contains(run.state.failure, "thread/resume failed: "+tc.message) {
+				t.Fatalf("run failure = %q, want thread/resume error detail", run.state.failure)
+			}
+			if run.SessionID() != "thread-old" {
+				t.Fatalf("adapter must leave session clearing to executor classification, got %q", run.SessionID())
+			}
+		})
 	}
 }
+
+// TestCodexAppServerFatalResponseClosesInput closes stdin when handshake or start requests fail so app-server exits cleanly.
+func TestCodexAppServerFatalResponseClosesInput(t *testing.T) {
+	adapter, run, _ := codexTestRun(t, Request{Prompt: "start", Dir: "/tmp/work"}, "", false)
+	closed := false
+	run.stdin = &nopWriteCloser{}
+	run.closer = func(w io.WriteCloser) error {
+		closed = true
+		return w.Close()
+	}
+
+	events := adapter.parse(`{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"bad handshake"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventError {
+		t.Fatalf("initialize error events = %+v", events)
+	}
+	if !closed {
+		t.Fatal("fatal initialize error must close app-server stdin")
+	}
+}
+
+type nopWriteCloser struct{}
+
+func (*nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (*nopWriteCloser) Close() error                { return nil }
 
 // TestCodexAppServerTurnFailure marks a failed turn as failed, not completed.
 func TestCodexAppServerTurnFailure(t *testing.T) {

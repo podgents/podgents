@@ -331,6 +331,14 @@ func codexHandleResponse(frame codexFrame, run *Run) []Event {
 	if !ok {
 		return nil
 	}
+	events, closeInput := codexHandleResponseLocked(frame, run, session)
+	if closeInput {
+		_ = run.CloseInput()
+	}
+	return events
+}
+
+func codexHandleResponseLocked(frame codexFrame, run *Run, session *codexSession) ([]Event, bool) {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	// Response and request ids are both numbers, so comparing the raw JSON text is enough.
@@ -341,25 +349,25 @@ func codexHandleResponse(frame codexFrame, run *Run) []Event {
 	if frame.Error != nil {
 		switch id {
 		case session.initID:
+			session.closed = true
 			run.markFailed("codex app-server initialize failed: " + frame.Error.Message)
-			return []Event{{At: now, Kind: EventError, RawType: "initialize", Error: truncate(frame.Error.Message, 400)}}
+			return []Event{{At: now, Kind: EventError, RawType: "initialize", Error: truncate(frame.Error.Message, 400)}}, true
 		case session.threadReqID:
+			// Surface thread/resume failures directly instead of opening a blank thread with a
+			// delta-only prompt; the executor classifies stale threads for full-context recovery.
+			method := "thread/start"
 			if session.resume {
-				// Resume failure (session cleaned up or machine changed) falls back to a new session, matching Codex's own fallback.
-				session.resume = false
-				if _, err := session.send("thread/start", session.threadParams()); err != nil {
-					run.markFailed("codex app-server thread/start failed: " + err.Error())
-					return []Event{{At: now, Kind: EventError, RawType: "thread/start", Error: truncate(err.Error(), 400)}}
-				}
-				return []Event{{At: now, Kind: EventProgress, RawType: "thread.resume_fallback"}}
+				method = "thread/resume"
 			}
-			run.markFailed("codex app-server thread/start failed: " + frame.Error.Message)
-			return []Event{{At: now, Kind: EventError, RawType: "thread/start", Error: truncate(frame.Error.Message, 400)}}
+			session.closed = true
+			run.markFailed("codex app-server " + method + " failed: " + frame.Error.Message)
+			return []Event{{At: now, Kind: EventError, RawType: method, Error: truncate(frame.Error.Message, 400)}}, true
 		case session.turnReqID:
+			session.closed = true
 			run.markFailed("codex app-server turn/start failed: " + frame.Error.Message)
-			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: truncate(frame.Error.Message, 400)}}
+			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: truncate(frame.Error.Message, 400)}}, true
 		}
-		return nil
+		return nil, false
 	}
 
 	switch id {
@@ -379,51 +387,57 @@ func codexHandleResponse(frame codexFrame, run *Run) []Event {
 		}
 		requestID, err := session.send(method, params)
 		if err != nil {
+			session.closed = true
 			run.markFailed("codex app-server " + method + " failed: " + err.Error())
-			return []Event{{At: now, Kind: EventError, RawType: method, Error: truncate(err.Error(), 400)}}
+			return []Event{{At: now, Kind: EventError, RawType: method, Error: truncate(err.Error(), 400)}}, true
 		}
 		session.threadReqID = requestID
-		return nil
+		return nil, false
 	case session.threadReqID:
 		var result codexThreadResult
 		if err := json.Unmarshal(frame.Result, &result); err != nil || result.Thread.ID == "" {
+			session.closed = true
 			run.markFailed("codex app-server thread response is unreadable")
-			return []Event{{At: now, Kind: EventError, RawType: "thread", Error: "thread id missing"}}
+			return []Event{{At: now, Kind: EventError, RawType: "thread", Error: "thread id missing"}}, true
 		}
 		session.threadID = result.Thread.ID
 		run.setSession(result.Thread.ID)
 		prompt := session.prompt
 		if strings.TrimSpace(prompt) == "" {
+			session.closed = true
 			run.markFailed("codex app-server turn start requires a prompt")
-			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: "empty prompt"}}
+			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: "empty prompt"}}, true
 		}
 		if _, err := session.startTurn(prompt); err != nil {
+			session.closed = true
 			run.markFailed("codex app-server turn/start failed: " + err.Error())
-			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: truncate(err.Error(), 400)}}
+			return []Event{{At: now, Kind: EventError, RawType: "turn/start", Error: truncate(err.Error(), 400)}}, true
 		}
-		return nil
+		return nil, false
 	case session.turnReqID:
 		var result codexTurnResult
 		if err := json.Unmarshal(frame.Result, &result); err == nil {
 			if id := firstNonEmpty(result.Turn.ID, result.TurnID); id != "" {
 				session.turnID = id
 				if err := session.flushPending(); err != nil {
+					session.closed = true
 					run.markFailed("codex app-server turn/steer failed: " + err.Error())
-					return []Event{{At: now, Kind: EventError, RawType: "turn/steer", Error: truncate(err.Error(), 400)}}
+					return []Event{{At: now, Kind: EventError, RawType: "turn/steer", Error: truncate(err.Error(), 400)}}, true
 				}
 			}
 		}
-		return nil
+		return nil, false
 	}
-	return nil
+	return nil, false
 }
 
 func (s *codexSession) threadParams() map[string]any {
 	params := map[string]any{
 		"cwd": s.dir,
-		// The product has no interactive approval: the sandbox runs with the same workspace-write as the exec channel.
+		// Non-interactive execution runs without Codex's OS sandbox so shell tools can reach
+		// network APIs (PodGents CLI, GitHub/Git remotes), host signing agents (GPG/SSH), and shared caches.
 		"approvalPolicy": "never",
-		"sandbox":        "workspace-write",
+		"sandbox":        "danger-full-access",
 	}
 	if s.model != "" {
 		params["model"] = s.model

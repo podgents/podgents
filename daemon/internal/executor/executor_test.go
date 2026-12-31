@@ -766,6 +766,8 @@ func TestClassifyToolFailure(t *testing.T) {
 		{"timeout", context.DeadlineExceeded, "", false, ReasonToolTimeout, "tool", true},
 		{"overflow", errors.New("exit status 1"), "prompt is too long: 215432 tokens > 200000 maximum", true, ReasonContextOverflow, "context", true},
 		{"stale_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", true, ReasonStaleSession, "context", true},
+		{"stale_codex_rollout_resumed", errors.New("codex app-server thread/resume failed: no rollout found for thread id abc"), "no rollout found for thread id abc", true, ReasonStaleSession, "context", true},
+		{"stale_codex_rollout_not_resumed", errors.New("codex app-server thread/start failed: no rollout found for thread id abc"), "no rollout found for thread id abc", false, ReasonToolExited, "tool", true},
 		{"stale_not_resumed", errors.New("exit status 1"), "No conversation found with session ID abc", false, ReasonToolExited, "tool", true},
 		{"acp_model_catalog_unavailable", errors.New("acp model catalog unavailable: antigravity session returned no available models"), "", false, ReasonToolStartFailed, "spawn", true},
 		{"acp_no_model_banner", errors.New("acp model unavailable: failed to construct executor: plan model not specified; you must specify a valid model"), "", false, ReasonToolStartFailed, "spawn", true},
