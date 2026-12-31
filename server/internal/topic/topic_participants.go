@@ -17,7 +17,8 @@ const participantColumns = `
 	p.participant_kind, p.participant_id::text, p.role,
 	coalesce(u.display_name, a.name, ''),
 	coalesce(u.avatar, a.avatar, ''),
-	coalesce(ab.enabled, false)`
+	coalesce(ab.enabled, false),
+	coalesce(a.kind = 'direct_model', false)`
 
 const participantJoins = `
 	FROM topic_participants p
@@ -33,7 +34,7 @@ func (s *Service) participants(ctx context.Context, q sqlkit.Querier, workspaceI
 		ORDER BY (p.role = 'owner') DESC, p.added_at`,
 		func(sc sqlkit.Scanner) (Participant, error) {
 			var item Participant
-			err := sc.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar, &item.IsBot)
+			err := sc.Scan(&item.Kind, &item.ID, &item.Role, &item.Name, &item.Avatar, &item.IsBot, &item.IsDirectModel)
 			return item, err
 		}, workspaceID, topicID)
 	if err != nil {
@@ -70,7 +71,7 @@ func (s *Service) activeAgentParticipants(ctx context.Context, q sqlkit.Querier,
 
 // normalizeParticipants batch-validates and deduplicates participants, always including the owner.
 func (s *Service) normalizeParticipants(ctx context.Context, tx pgx.Tx, workspaceID, actorUserID string,
-	owner ParticipantInput, inputs []ParticipantInput, requireParticipants bool) ([]ParticipantInput, error) {
+	owner ParticipantInput, inputs []ParticipantInput, requireParticipants bool, allowedDirectModelID string) ([]ParticipantInput, error) {
 	if len(inputs) > maxParticipants {
 		return nil, invalid("participants", "too_many_participants")
 	}
@@ -140,7 +141,7 @@ func (s *Service) normalizeParticipants(ctx context.Context, tx pgx.Tx, workspac
 			continue
 		}
 		brief, ok := briefs[item.ID]
-		if !ok {
+		if !ok || (brief.Kind == "direct_model" && item.ID != allowedDirectModelID) {
 			return nil, v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 				"field": "agent_id", "reason": "agent_not_found", "agent_id": item.ID,
 			})
@@ -155,7 +156,7 @@ func (s *Service) normalizeParticipants(ctx context.Context, tx pgx.Tx, workspac
 				"reason": "agent_disabled", "agent_id": item.ID,
 			})
 		}
-		usable, err := s.canUse(ctx, workspaceID, item.ID, actorUserID, brief.CreatedBy == actorUserID)
+		usable, err := s.canUse(ctx, tx, workspaceID, item.ID, actorUserID, brief.CreatedBy == actorUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -287,7 +288,7 @@ func (s *Service) loadGroupSnapshot(ctx context.Context, tx pgx.Tx, workspaceID,
 				"field": "agent_id", "reason": "agent_not_found", "agent_id": agentID,
 			})
 		}
-		usable, err := s.canUse(ctx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
+		usable, err := s.canUse(ctx, tx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
 		if err != nil {
 			return GroupSnapshot{}, err
 		}

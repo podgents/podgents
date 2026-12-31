@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EventEnvelope } from "@contracts/event-envelope";
 import { fetchMeta, streamWorkspaceEvents, type ClientConfig, type Meta, type StreamStatus } from "@/lib/api";
 import { ApiFailure } from "@/lib/errors";
@@ -12,10 +12,30 @@ const lsGet = (k: string) => readStorage(k);
 const lsSet = (k: string, v: string | null) => (v === null ? removeStorage(k) : writeStorage(k, v));
 
 const MAX_EVENTS = 500, PLANE_KEY = "podgents.controlPlane", OVERRIDE_KEY = "podgents.devSession";
+export const SSE_BACKOFF_BASE_MS = 1000;
+export const SSE_BACKOFF_MAX_MS = 30_000;
+export const SSE_STABLE_OPEN_MS = 10_000;
+
 interface ConnectionOverride { baseUrl?: string; workspaceId?: string; token?: string; }
 interface StreamState { status: StreamStatus | "idle"; events: EventEnvelope[]; cursor: number; heartbeatAt: number | null; resetReason: string | null; resetCount: number; failure: ApiFailure | null; attempts: number; }
-type StreamAction = { type: "connect" } | { type: "status"; status: StreamStatus; failure?: ApiFailure } | { type: "frames"; frames: readonly StreamFrame[]; trackHb?: boolean } | { type: "offline"; failure: ApiFailure } | { type: "stalled" };
 const INIT: StreamState = { status: "idle", events: [], cursor: 0, heartbeatAt: null, resetReason: null, resetCount: 0, failure: null, attempts: 0 };
+
+/** Returns true when a stream failure indicates invalid or revoked credentials (HTTP 401/403). */
+export function isAuthFailure(failure: ApiFailure | null | undefined): boolean {
+  if (!failure) return false;
+  if (failure.code === "unauthorized" || failure.code === "session_expired" || failure.code === "forbidden") {
+    return true;
+  }
+  const status = failure.details?.status;
+  return status === 401 || status === 403;
+}
+
+/** Computes a jittered exponential reconnect delay capped at SSE_BACKOFF_MAX_MS. */
+export function computeReconnectDelayMs(failureCount: number, random: () => number = Math.random): number {
+  const exp = Math.min(SSE_BACKOFF_MAX_MS, SSE_BACKOFF_BASE_MS * 2 ** Math.max(0, failureCount - 1));
+  const jitter = 0.75 + Math.min(1, Math.max(0, random())) * 0.5;
+  return Math.min(SSE_BACKOFF_MAX_MS, Math.round(exp * jitter));
+}
 
 function applyFrames(st: StreamState, frames: readonly StreamFrame[], trackHb: boolean): StreamState {
   let { cursor, heartbeatAt, resetReason, resetCount } = st, cleared = false, changed = false, app: EventEnvelope[] | null = null;
@@ -28,40 +48,314 @@ function applyFrames(st: StreamState, frames: readonly StreamFrame[], trackHb: b
   return { ...st, events: cleared ? (app ? app.slice(-MAX_EVENTS) : []) : app ? [...st.events, ...app].slice(-MAX_EVENTS) : st.events, cursor, heartbeatAt, resetReason, resetCount };
 }
 
-function reducer(st: StreamState, a: StreamAction): StreamState {
-  if (a.type === "connect") return { ...st, status: st.attempts === 0 ? "connecting" : "reconnecting", attempts: st.attempts + 1, failure: null };
-  if (a.type === "status") return { ...st, status: a.status, failure: a.failure ?? (a.status === "open" ? null : st.failure) };
-  if (a.type === "frames") return applyFrames(st, a.frames, a.trackHb === true);
-  if (a.type === "offline") return { ...st, status: "error", failure: a.failure };
-  return { ...st, status: "error", failure: new ApiFailure({ code: "unavailable", message_key: "error.unavailable", retryable: true, schema_version: "v1", details: { reason: "stream_stalled" } }) };
+interface StreamSubscriber {
+  listener: (state: StreamState) => void;
+  stallTimeoutMs: number | null;
+  trackHeartbeat: boolean;
+}
+
+/** Shared workspace SSE channel multiplexed across all subscribers sharing (baseUrl, token, workspaceId). */
+class SharedStreamChannel {
+  state: StreamState = INIT;
+  private readonly subscribers = new Set<StreamSubscriber>();
+  private abortCurrent: (() => void) | null = null;
+  private reconnectTimer: number | null = null;
+  private stallTimer: number | null = null;
+  private lastActivityAt = Date.now();
+  private openedAt: number | null = null;
+  private consecutiveFailures = 0;
+  private disposed = false;
+
+  constructor(readonly key: string, readonly config: ClientConfig) {}
+
+  subscribe(sub: StreamSubscriber): () => void {
+    const first = this.subscribers.size === 0;
+    this.subscribers.add(sub);
+    this.syncStallWatchdog();
+    if (first) this.connect();
+    else sub.listener(this.state);
+    return () => {
+      this.subscribers.delete(sub);
+      if (this.subscribers.size === 0) {
+        this.dispose();
+        sharedStreams.delete(this.key);
+      } else {
+        this.syncStallWatchdog();
+      }
+    };
+  }
+
+  updateSubscriber(sub: StreamSubscriber, options: { stallTimeoutMs: number | null; trackHeartbeat: boolean }): void {
+    sub.stallTimeoutMs = options.stallTimeoutMs;
+    sub.trackHeartbeat = options.trackHeartbeat;
+    this.syncStallWatchdog();
+  }
+
+  retry(): void {
+    if (this.disposed || this.subscribers.size === 0) return;
+    this.consecutiveFailures = 0;
+    this.connect();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearReconnectTimer();
+    this.clearStallTimer();
+    this.abortActive();
+  }
+
+  private anyTrackHeartbeat(): boolean {
+    for (const sub of this.subscribers) if (sub.trackHeartbeat) return true;
+    return false;
+  }
+
+  private effectiveStallTimeoutMs(): number | null {
+    let min: number | null = null;
+    for (const sub of this.subscribers) {
+      if (sub.stallTimeoutMs && sub.stallTimeoutMs > 0) {
+        min = min === null ? sub.stallTimeoutMs : Math.min(min, sub.stallTimeoutMs);
+      }
+    }
+    return min;
+  }
+
+  private emit(next: StreamState): void {
+    if (next === this.state) return;
+    this.state = next;
+    for (const sub of this.subscribers) sub.listener(next);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private clearStallTimer(): void {
+    if (this.stallTimer !== null) {
+      window.clearInterval(this.stallTimer);
+      this.stallTimer = null;
+    }
+  }
+
+  private abortActive(): void {
+    const abort = this.abortCurrent;
+    this.abortCurrent = null;
+    abort?.();
+  }
+
+  private syncStallWatchdog(): void {
+    this.clearStallTimer();
+    const stallMs = this.effectiveStallTimeoutMs();
+    if (this.disposed || !stallMs || stallMs <= 0 || this.state.status !== "open") return;
+    const pollMs = Math.max(500, Math.min(5000, Math.floor(stallMs / 3)));
+    this.stallTimer = window.setInterval(() => {
+      if (Date.now() - this.lastActivityAt < stallMs) return;
+      this.abortActive();
+      this.clearStallTimer();
+      const failure = new ApiFailure({
+        code: "unavailable",
+        message_key: "error.unavailable",
+        retryable: true,
+        schema_version: "v1",
+        details: { reason: "stream_stalled" },
+      });
+      this.emit({ ...this.state, status: "error", failure });
+      this.scheduleReconnect(failure);
+    }, pollMs);
+  }
+
+  private scheduleReconnect(failure?: ApiFailure | null): void {
+    if (this.disposed || this.subscribers.size === 0) return;
+    if (isAuthFailure(failure)) {
+      this.openedAt = null;
+      this.clearReconnectTimer();
+      return;
+    }
+    this.clearReconnectTimer();
+    // Reset backoff only after a connection remained open long enough to be considered stable.
+    if (this.openedAt !== null && Date.now() - this.openedAt >= SSE_STABLE_OPEN_MS) {
+      this.consecutiveFailures = 0;
+    }
+    this.openedAt = null;
+    this.consecutiveFailures += 1;
+    const delay = computeReconnectDelayMs(this.consecutiveFailures);
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.disposed && this.subscribers.size > 0) this.connect();
+    }, delay);
+  }
+
+  private connect(): void {
+    if (this.disposed || this.subscribers.size === 0) return;
+    this.clearReconnectTimer();
+    this.abortActive();
+    this.clearStallTimer();
+
+    const ctrl = new AbortController();
+    const batcher = createSseBatcher<StreamFrame>((frames) => {
+      if (ctrl.signal.aborted || this.disposed) return;
+      this.emit(applyFrames(this.state, frames, this.anyTrackHeartbeat()));
+    });
+    this.abortCurrent = () => { batcher.cancel(); ctrl.abort(); };
+    this.lastActivityAt = Date.now();
+    this.openedAt = null;
+    this.emit({
+      ...this.state,
+      status: this.state.attempts === 0 ? "connecting" : "reconnecting",
+      attempts: this.state.attempts + 1,
+      failure: null,
+    });
+
+    let scheduled = false;
+    const scheduleOnce = (failure?: ApiFailure | null) => {
+      if (ctrl.signal.aborted || this.disposed) return;
+      if (isAuthFailure(failure)) {
+        this.clearReconnectTimer();
+        scheduled = true;
+        return;
+      }
+      if (scheduled) return;
+      scheduled = true;
+      this.scheduleReconnect(failure);
+    };
+
+    void streamWorkspaceEvents(this.config, {
+      afterSequence: this.state.cursor,
+      signal: ctrl.signal,
+      onStatus: (status, failure) => {
+        if (ctrl.signal.aborted || this.disposed) return;
+        if (status === "open") {
+          const now = Date.now();
+          this.lastActivityAt = now;
+          this.openedAt = now;
+          this.emit({ ...this.state, status: "open", failure: null });
+          this.syncStallWatchdog();
+          return;
+        }
+        if (status === "closed") {
+          batcher.flush();
+          this.clearStallTimer();
+          this.emit({ ...this.state, status: "closed", failure: null });
+          scheduleOnce(null);
+          return;
+        }
+        if (status === "error") {
+          batcher.flush();
+          this.clearStallTimer();
+          const nextFailure = failure ?? this.state.failure;
+          this.emit({ ...this.state, status: "error", failure: nextFailure });
+          scheduleOnce(nextFailure);
+          return;
+        }
+        if (status === "connecting" && this.state.status === "reconnecting") return;
+        this.emit({ ...this.state, status, failure: failure ?? this.state.failure });
+      },
+      onFrame: (frame) => {
+        if (ctrl.signal.aborted || this.disposed) return;
+        this.lastActivityAt = Date.now();
+        this.consecutiveFailures = 0;
+        batcher.push(frame);
+      },
+      onFailure: (failure) => {
+        if (ctrl.signal.aborted || this.disposed) return;
+        batcher.flush();
+        this.clearStallTimer();
+        this.emit({ ...this.state, status: "error", failure });
+        scheduleOnce(failure);
+      },
+    }).catch((err) => {
+      if (ctrl.signal.aborted || this.disposed) return;
+      batcher.flush();
+      this.clearStallTimer();
+      const failure = toApiFailure(err, true);
+      this.emit({ ...this.state, status: "error", failure });
+      scheduleOnce(failure);
+    });
+  }
+}
+
+const sharedStreams = new Map<string, SharedStreamChannel>();
+
+function streamChannelKey(config: ClientConfig): string | null {
+  if (!config.workspaceId || !config.token) return null;
+  return `${normalizeBaseUrl(config.baseUrl ?? "")}\0${config.token}\0${config.workspaceId}`;
+}
+
+function getOrCreateChannel(key: string, config: ClientConfig): SharedStreamChannel {
+  const existing = sharedStreams.get(key);
+  if (existing) return existing;
+  const normalized: ClientConfig = {
+    baseUrl: normalizeBaseUrl(config.baseUrl ?? ""),
+    workspaceId: config.workspaceId,
+    token: config.token,
+  };
+  const created = new SharedStreamChannel(key, normalized);
+  sharedStreams.set(key, created);
+  return created;
+}
+
+/** Disposes all active shared workspace event stream channels (used in tests). */
+export function resetSharedEventStreams(): void {
+  for (const ch of sharedStreams.values()) ch.dispose();
+  sharedStreams.clear();
 }
 
 export const normalizeBaseUrl = (v: string) => v.trim().replace(/\/+$/, "");
 export const saveRuntimeConfig = (o: ConnectionOverride) => lsSet(OVERRIDE_KEY, JSON.stringify(o));
 export const clearRuntimeConfig = () => lsSet(OVERRIDE_KEY, null);
 export const isSameOriginTarget = (url: string, origin = window.location.origin) => { try { return new URL(url || origin, origin).origin === origin; } catch { return false; } };
-export function useMeta(config: ClientConfig) { const s = useResource<Meta>(`meta|${config.baseUrl}`, (sig) => fetchMeta(config, sig), true, { minVisible: false, networkAware: true }); return { meta: s.failure ? null : s.data, loading: s.loading, failure: s.failure, reload: s.reload }; }
+export function useMeta(config: ClientConfig, enabled = true) { const s = useResource<Meta>(`meta|${config.baseUrl}`, (sig) => fetchMeta(config, sig), enabled, { minVisible: false, networkAware: true }); return { meta: s.failure ? null : s.data, loading: s.loading, failure: s.failure, reload: s.reload }; }
 
 export function useEventStream(config: ClientConfig, enabled = true, options: { stallTimeoutMs?: number | null; trackHeartbeat?: boolean } = {}) {
-  const [state, dispatch] = useReducer(reducer, INIT), [retryToken, setRetryToken] = useState(0);
-  const rt = useRef({ cursor: 0, lastAt: Date.now(), abort: null as (() => void) | null, trackHb: options.trackHeartbeat === true });
-  rt.current.cursor = state.cursor; rt.current.trackHb = options.trackHeartbeat === true; const stallMs = options.stallTimeoutMs ?? null;
+  const channelKey = enabled ? streamChannelKey(config) : null;
+  const stallMs = options.stallTimeoutMs ?? null;
+  const trackHb = options.trackHeartbeat === true;
+
+  const [snapshot, setSnapshot] = useState<{ key: string | null; state: StreamState }>(() => ({
+    key: channelKey,
+    state: channelKey ? (sharedStreams.get(channelKey)?.state ?? INIT) : INIT,
+  }));
+  const channelRef = useRef<SharedStreamChannel | null>(null);
+  const subRef = useRef<StreamSubscriber | null>(null);
+
   useEffect(() => {
-    if (!enabled || !config.workspaceId || !config.token) return;
-    const ctrl = new AbortController(), batcher = createSseBatcher<StreamFrame>((frames) => { if (!ctrl.signal.aborted) dispatch({ type: "frames", frames, trackHb: rt.current.trackHb }); });
-    rt.current.abort = () => { batcher.cancel(); ctrl.abort(); }; rt.current.lastAt = Date.now(); dispatch({ type: "connect" });
-    void streamWorkspaceEvents(config, {
-      afterSequence: rt.current.cursor, signal: ctrl.signal,
-      onStatus: (status, failure) => { if (!ctrl.signal.aborted) { if (status === "open") rt.current.lastAt = Date.now(); else batcher.flush(); dispatch({ type: "status", status, failure }); } },
-      onFrame: (frame) => { if (!ctrl.signal.aborted) { rt.current.lastAt = Date.now(); batcher.push(frame); } },
-      onFailure: (failure) => { if (!ctrl.signal.aborted) { batcher.flush(); dispatch({ type: "offline", failure }); } },
-    }).catch((err) => { if (!ctrl.signal.aborted) { batcher.flush(); dispatch({ type: "offline", failure: toApiFailure(err, true) }); } });
-    return () => { batcher.cancel(); ctrl.abort(); rt.current.abort = null; };
-  }, [config.baseUrl, config.workspaceId, config.token, enabled, retryToken]);
-  useEffect(() => { if (enabled && (state.status === "error" || state.status === "closed")) { const t = window.setTimeout(() => setRetryToken((v) => v + 1), 2000); return () => window.clearTimeout(t); } }, [state.status, enabled]);
-  useEffect(() => { if (enabled && stallMs && stallMs > 0 && state.status === "open") { const t = window.setInterval(() => { if (Date.now() - rt.current.lastAt >= stallMs) { rt.current.abort?.(); dispatch({ type: "stalled" }); } }, Math.max(500, Math.min(5000, Math.floor(stallMs / 3)))); return () => window.clearInterval(t); } }, [enabled, stallMs, state.status]);
-  const retry = useCallback(() => setRetryToken((v) => v + 1), []);
-  return useMemo(() => ({ ...state, retry }), [state, retry]);
+    if (!channelKey) {
+      channelRef.current = null;
+      subRef.current = null;
+      setSnapshot((cur) => (cur.key === null && cur.state === INIT ? cur : { key: null, state: INIT }));
+      return;
+    }
+    const channel = getOrCreateChannel(channelKey, config);
+    const sub: StreamSubscriber = {
+      listener: (next) => setSnapshot({ key: channelKey, state: next }),
+      stallTimeoutMs: stallMs,
+      trackHeartbeat: trackHb,
+    };
+    channelRef.current = channel;
+    subRef.current = sub;
+    const unsubscribe = channel.subscribe(sub);
+    return () => {
+      unsubscribe();
+      if (channelRef.current === channel) channelRef.current = null;
+      if (subRef.current === sub) subRef.current = null;
+    };
+  }, [channelKey]);
+
+  useEffect(() => {
+    if (channelRef.current && subRef.current) {
+      channelRef.current.updateSubscriber(subRef.current, { stallTimeoutMs: stallMs, trackHeartbeat: trackHb });
+    }
+  }, [stallMs, trackHb]);
+
+  const retry = useCallback(() => {
+    channelRef.current?.retry();
+  }, []);
+
+  // Avoid exposing a prior workspace's cursor or events during the render frame of a workspace/account switch.
+  const activeState = snapshot.key === channelKey ? snapshot.state : (channelKey ? (sharedStreams.get(channelKey)?.state ?? INIT) : INIT);
+  return useMemo(() => ({ ...activeState, retry }), [activeState, retry]);
 }
 
 export function useControlPlane(enabled = true) {

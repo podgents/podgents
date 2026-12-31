@@ -14,11 +14,15 @@ import { agentWho } from "@/lib/agentIdentity";
 import { formatTokens, usageShares, usageTotal } from "@/lib/conversationFormat";
 import type { ParticipantKind, Run, Topic, TopicDecision, TopicMode, TopicStatus, TopicVisibility } from "@/lib/conversation";
 import type { MessageAttachment } from "@/lib/conversation";
+import type { DirectModelConfig, DirectModelInput, Machine, ModelService } from "@/lib/catalog";
 import type { ClientConfig } from "@/lib/api";
 import type { TopicDecisionsState } from "@/hooks/useTopicDecisions";
 import type { TopicResourcesState } from "@/hooks/useTopicResources";
 import { cn } from "@/lib/cn";
 import type { TopicRunHistory as RunHistoryState } from "@/hooks/useTopicRunHistory";
+import { DirectModelAvatar } from "./DirectModelAvatar";
+import { DirectModelToolbarControl } from "./DirectModelToolbarControl";
+import { draftFromTopicDirectModel, toDirectModelInput } from "./directModelResolve";
 import { TopicChanges } from "./TopicChanges";
 import { TopicDecisions } from "./TopicDecisions";
 import { TopicRunHistory } from "./TopicRunHistory";
@@ -71,6 +75,10 @@ export interface TopicDetailProps {
   onVisibilityChange?: (visibility: TopicVisibility) => void;
   onModeChange?: (mode: TopicMode) => void;
   onProjectChange?: (projectId: string) => void;
+  directModels?: DirectModelConfig | null;
+  machines?: Machine[];
+  modelService?: ModelService | null;
+  onDirectModelChange?: (directModel: DirectModelInput) => Promise<void> | void;
   onOpenSubtopic: (topicId: string) => void;
   onInvite: () => void;
   onConclusion: () => void;
@@ -116,6 +124,10 @@ export function TopicDetail({
   onVisibilityChange,
   onModeChange,
   onProjectChange,
+  directModels = null,
+  machines = [],
+  modelService = null,
+  onDirectModelChange,
   onOpenSubtopic,
   onInvite,
   onConclusion,
@@ -141,6 +153,11 @@ export function TopicDetail({
   const shares = usageShares([usage.cacheRead, Math.max(usage.input - usage.cacheRead, 0), usage.output]);
   // In-place editing: false is a known denial; undefined is unknown, stays clickable and is decided by the server.
   const canEdit = canManage !== false;
+  const directModelDraft = useMemo(
+    () => (topic.direct_model ? draftFromTopicDirectModel(topic.direct_model, directModels) : null),
+    [topic.direct_model, directModels],
+  );
+  const localDirectModel = topic.direct_model?.runtime_kind === "local";
 
   return (
     <aside data-slot="topic-detail" className={cn("detail", className)} aria-label={t("chat.detail")}>
@@ -209,7 +226,7 @@ export function TopicDetail({
                     ),
                   )}
                   <MenuSeparator />
-                  {topic.owner.kind === "agent" ? (
+                  {topic.owner.kind === "agent" && !owner.isDirectModel ? (
                     <MenuItem
                       icon={<ArrowUpRight className="ic" aria-hidden="true" />}
                       onSelect={() => {
@@ -233,18 +250,51 @@ export function TopicDetail({
                 </>
               )}
             </Menu>
-          ) : topic.owner.kind === "agent" ? (
+          ) : topic.owner.kind === "agent" && !owner.isDirectModel ? (
             <EntityLink kind="agent" id={owner.id} name={owner.name} variant="plain" className="detail-chip hover:border-brand-400/50">
               <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
               <span className="truncate">{owner.name}</span>
             </EntityLink>
           ) : (
             <span className="detail-chip">
-              <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
+              {owner.isDirectModel ? (
+                <DirectModelAvatar tool={owner.directModelTool} name={owner.name} size={20} />
+              ) : (
+                <PersonAvatar kind={topic.owner.kind} id={owner.id} name={owner.name} avatar={ownerAvatar} size={20} />
+              )}
               <span className="truncate">{owner.name}</span>
             </span>
           )}
         </div>
+
+        {topic.direct_model ? (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            {canEdit && onDirectModelChange ? (
+              <DirectModelToolbarControl
+                variant="detail"
+                allowClear={false}
+                allowLocalRuntime={topic.visibility === "private"}
+                config={directModels}
+                machines={machines}
+                modelService={modelService}
+                currentUserId={topic.created_by}
+                value={directModelDraft}
+                onCommit={async (next) => {
+                  const payload = toDirectModelInput(next);
+                  if (payload) await onDirectModelChange(payload);
+                }}
+              />
+            ) : (
+              <span className="detail-chip max-w-full">
+                <DirectModelAvatar tool={topic.direct_model.tool} name={topic.direct_model.label} size={18} />
+                <span className="truncate">{topic.direct_model.label}</span>
+                {topic.direct_model.thinking_level ? (
+                  <span className="flex-none font-mono text-micro text-ink-3">{topic.direct_model.thinking_level}</span>
+                ) : null}
+              </span>
+            )}
+          </div>
+        ) : null}
 
         <div className="detail-meta">
           {projectName || projects ? (
@@ -325,7 +375,7 @@ export function TopicDetail({
               <ShieldCheck className="meta-ic" aria-hidden="true" />
               <span>{t("detail.privateSame")}</span>
             </span>
-          ) : canEdit && onVisibilityChange ? (
+          ) : canEdit && onVisibilityChange && !localDirectModel ? (
             <Menu
               align="start"
               trigger={({ open }) => (
@@ -461,7 +511,9 @@ export function TopicDetail({
                   : t("detail.role.member");
             const body = (
               <>
-                {entry.kind === "agent" && entry.who ? (
+                {entry.isDirectModel ? (
+                  <DirectModelAvatar tool={entry.directModelTool} name={entry.name} size={20} className="ppl-ava" />
+                ) : entry.kind === "agent" && entry.who ? (
                   <AgentAvatar who={entry.who} avatar={entry.avatar} size={20} name={entry.name} className="ppl-ava" />
                 ) : (
                   <UserAvatar name={entry.name} avatar={entry.avatar} size={20} className="ppl-ava" />
@@ -471,7 +523,7 @@ export function TopicDetail({
                 <span className="sr-only">{roleName}</span>
               </>
             );
-            if (entry.kind === "agent") {
+            if (entry.kind === "agent" && !entry.isDirectModel) {
               return (
                 <EntityLink
                   key={`${participant.kind}:${participant.id}`}

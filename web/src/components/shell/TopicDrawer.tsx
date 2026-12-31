@@ -13,7 +13,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
-import { useAgents, useMachines, useProjects, useWorkGroups } from "@/hooks/useCatalog";
+import { useAgents, useDirectModels, useMachines, useModelService, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { useMembers } from "@/hooks/useMembers";
 import { cn } from "@/lib/cn";
@@ -153,6 +153,9 @@ function TopicDrawerContent({
   });
   const agentsState = useAgents(config, authenticated);
   const machinesState = useMachines(config);
+  const directModelsState = useDirectModels(config, authenticated);
+  const canReadModelService = Boolean(session && (session.can("agent.manage.own") || session.can("agent.manage.all")));
+  const modelServiceState = useModelService(config, authenticated && canReadModelService);
   const groupsState = useWorkGroups(config, authenticated);
   const projectsState = useProjects(config);
   const archivedProjectsState = useProjects(config, true);
@@ -238,6 +241,9 @@ function TopicDrawerContent({
         agents={agents}
         members={members}
         machines={machines}
+        directModels={directModelsState.data ?? null}
+        directModelsLoading={directModelsState.loading}
+        modelService={modelServiceState.data ?? null}
         groups={groups}
         projects={projects}
         projectName={(id) => projectNames.get(id)}

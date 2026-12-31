@@ -2,7 +2,6 @@ package topic
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -12,16 +11,6 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
-
-// ListMessagesFilter narrows topic message reads by sequence bounds and optional substring query.
-type ListMessagesFilter struct {
-	AfterSequence int64
-	ToSequence    int64
-	Query         string
-	Limit         int
-}
-
-const maxMessageQueryRunes = 200
 
 // resumeStatusTx reactivates a done or awaiting_feedback topic when a human posts again.
 func (s *Service) resumeStatusTx(ctx context.Context, tx pgx.Tx, topic topicRow, queued bool) error {
@@ -71,12 +60,16 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 		if err := s.validateMentions(ctx, tx, topic, in.Mentions); err != nil {
 			return txOut{}, err
 		}
+		quoteLoc, err := s.resolveQuoteTargetTx(ctx, tx, topic, in.ReplyToMessageID)
+		if err != nil {
+			return txOut{}, err
+		}
 		draft := topic.ParentTopicID != "" && topic.StartedAt == nil
 		result, err := s.startMessageTx(ctx, tx, &topic, messageDraft{
 			AuthorKind: authorKind(actor), AuthorID: actor.ID, CausedBy: actorUserID,
 			BodyFormat: in.BodyFormat, Body: in.Body, Blocks: in.Blocks,
 			Mentions: in.Mentions, AttachmentIDs: in.AttachmentIDs, BodyRefs: in.BodyRefs,
-			Meta: in.Meta, ClientMessageID: in.ClientMessageID, Trigger: !draft && in.ParkGate == nil, Draft: draft, RunID: actor.RunID,
+			Meta: applyQuoteMeta(in.Meta, quoteLoc), ClientMessageID: in.ClientMessageID, Trigger: !draft && in.ParkGate == nil, Draft: draft, RunID: actor.RunID,
 		})
 		if err != nil {
 			return txOut{}, err
@@ -123,64 +116,6 @@ func (s *Service) PostMessage(ctx context.Context, workspaceID, topicID string, 
 		}
 	}
 	return committed.result.Message, nil
-}
-
-// ListMessages reads messages by topic sequence.
-func (s *Service) ListMessages(ctx context.Context, workspaceID, topicID, viewerID string,
-	after int64, limit int) (MessageList, error) {
-	return s.ListMessagesFiltered(ctx, workspaceID, topicID, viewerID, ListMessagesFilter{
-		AfterSequence: after,
-		Limit:         limit,
-	})
-}
-
-// ListMessagesFiltered reads messages by topic sequence with optional upper bound and substring filter.
-func (s *Service) ListMessagesFiltered(ctx context.Context, workspaceID, topicID, viewerID string,
-	filter ListMessagesFilter) (MessageList, error) {
-	topic, err := s.loadTopic(ctx, s.pool, workspaceID, topicID, false)
-	if err != nil {
-		return MessageList{}, err
-	}
-	if err := s.authorizeVisible(ctx, s.pool, topic, viewerID); err != nil {
-		return MessageList{}, err
-	}
-	after := max(filter.AfterSequence, int64(0))
-	limit := sqlkit.ClampLimit(filter.Limit, 50, 200)
-	if filter.ToSequence > 0 && after >= filter.ToSequence {
-		return MessageList{Items: []Message{}, After: after}, nil
-	}
-	queryText := strings.TrimSpace(filter.Query)
-	if runes := []rune(queryText); len(runes) > maxMessageQueryRunes {
-		queryText = string(runes[:maxMessageQueryRunes])
-	}
-
-	w := sqlkit.NewWhere().
-		AndEq("m.workspace_id", workspaceID).
-		AndEq("m.topic_id", topicID).
-		And("m.sequence > ?", after).
-		And("m.withdrawn_at IS NULL")
-	if filter.ToSequence > 0 {
-		w.And("m.sequence <= ?", filter.ToSequence)
-	}
-	if queryText != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(queryText)
-		w.And(`m.body ILIKE ? ESCAPE '\'`, "%"+escaped+"%")
-	}
-	limitArg := w.AddArg(limit + 1)
-	sqlText := `SELECT ` + messageColumns + ` FROM topic_messages m ` + w.Clause() + ` ORDER BY m.sequence LIMIT ` + limitArg
-	items, err := sqlkit.QueryAllCap(ctx, s.pool, limit+1, sqlText, scanMessage, w.Args()...)
-	if err != nil {
-		return MessageList{}, mapDBErr(err, v1.ErrUnavailable)
-	}
-	page, hasMore := sqlkit.TrimPage(items, limit)
-	if err := s.hydrateMessages(ctx, s.pool, workspaceID, page); err != nil {
-		return MessageList{}, err
-	}
-	result := MessageList{Items: page, After: after, HasMore: hasMore}
-	if len(page) > 0 {
-		result.After = page[len(page)-1].Sequence
-	}
-	return result, nil
 }
 
 // PendingTargetAgentsForMessage returns agent IDs with pending work items triggered by messageID.
@@ -232,7 +167,7 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 		if err := s.ensureMessageUnreadTx(ctx, tx, workspaceID, topicID, msg); err != nil {
 			return txOut{}, err
 		}
-		now := s.now().UTC()
+		now := s.now().UTC().Truncate(time.Microsecond)
 		batch := &pgx.Batch{}
 		batch.Queue(`
 			UPDATE topic_work_items SET state = 'cancelled', completed_at = $3
@@ -272,22 +207,18 @@ func (s *Service) WithdrawMessage(ctx context.Context, workspaceID, topicID, mes
 }
 
 func (s *Service) loadMessageForWithdrawTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID, messageID, actorUserID string) (Message, bool, error) {
-	var (
-		withdrawnAt *time.Time
-		withdrawnBy string
-		msg         Message
-		rawMentions []string
-		rawMeta     []byte
-		rawBlocks   []byte
-	)
+	// Return only receipt metadata, including on repeated withdrawals by the author.
+	msg := Message{Mentions: []string{}, Attachments: []Attachment{}}
+	var dedupeKey string
 	err := tx.QueryRow(ctx, `
-		SELECT `+messageColumns+`, m.withdrawn_at, coalesce(m.withdrawn_by::text, '')
-		FROM topic_messages m
-		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.id = $3
+		SELECT id::text, topic_id::text, coalesce(round_id::text, ''), sequence,
+		       author_kind, author_id, coalesce(caused_by::text, ''), body_format, state,
+		       created_at, withdrawn_at, coalesce(withdrawn_by::text, ''), coalesce(dedupe_key, '')
+		FROM topic_messages
+		WHERE workspace_id = $1 AND topic_id = $2 AND id = $3
 		FOR UPDATE`, workspaceID, topicID, messageID).Scan(
 		&msg.ID, &msg.TopicID, &msg.RoundID, &msg.Sequence, &msg.AuthorKind,
-		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.Body, &rawMentions, &msg.State,
-		&rawMeta, &rawBlocks, &msg.CreatedAt, &withdrawnAt, &withdrawnBy,
+		&msg.AuthorID, &msg.CausedBy, &msg.BodyFormat, &msg.State, &msg.CreatedAt, &msg.WithdrawnAt, &msg.WithdrawnBy, &dedupeKey,
 	)
 	if sqlkit.IsNotFound(err) {
 		return Message{}, false, v1.NewAPIError(v1.ErrNotFound, nil)
@@ -295,29 +226,18 @@ func (s *Service) loadMessageForWithdrawTx(ctx context.Context, tx pgx.Tx, works
 	if err != nil {
 		return Message{}, false, v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	msg.CreatedAt = msg.CreatedAt.UTC()
-	msg.Mentions = rawMentions
-	if msg.Mentions == nil {
-		msg.Mentions = []string{}
-	}
-	msg.Meta = sqlkit.UnmarshalJSONOr[map[string]any](rawMeta, nil)
-	if len(rawBlocks) > 0 {
-		var blocks []MessageBlock
-		if json.Unmarshal(rawBlocks, &blocks) == nil && len(blocks) > 0 {
-			msg.Blocks = blocks
-		}
-	}
-	msg.Attachments = []Attachment{}
 	if msg.AuthorKind != "user" || msg.AuthorID != actorUserID {
 		return Message{}, false, v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "not_message_author"})
 	}
-	if withdrawnAt != nil {
-		utc := withdrawnAt.UTC()
-		msg.WithdrawnAt = &utc
-		msg.WithdrawnBy = withdrawnBy
-		return msg, true, nil
+	if id, ok := strings.CutPrefix(dedupeKey, clientMessageKeyPrefix(msg.AuthorKind, actorUserID)); ok {
+		msg.ClientMessageID = id
 	}
-	return msg, false, nil
+	msg.CreatedAt = msg.CreatedAt.UTC()
+	if msg.WithdrawnAt != nil {
+		utc := msg.WithdrawnAt.UTC()
+		msg.WithdrawnAt = &utc
+	}
+	return msg, msg.WithdrawnAt != nil, nil
 }
 
 func (s *Service) ensureMessageUnreadTx(ctx context.Context, tx pgx.Tx, workspaceID, topicID string, msg Message) error {
@@ -366,11 +286,11 @@ func (s *Service) ensureMessageUnreadTx(ctx context.Context, tx pgx.Tx, workspac
 }
 
 // RunReply returns the newest non-failure agent message posted with runID's credential.
-func (s *Service) RunReply(ctx context.Context, workspaceID, topicID, runID string) (Message, bool, error) {
+func (s *Service) RunReply(ctx context.Context, q sqlkit.Querier, workspaceID, topicID, runID string) (Message, bool, error) {
 	if strings.TrimSpace(runID) == "" {
 		return Message{}, false, nil
 	}
-	item, err := scanMessage(s.pool.QueryRow(ctx, `SELECT `+messageColumns+`
+	item, err := scanMessage(q.QueryRow(ctx, `SELECT `+messageColumns+`
 		FROM topic_messages m
 		WHERE m.workspace_id = $1 AND m.topic_id = $2 AND m.author_kind = 'agent'
 		  AND m.meta->>'run_id' = $3

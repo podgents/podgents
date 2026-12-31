@@ -115,6 +115,9 @@ func hashTopicState(topic topicPromptRow, participants []promptParticipant, repo
 			rule.Then.Action, strings.Join(rule.Then.AgentIDs, ","))
 	}
 	b.WriteString("repos=" + strings.TrimSpace(reposBlock) + "\n")
+	if strings.TrimSpace(topic.ProjectContext) != "" {
+		b.WriteString("project=" + strings.TrimSpace(topic.ProjectContext) + "\n")
+	}
 	for _, p := range participants {
 		fmt.Fprintf(&b, "member=%s|%s|%t|%s|%s|%s\n",
 			p.Kind, p.ID, p.IsBot, p.Role, p.Name, roleLine(p.Description))

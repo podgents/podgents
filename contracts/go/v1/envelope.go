@@ -44,6 +44,9 @@ type Subject struct {
 	AppID        string `json:"app_id,omitempty"`
 	AppVersionID string `json:"app_version_id,omitempty"`
 	BuildID      string `json:"build_id,omitempty"`
+	// Projects and project tasks.
+	ProjectID string `json:"project_id,omitempty"`
+	TaskID    string `json:"task_id,omitempty"`
 }
 
 // Causality fixes the event causal chain: trace_id spans one external request, correlation_id groups
@@ -185,6 +188,10 @@ func valueOfSubject(s Subject, field string) string {
 		return s.AppVersionID
 	case "build_id":
 		return s.BuildID
+	case "project_id":
+		return s.ProjectID
+	case "task_id":
+		return s.TaskID
 	}
 	return ""
 }

@@ -13,7 +13,7 @@ import { TopicConversationPane } from "@/components/topics/TopicConversationPane
 import { RailSplitter, useRailWidth } from "@/components/topics/RailSplitter";
 import { readTopicLayout, writeTopicLayout, type TopicLayoutMode } from "@/lib/topicLayout";
 import { useTopicList } from "@/hooks/useConversation";
-import { useAgents, useMachines, useProjects, useWorkGroups } from "@/hooks/useCatalog";
+import { useAgents, useDirectModels, useMachines, useModelService, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useApps } from "@/hooks/useDelivery";
 import { useMembers } from "@/hooks/useMembers";
 import { useI18n } from "@/lib/i18n";
@@ -96,6 +96,9 @@ export function ConversationPage({
   const topicList = useTopicList(session.config, stream.events, stream.cursor, { running: topicFilters.runningOnly });
   const agentsState = useAgents(session.config);
   const machinesState = useMachines(session.config);
+  const directModelsState = useDirectModels(session.config);
+  const canReadModelService = session.can("agent.manage.own") || session.can("agent.manage.all");
+  const modelServiceState = useModelService(session.config, canReadModelService);
   const groupsState = useWorkGroups(session.config);
   const projectsState = useProjects(session.config);
   // Archived projects still name the topics and apps that reference them.
@@ -329,6 +332,9 @@ export function ConversationPage({
           agents={agentsState.data ?? []}
           members={members}
           machines={machinesState.data ?? []}
+          directModels={directModelsState.data ?? null}
+          directModelsLoading={directModelsState.loading}
+          modelService={modelServiceState.data ?? null}
           groups={groupsState.data ?? []}
           projects={projectsState.data ?? []}
           projectName={projectName}
@@ -398,6 +404,9 @@ export function ConversationPage({
         agents={agentsState.data ?? []}
         members={members}
         machines={machinesState.data ?? []}
+        directModels={directModelsState.data ?? null}
+        directModelsLoading={directModelsState.loading}
+        modelService={modelServiceState.data ?? null}
         groups={groupsState.data ?? []}
         projects={projectsState.data ?? []}
         projectName={projectName}

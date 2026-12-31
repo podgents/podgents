@@ -51,6 +51,9 @@ const (
 	RuntimeKindMachine  = "machine"
 	RuntimeKindOfficial = "official"
 	RuntimeKindLocal    = "local"
+
+	KindStandard    = "standard"
+	KindDirectModel = "direct_model"
 )
 
 // Agent is the externally visible agent configuration. Sensitive variables expose only
@@ -230,7 +233,7 @@ type OfficialRuntime interface {
 // ModelService reads the workspace model endpoint.
 type ModelService interface {
 	Get(ctx context.Context, workspaceID string) (modelcfg.View, error)
-	Resolve(ctx context.Context, workspaceID string) (modelcfg.Resolved, error)
+	Resolve(ctx context.Context, q sqlkit.Querier, workspaceID string) (modelcfg.Resolved, error)
 }
 
 // Service is the single entry point for agent configuration and one-time elevation.
@@ -332,6 +335,7 @@ type variableEntry struct {
 type agentRow struct {
 	ID            string
 	WorkspaceID   string
+	Kind          string
 	Name          string
 	Description   string
 	RuntimeKind   string

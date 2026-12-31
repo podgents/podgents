@@ -243,6 +243,31 @@ func TestBotIdentityInPrefixAndRoster(t *testing.T) {
 	}
 }
 
+func TestDirectModelIdentityInPrefixAndRoster(t *testing.T) {
+	prefix := buildPrefixFor(&agent.Execution{
+		Kind: agent.KindDirectModel,
+		Name: "Claude Opus 4.6",
+		Tool: "claude-code",
+	}, 8000, false)
+	if !strings.Contains(prefix, "直接与用户对话（当前模型：Claude Opus 4.6）") {
+		t.Fatalf("direct-model prefix missing direct chat header:\n%s", prefix)
+	}
+	if strings.Contains(prefix, "## 角色") {
+		t.Fatalf("direct-model prefix without role prompt should omit role header:\n%s", prefix)
+	}
+	roster := participantRoster([]promptParticipant{
+		{Kind: "user", ID: "user-1", Name: "Alice", Role: "owner"},
+		{Kind: "agent", ID: "agent-1", Name: "Claude Opus 4.6", Role: "member", IsDirectModel: true},
+	}, "Claude Opus 4.6", "agent-1")
+	if !strings.Contains(roster, "- Claude Opus 4.6（模型，你）") {
+		t.Fatalf("direct-model roster label mismatch:\n%s", roster)
+	}
+	guideline := respondingGuidelines("free", "direct", 1)
+	if !strings.Contains(guideline, "对方正在直接与你对话") {
+		t.Fatalf("direct trigger guideline mismatch:\n%s", guideline)
+	}
+}
+
 // Role descriptions stay on one line to keep the roster readable.
 func TestParticipantRoleLineStaysOneLine(t *testing.T) {
 	participants := []promptParticipant{
@@ -734,10 +759,23 @@ func TestBotPromptMemoryBudgetDisplay(t *testing.T) {
 		MemoryBytes:   len(content),
 		MemoryMax:     defaultBotMemoryMaxBytes,
 	}
-	section := renderBotPromptSection("agent-1", "bot_home", ctx)
+	section := renderBotPromptSection("agent-1", "topic-home", "bot_home", ctx)
 	wantMeta := "已用 12000 / 32768 字节，剩余 20768 字节"
 	if !strings.Contains(section, wantMeta) {
 		t.Fatalf("renderBotPromptSection missing %q:\n%s", wantMeta, section)
+	}
+	if !strings.Contains(section, "agent-browser --session bot-agent1") {
+		t.Fatalf("bot_home section should keep bot browser session:\n%s", section)
+	}
+
+	leadSection := renderBotPromptSection("a9eba0c2-08f3-443a-aed5-eaf671efe03b", "394662f9-ca22-4691-a1b1-084c61d5634e", "project_lead", ctx)
+	if !strings.Contains(leadSection, "agent-browser --session topic-394662f9-a9eba0c2") ||
+		!strings.Contains(leadSection, "--session topic-394662f9-a9eba0c2") {
+		t.Fatalf("project_lead section must use topic-scoped browser session:\n%s", leadSection)
+	}
+	taskSection := renderBotPromptSection("a9eba0c2-08f3-443a-aed5-eaf671efe03b", "11223344-ca22-4691-a1b1-084c61d5634e", "project_task", ctx)
+	if !strings.Contains(taskSection, "agent-browser --session topic-11223344-a9eba0c2") {
+		t.Fatalf("project_task section must use topic-scoped browser session:\n%s", taskSection)
 	}
 
 	var delta strings.Builder
@@ -765,6 +803,23 @@ func TestFormatPendingInputIncludesBlockSummary(t *testing.T) {
 	plain := formatPendingInput("11111111-2222-3333-4444-555555555555", "markdown", "hello", nil)
 	if !strings.HasSuffix(plain, "\nhello") {
 		t.Fatalf("plain pending input unexpected format: %q", plain)
+	}
+
+	replied := formatPendingInputWithReply("11111111-2222-3333-4444-555555555555", "markdown", "Agreed", nil, 4)
+	if !strings.Contains(replied, "回复 #4") {
+		t.Fatalf("replied pending input missing reply tag: %q", replied)
+	}
+
+	quotedLine := messageLine(promptSource{
+		Sequence:        9,
+		AuthorKind:      "user",
+		AuthorID:        "u1",
+		Body:            "Looks good",
+		ReplyToSequence: 3,
+		CreatedAt:       time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC),
+	}, map[string]string{"user:u1": "Alice"})
+	if !strings.Contains(quotedLine, "Alice（回复 #3）：Looks good") {
+		t.Fatalf("messageLine with reply = %q", quotedLine)
 	}
 }
 

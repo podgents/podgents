@@ -18,20 +18,27 @@ const configColumns = `version, name, runtime_kind, visibility, machine_id::text
 	mcp_servers, variables, created_by, created_at`
 
 func (s *Service) loadAgent(ctx context.Context, workspaceID, agentID string) (agentRow, error) {
+	return loadAgent(ctx, s.pool, workspaceID, agentID)
+}
+
+func loadAgent(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string) (agentRow, error) {
 	if _, err := uuid.Parse(agentID); err != nil {
 		return agentRow{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
-	row, err := sqlkit.QueryOne(ctx, s.pool, `
-		SELECT id, workspace_id, name, description, runtime_kind, visibility, machine_id::text, tool, enabled, avatar,
+	row, err := sqlkit.QueryOne(ctx, q, `
+		SELECT id, workspace_id, kind, name, description, runtime_kind, visibility, machine_id::text, tool, enabled, avatar,
 		       config_version, created_by, created_at, updated_at, archived_at
 		FROM agents
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		func(sc sqlkit.Scanner) (agentRow, error) {
 			var r agentRow
-			if err := sc.Scan(&r.ID, &r.WorkspaceID, &r.Name, &r.Description, &r.RuntimeKind, &r.Visibility,
+			if err := sc.Scan(&r.ID, &r.WorkspaceID, &r.Kind, &r.Name, &r.Description, &r.RuntimeKind, &r.Visibility,
 				&r.MachineID, &r.Tool, &r.Enabled, &r.Avatar, &r.ConfigVersion, &r.CreatedBy,
 				&r.CreatedAt, &r.UpdatedAt, &r.ArchivedAt); err != nil {
 				return agentRow{}, err
+			}
+			if r.Kind == "" {
+				r.Kind = KindStandard
 			}
 			r.CreatedAt = r.CreatedAt.UTC()
 			r.UpdatedAt = r.UpdatedAt.UTC()
@@ -42,6 +49,17 @@ func (s *Service) loadAgent(ctx context.Context, workspaceID, agentID string) (a
 			return agentRow{}, v1.NewAPIError(v1.ErrNotFound, nil)
 		}
 		return agentRow{}, v1.NewAPIError(v1.ErrUnavailable, nil)
+	}
+	return row, nil
+}
+
+func (s *Service) loadStandardAgent(ctx context.Context, workspaceID, agentID string) (agentRow, error) {
+	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	if err != nil {
+		return agentRow{}, err
+	}
+	if row.Kind != KindStandard {
+		return agentRow{}, v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	return row, nil
 }
@@ -153,7 +171,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, manage
 		       c.skills, c.runtime_skills, c.mcp_servers, c.variables
 		FROM agents a
 		JOIN agent_config_versions c ON c.agent_id = a.id AND c.version = a.config_version
-		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL
+		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL AND a.kind = 'standard'
 		  AND (a.visibility = 'public' OR a.created_by = $2 OR $3)
 		  AND (a.archived_at IS NOT NULL) = $4
 		ORDER BY a.updated_at DESC, a.id`,
@@ -213,7 +231,7 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, manage
 func (s *Service) CountArchived(ctx context.Context, workspaceID, viewerID string, managesAny bool) (int, error) {
 	total, err := sqlkit.QueryScalar[int](ctx, s.pool, `
 		SELECT count(*) FROM agents a
-		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL AND a.archived_at IS NOT NULL
+		WHERE a.workspace_id = $1 AND a.deleted_at IS NULL AND a.kind = 'standard' AND a.archived_at IS NOT NULL
 		  AND (a.visibility = 'public' OR a.created_by = $2 OR $3)`, workspaceID, viewerID, managesAny)
 	if err != nil {
 		return 0, v1.NewAPIError(v1.ErrUnavailable, nil)
@@ -223,7 +241,7 @@ func (s *Service) CountArchived(ctx context.Context, workspaceID, viewerID strin
 
 // Get returns a single agent; invisible agents are treated as not found so private configs do not leak.
 func (s *Service) Get(ctx context.Context, workspaceID, agentID, viewerID string, managesAny bool) (Agent, error) {
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	row, err := s.loadStandardAgent(ctx, workspaceID, agentID)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -315,7 +333,8 @@ func (s *Service) liveNameTaken(ctx context.Context, q sqlkit.Querier, workspace
 	w := sqlkit.NewWhere().
 		AndEq("workspace_id", workspaceID).
 		And("deleted_at IS NULL").
-		And("archived_at IS NULL")
+		And("archived_at IS NULL").
+		AndEq("kind", KindStandard)
 	if excludeAgentID != "" {
 		w.And("id <> ?", excludeAgentID)
 	}

@@ -27,14 +27,17 @@ export function trackWindowBounds(window: BrowserWindow, onChange: (bounds: Wind
   let timer: NodeJS.Timeout | null = null;
 
   const capture = () => {
-    if (window.isDestroyed()) return;
+    if (window.isDestroyed() || window.isMinimized() || window.isFullScreen()) return;
     const maximized = window.isMaximized();
     const bounds = maximized ? window.getNormalBounds() : window.getBounds();
     onChange({ ...bounds, maximized });
   };
   const schedule = () => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(capture, 400);
+    timer = setTimeout(() => {
+      timer = null;
+      capture();
+    }, 400);
   };
 
   window.on("resize", schedule);
@@ -42,7 +45,10 @@ export function trackWindowBounds(window: BrowserWindow, onChange: (bounds: Wind
   window.on("maximize", schedule);
   window.on("unmaximize", schedule);
   window.on("close", () => {
-    if (timer) clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     capture();
   });
 }

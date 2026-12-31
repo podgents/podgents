@@ -35,7 +35,7 @@ func (s *Service) SetArchived(ctx context.Context, workspaceID, actorID, agentID
 		var storedArchivedAt *time.Time
 		err := tx.QueryRow(ctx, `
 			SELECT name, archived_at FROM agents
-			WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+			WHERE workspace_id = $1 AND id = $2 AND kind = 'standard' AND deleted_at IS NULL
 			FOR UPDATE`, workspaceID, agentID).Scan(&name, &storedArchivedAt)
 		if err != nil {
 			if sqlkit.IsNotFound(err) {
@@ -130,7 +130,7 @@ func (s *Service) saveWith(ctx context.Context, workspaceID, actorID, agentID st
 				SELECT id, workspace_id, name, description, visibility, machine_id::text, tool, enabled, avatar,
 				       config_version, created_by, created_at, updated_at
 				FROM agents
-				WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
+				WHERE workspace_id = $1 AND id = $2 AND kind = 'standard' AND deleted_at IS NULL
 				FOR UPDATE`, workspaceID, agentID,
 			).Scan(&row.ID, &row.WorkspaceID, &row.Name, &row.Description, &row.Visibility, &row.MachineID, &row.Tool,
 				&row.Enabled, &row.Avatar, &row.ConfigVersion, &row.CreatedBy, &row.CreatedAt, &row.UpdatedAt)

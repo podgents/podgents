@@ -58,6 +58,7 @@ import (
 	runsvc "github.com/podgents/podgents/server/internal/run"
 	"github.com/podgents/podgents/server/internal/shell"
 	"github.com/podgents/podgents/server/internal/skill"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 	"github.com/podgents/podgents/server/internal/sshgw"
 	"github.com/podgents/podgents/server/internal/stats"
 	"github.com/podgents/podgents/server/internal/store"
@@ -394,6 +395,8 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	case <-ctx.Done():
 	}
 
+	server.CloseEventStreams()
+
 	// Close terminal WebSockets before HTTP shutdown so remote shells stop immediately instead of
 	// waiting for the session reaper to notice a missing gateway reader.
 	gateway.CloseConnections()
@@ -404,9 +407,14 @@ func runServe(cfg config.Config, logger *slog.Logger) error {
 	defer shutdownCancel()
 	// Release active workflow leases so a replacement control plane resumes them immediately.
 	wfShutdownCtx, wfShutdownCancel := context.WithTimeout(shutdownCtx, 3*time.Second)
-	services.workflows.Shutdown(wfShutdownCtx)
-	wfShutdownCancel()
+	workflowsStopped := make(chan struct{})
+	go func() {
+		defer close(workflowsStopped)
+		defer wfShutdownCancel()
+		services.workflows.Shutdown(wfShutdownCtx)
+	}()
 	shutdownErr := httpServer.Shutdown(shutdownCtx)
+	<-workflowsStopped
 	if services.publisher != nil {
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if err := services.publisher.Close(pubCtx); err != nil {
@@ -539,6 +547,7 @@ func buildServices(cfg config.Config, store *store.Store, hub *events.Hub, logge
 	// only see topics the caller can see.
 	agentService.SetRunVisibility(topicService.NewRunVisibility(runService))
 	agentService.SetModelService(modelService)
+	topicService.SetDirectModels(modelService, agentService)
 	officialHost := officialruntime.New(store.Pool(), officialruntime.Options{
 		Enabled:         cfg.OfficialRuntime.Enabled,
 		Binary:          cfg.OfficialRuntime.DaemonBinary,
@@ -812,8 +821,8 @@ type botMemoryRecallerAdapter struct {
 	bots *bot.Service
 }
 
-func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, workspaceID, agentID, cue string, limit int) ([]runsvc.BotRecalledMemory, error) {
-	items, err := a.bots.RecallForPrompt(ctx, workspaceID, agentID, cue, limit)
+func (a botMemoryRecallerAdapter) RecallForPrompt(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, cue string, limit int) ([]runsvc.BotRecalledMemory, error) {
+	items, err := a.bots.RecallForPrompt(ctx, q, workspaceID, agentID, cue, limit)
 	if err != nil {
 		return nil, err
 	}

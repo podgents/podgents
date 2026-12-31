@@ -72,12 +72,17 @@ export function PlazaCard({
   const isRunning = runningSet.size > 0;
   const agents = topic.participants
     .filter((item) => item.kind === "agent")
-    .map((item) => ({
-      id: item.id,
-      name: item.name ?? "",
-      avatar: item.avatar || agentAvatarLookup?.(item.id),
-      running: runningSet.has(item.id),
-    }))
+    .map((item) => {
+      const isDirectModel = Boolean(item.is_direct_model || topic.direct_model?.agent_id === item.id);
+      return {
+        id: item.id,
+        name: item.name ?? "",
+        avatar: item.avatar || agentAvatarLookup?.(item.id),
+        isDirectModel,
+        directModelTool: isDirectModel ? topic.direct_model?.tool : undefined,
+        running: runningSet.has(item.id),
+      };
+    })
     .sort((a, b) => Number(b.running) - Number(a.running));
 
   const users = topic.participants.filter((item) => item.kind === "user");

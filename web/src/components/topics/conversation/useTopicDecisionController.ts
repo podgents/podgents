@@ -4,7 +4,7 @@ import { draftDecisionFromMessage, type DecisionDraftFromMessage } from "@/compo
 import { useToast } from "@/components/ui/toast";
 import type { useConversation } from "@/hooks/useConversation";
 import type { useTopicDecisions } from "@/hooks/useTopicDecisions";
-import type { Message, Topic, TopicDecision } from "@/lib/conversation";
+import type { Message, MessageQuote, Topic, TopicDecision } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
@@ -50,7 +50,10 @@ export function useTopicDecisionController({
   const pendingCrossTopicJumpRef = useRef<{ topicId: string; messageId?: string; sequence?: number } | null>(null);
   const decisionWithdrawCursorRef = useRef(0);
   const decisionScopeRef = useRef(topicDecisions.scope);
-  decisionScopeRef.current = topicDecisions.scope;
+  if (decisionScopeRef.current !== topicDecisions.scope) {
+    decisionScopeRef.current = topicDecisions.scope;
+    decisionWithdrawCursorRef.current = 0;
+  }
 
   const resetForTopic = useCallback((cursor: number) => {
     setDecisionsOpen(false);
@@ -79,7 +82,7 @@ export function useTopicDecisionController({
         (event.subject.topic_id === topicId || subtopicIds.has(event.subject.topic_id)),
     );
     if (affected) topicDecisions.reload();
-  }, [stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
+  }, [topicDecisions.scope, stream.events, stream.cursor, topicId, topic, topicDecisions.reload]);
 
   const decisionCountsByMessage = useMemo(() => {
     const counts = new Map<string, number>();
@@ -107,7 +110,7 @@ export function useTopicDecisionController({
   }, []);
 
   const jumpToLocalMessage = useCallback(
-    async (messageId?: string, sequence?: number) => {
+    async (messageId?: string, sequence?: number, missingKey = "decision.sourceMissing") => {
       if (searching) onClearSearch();
       const existing = conversation.messages.find(
         (item) => (messageId && item.id === messageId) || (sequence && item.sequence === sequence),
@@ -127,7 +130,7 @@ export function useTopicDecisionController({
           return;
         }
       }
-      toast({ message: t("decision.sourceMissing") });
+      toast({ message: t(missingKey) });
     },
     [searching, onClearSearch, conversation.messages, conversation.actions, triggerMessageJump, topic, toast, t],
   );
@@ -187,6 +190,14 @@ export function useTopicDecisionController({
     [topic, onCloseDetailDrawer, onSelectTopic, jumpToLocalMessage],
   );
 
+  const handleJumpToQuote = useCallback(
+    (quote: MessageQuote) => {
+      if (quote.withdrawn || quote.restricted) return;
+      void jumpToLocalMessage(quote.message_id, quote.sequence, "chat.quote.missing");
+    },
+    [jumpToLocalMessage],
+  );
+
   const openCreateDecision = useCallback(() => {
     setDecisionsOpen(false);
     setDecisionEditor({ open: true, decision: null, draft: null });
@@ -242,6 +253,7 @@ export function useTopicDecisionController({
     activeDecisionCount,
     resetForTopic,
     handleJumpToDecisionSource,
+    handleJumpToQuote,
     openCreateDecision,
     openRecordDecisionFromMessage,
     openEditDecision,

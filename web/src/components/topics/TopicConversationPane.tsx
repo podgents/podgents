@@ -9,11 +9,13 @@ import { useBelow } from "@/hooks/use-mobile";
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import { useConversation } from "@/hooks/useConversation";
 import { useTopicDecisions } from "@/hooks/useTopicDecisions";
+import { useTopicMessageSearch } from "@/hooks/useTopicMessageSearch";
 import { useTopicResources } from "@/hooks/useTopicResources";
 import { useTopicRunHistory } from "@/hooks/useTopicRunHistory";
 import { cn } from "@/lib/cn";
-import { enqueueDraftSnippet } from "@/lib/composerDraft";
+import { enqueueDraftQuote, enqueueDraftSnippet, scopedDraftKey } from "@/lib/composerDraft";
 import type { Message, Operation, Run, TopicStatus, TopicVisibility } from "@/lib/conversation";
+import { draftQuoteFromMessage } from "./MessageQuoteBar";
 import { useI18n } from "@/lib/i18n";
 import { canStartSubtopic, isDormantSubtopic } from "@/lib/subtopic";
 import { TopicConversationBody } from "./conversation/TopicConversationBody";
@@ -27,6 +29,7 @@ import { useTopicPaneLayoutEffects } from "./conversation/useTopicPaneLayoutEffe
 import { useTopicPaneViewModel } from "./conversation/useTopicPaneViewModel";
 import { useTopicStageController } from "./conversation/useTopicStageController";
 import { useTopicTakeoverActions } from "./conversation/useTopicTakeoverActions";
+import { useTopicReadingProgress } from "./stream/useTopicReadingProgress";
 
 export type { TopicConversationPaneProps };
 
@@ -52,6 +55,7 @@ type DetailBaseProps = Omit<
 export function TopicConversationPane(props: TopicConversationPaneProps) {
   const {
     config, topicId, stream, currentUserId, currentUserName = null, agents, members, machines,
+    directModels = null, directModelsLoading = false, modelService = null,
     groups, projects, projectName, canManageTopic, rail, railWidth, skipEntrance = false,
     creating = false, allowEmptyNewStage = false, embedded = false, defaultDetailOpen = false,
     stageRequest = null, onSidePanelChange, onExpandFullPage, listLoading = false,
@@ -62,13 +66,18 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
 
   const { t } = useI18n();
   const { toast } = useToast();
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+  const draftKey = topicId ? scopedDraftKey(topicId, draftScope) : "__none__";
   const conversation = useConversation(config, topicId, stream);
   const runHistory = useTopicRunHistory(config, topicId, conversation.runs);
-  const attachmentDraft = useAttachmentDraft(config);
+  const attachmentDraft = useAttachmentDraft(config, draftKey);
   const topicDecisions = useTopicDecisions(config, topicId);
   const topicResources = useTopicResources(config, topicId, conversation.messages.at(-1)?.id);
 
-  const topic = conversation.topic;
+  const topic = conversation.topic?.id === topicId ? conversation.topic : null;
   const isCreating = !topicId && creating;
   const parentTopicId = topic?.parent_topic_id ?? null;
 
@@ -78,6 +87,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
+  const search = useTopicMessageSearch(config, topicId, query, stream, conversation.messages, topic?.watermark);
 
   const sidebar = useOptionalSidebar();
   const touchExpandedSidebar = Boolean(sidebar?.fixedExpanded);
@@ -106,8 +116,6 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     members,
     machines,
     currentUserId,
-    searching,
-    query,
   });
 
   const decisions = useTopicDecisionController({
@@ -123,7 +131,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const takeovers = useTopicTakeoverActions({
-    config, messages: conversation.messages, conversationActions: conversation.actions,
+    config, topic, messages: conversation.messages, conversationActions: conversation.actions,
     topicTakeoversState: stage.topicTakeoversState, activeTakeovers: stage.activeTakeovers,
     stageAgents: stage.stageAgents, useNativeFloatingStage: stage.useNativeFloatingStage,
     desktopBridge: stage.desktopBridge, remoteStage: stage.remoteStage,
@@ -132,7 +140,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const actions = useTopicPaneActions({
-    config, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
+    config, draftKey, draftScope, topic, activeRuns: vm.activeRuns, workStates: vm.workStates, conversation,
     attachmentDraft, topicDecisions, onTopicMutated,
   });
 
@@ -143,7 +151,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
     setQuery("");
     takeovers.resetForTopic();
     decisions.resetForTopic(stream.cursor);
-  }, [embedded, defaultDetailOpen, topicId]);
+  }, [embedded, defaultDetailOpen, topicId, config.baseUrl, config.workspaceId, config.token]);
 
   const canManage = topic ? canManageTopic(topic) : false;
 
@@ -157,7 +165,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
       return (
         <div className="mx-4 my-2 desk:mx-6">
           <TopicTakeoverCardItem
-            takeover={item} currentUserId={currentUserId} canManage={canManage}
+            topic={topic} takeover={item} currentUserId={currentUserId} canManage={canManage}
             canOpenScreen={takeovers.canOpenTakeoverScreen(item)} busy={takeovers.takeoverBusyId === item.id}
             onTakeScreen={takeovers.handleTakeTakeoverScreen} onOpenScreen={takeovers.handleOpenTakeoverScreen}
             onRelease={takeovers.handleReleaseTakeover} onComplete={takeovers.handleCompleteTakeover}
@@ -166,19 +174,27 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
         </div>
       );
     },
-    [stage.takeoverById, currentUserId, canManage, takeovers],
+    [topic, stage.takeoverById, currentUserId, canManage, takeovers],
   );
 
   const quoteToDraft = useCallback(
     (snippet: { text: string; mentionName?: string }, closeDrawer = false) => {
       if (!topic) return;
-      enqueueDraftSnippet(topic.id, snippet);
+      enqueueDraftSnippet(topic.id, snippet, draftScope);
       toast({ message: t("run.changes.quotedToast") });
       if (closeDrawer) setDrawerOpen(false);
     },
-    [topic, toast, t],
+    [topic, draftScope, toast, t],
   );
   const handleQuoteInline = useCallback((s: { text: string; mentionName?: string }) => quoteToDraft(s), [quoteToDraft]);
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      if (!topic) return;
+      const authorName = vm.directory.get(message.author_kind, message.author_id).name;
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
+    },
+    [topic, vm.directory, draftScope],
+  );
   const handleReviewed = useCallback(() => toast({ message: t("run.changes.reviewedToast") }), [toast, t]);
   const handleDecide = useCallback((op: Operation, d: "approved" | "rejected") => void actions.decide(op.id, d), [actions.decide]);
   const handleStopRun = useCallback((run: Run) => void actions.stopRuns([run.id]), [actions.stopRuns]);
@@ -186,7 +202,11 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const handleRetryRun = useCallback((id: string) => void actions.retryRuns(id), [actions.retryRuns]);
   const handleOpenTopicRun = useCallback((id: string) => { if (topic) onOpenRun(topic.id, id); }, [topic, onOpenRun]);
   const handleLoadEarlier = useCallback(() => void conversation.actions.loadEarlier(), [conversation.actions]);
-  const handleWithdraw = useCallback((msg: Message) => void actions.withdrawUserMessage(msg), [actions.withdrawUserMessage]);
+  const handleLoadLater = useCallback(() => void conversation.actions.loadLater(), [conversation.actions]);
+  const handleWithdraw = useCallback(async (msg: Message) => {
+    await actions.withdrawUserMessage(msg);
+    if (search.view) search.invalidate();
+  }, [actions.withdrawUserMessage, search.view, search.invalidate]);
   const handleInterrupt = useCallback((runIds: string[]) => void actions.stopRuns(runIds), [actions.stopRuns]);
   const handleChangeStatus = useCallback((s: TopicStatus) => void actions.changeStatus(s), [actions.changeStatus]);
   const handleChangeVisibility = useCallback((v: TopicVisibility) => void actions.changeVisibility(v), [actions.changeVisibility]);
@@ -211,6 +231,18 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   const showNewStage =
     isCreating || (allowEmptyNewStage && !topicId && !keepUnselected && !failure && !conversation.loading && !listLoading);
 
+  const reading = useTopicReadingProgress({
+    topic,
+    messages: conversation.messages,
+    loading: conversation.loading,
+    searching: Boolean(search.view),
+    hasEarlier: conversation.hasEarlier,
+    hasLater: conversation.hasLater,
+    hasExternalJump: Boolean(decisions.jumpTarget),
+    loadRangeAfterSequence: conversation.actions.loadRangeAfterSequence,
+    jumpToLatest: conversation.actions.jumpToLatest,
+  });
+
   const { composerHeight } = useTopicPaneLayoutEffects({
     workspaceId: config.workspaceId, topicId, topic,
     conversationFailureCode: conversation.failure?.code, workStates: vm.workStates, composerRef,
@@ -230,13 +262,15 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
       onOwnerChange: (owner) => void actions.patchTopic({ owner }),
       onVisibilityChange: handleChangeVisibility, onModeChange: handleChangeMode,
       onProjectChange: (projectId) => void actions.patchTopic({ project_id: projectId }),
+      directModels, machines, modelService,
+      onDirectModelChange: (direct_model) => actions.patchTopic({ direct_model }),
       onReviewed: handleReviewed,
     };
   }, [
     topic, vm.directory, vm.canConclude, vm.people, runHistory, handleOpenTopicRun, projectName,
     actions.statusUpdating, actions.patchTopic, topicDecisions, decisions.handleJumpToDecisionSource,
     topicResources, config, onPreviewAttachment, onDownloadAttachment, canManage, projects,
-    handleChangeStatus, handleChangeVisibility, handleChangeMode, handleReviewed,
+    handleChangeStatus, handleChangeVisibility, handleChangeMode, directModels, machines, modelService, handleReviewed,
   ]);
 
   return (
@@ -264,8 +298,8 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             hasStageAgents={stage.stageAgents.length > 0} stageButtonPressed={stage.stageButtonPressed}
             stageHasLiveDot={stage.stageHasLiveDot} stageHasPendingTakeover={stage.stageHasPendingTakeover}
             decisionsOpen={decisions.decisionsOpen} activeDecisionCount={decisions.activeDecisionCount}
-            searching={searching} query={query} filteredCount={vm.filteredMessages.length}
-            totalMessageCount={conversation.messages.length} detailActive={compactDetail ? drawerOpen : detailVisible}
+            searching={searching} query={query} navigation={search.navigation}
+            detailActive={compactDetail ? drawerOpen : detailVisible}
             waitingDetail={actions.waitingDetail} onOpenRail={onOpenRail} onSelectTopic={onSelectTopic}
             onTitleDraftChange={actions.setTitleDraft} onStartRename={actions.startRename}
             onCancelRename={actions.cancelRename} onCommitTitle={handleCommitTitle}
@@ -280,14 +314,22 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             dormantSubtopic={isDormantSubtopic(topic)} canStart={canStartSubtopic(topic, currentUserId)}
             startingSubtopic={actions.startingSubtopic} onStartDiscussion={handleStartDiscussion}
             onSyncFull={handleSyncFull} currentUserId={currentUserId} currentUserName={currentUserName}
-            canManage={canManage} agents={agents} members={members} groups={groups} projects={projects}
+            canManage={canManage} agents={agents} members={members} machines={machines} directModels={directModels} directModelsLoading={directModelsLoading} modelService={modelService} groups={groups} projects={projects}
             onTopicCreated={onTopicCreated} composerRef={composerRef} composerHeight={composerHeight}
-            filteredMessages={vm.filteredMessages} workStates={vm.workStates} runs={conversation.runs}
+            messages={search.messages} workStates={vm.workStates} runs={conversation.runs}
             runHistoryRuns={runHistory.runs} activeRunsCount={vm.activeRuns.length}
             operations={conversation.operations} directory={vm.directory} presence={vm.presence}
             decidingId={actions.decidingId} decideFailure={actions.decideError?.message ?? null}
-            retryingRunId={actions.retryingRunId} searching={searching && query.trim().length > 0}
+            retryingRunId={actions.retryingRunId} search={search.view}
             hasEarlier={conversation.hasEarlier} loadingEarlier={conversation.loadingEarlier}
+            hasLater={conversation.hasLater} loadingLater={conversation.loadingLater}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || conversation.loadingRange}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
             deliveries={vm.deliveries} withdrawingMessageId={actions.withdrawingMessageId}
             stopPending={actions.stopPending} sending={actions.sending} sendError={actions.sendError}
             attachments={attachmentDraft.items} topicResources={topicResources.items}
@@ -303,10 +345,15 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
             onStopActiveRuns={handleStopActiveRuns} onRetryRun={handleRetryRun} onOpenRun={handleOpenTopicRun}
             onSelectTopic={onSelectTopic} onDownloadAttachment={onDownloadAttachment}
             onPreviewAttachment={onPreviewAttachment} onLoadEarlier={handleLoadEarlier}
+            onLoadLater={handleLoadLater} onJumpToUnread={() => void reading.handleJumpToUnread()}
+            onJumpToLatest={reading.handleJumpToLatest}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             onWithdrawMessage={handleWithdraw} onInterruptForMessage={handleInterrupt}
             onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
             onRecordDecision={decisions.openRecordDecisionFromMessage} onOpenDecisions={handleOpenDecisions}
-            onQuoteToDraft={handleQuoteInline} onUpload={attachmentDraft.upload}
+            onQuoteToDraft={handleQuoteInline} onQuoteReply={handleQuoteReply}
+            onJumpToQuote={decisions.handleJumpToQuote} onUpload={attachmentDraft.upload}
+            onRetryAttachment={attachmentDraft.retry}
             onRemoveAttachment={attachmentDraft.remove} onRestoreAttachments={attachmentDraft.restore}
             onAttachExisting={attachmentDraft.attach} onSend={actions.send}
             canInterruptComposer={vm.canInterruptComposer} onOpenSubtopic={() => setSubtopicOpen(true)}

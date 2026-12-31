@@ -6,6 +6,7 @@ import { loadState, saveState } from "./lib/store";
 import { registerMainIpcHandlers } from "./main/ipc";
 import { MainWindowHost } from "./main/main-window";
 import { createDesktopServices, type DesktopServices } from "./main/services";
+import { configureStartupCommandLine } from "./main/startup";
 import { installApplicationMenu } from "./menu";
 import { messagesForLocale, type DesktopMessages } from "./messages";
 import { warmUserShellPath } from "./shell-path";
@@ -13,6 +14,7 @@ import { clearLeftoverBundles } from "./update-runner";
 
 app.setName("PodGents");
 app.setAppUserModelId("ai.podgents.desktop");
+configureStartupCommandLine(process.platform, app.commandLine);
 
 const state = loadState();
 const closeBehavior = new CloseBehaviorController({

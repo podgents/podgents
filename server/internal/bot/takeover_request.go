@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/notification"
 	"github.com/podgents/podgents/server/internal/sqlkit"
@@ -39,11 +40,8 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 	if err != nil {
 		return Takeover{}, err
 	}
-	sessionName := strings.TrimSpace(in.SessionName)
-	if sessionName == "" {
-		sessionName = BrowserSessionName(agentID)
-	}
-	if !ValidateBrowserSessionName(sessionName) {
+	requestedSession := strings.TrimSpace(in.SessionName)
+	if requestedSession != "" && !ValidateBrowserSessionName(requestedSession) {
 		return Takeover{}, invalid("session_name", "invalid_session_name")
 	}
 	ttlSeconds := in.ExpiresInSeconds
@@ -119,11 +117,12 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 		if targetTopicID == "" {
 			targetTopicID = cfg.HomeTopicID
 		}
+		targetTopicKind := "bot_home"
 		if targetTopicID != cfg.HomeTopicID {
 			var topicVisibility string
 			var agentInTopic, userInTopic bool
 			qErr := tx.QueryRow(ctx, `
-				SELECT t.visibility,
+				SELECT t.kind, t.visibility,
 				       (
 				         EXISTS (
 				           SELECT 1 FROM topic_participants tp
@@ -142,7 +141,7 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 				       ) END
 				FROM topics t
 				WHERE t.workspace_id = $1 AND t.id = $2 AND t.deleted_at IS NULL`,
-				workspaceID, targetTopicID, agentID, originUserArg).Scan(&topicVisibility, &agentInTopic, &userInTopic)
+				workspaceID, targetTopicID, agentID, originUserArg).Scan(&targetTopicKind, &topicVisibility, &agentInTopic, &userInTopic)
 			if sqlkit.IsNotFound(qErr) {
 				return Takeover{}, notFound("topic")
 			}
@@ -152,6 +151,14 @@ func (s *Service) RequestTakeover(ctx context.Context, workspaceID, agentID stri
 			if !agentInTopic || (actor.Kind == "user" && topicVisibility == "private" && !userInTopic) {
 				return Takeover{}, notFound("topic")
 			}
+		}
+
+		sessionName := requestedSession
+		if sessionName == "" {
+			sessionName = v1.DefaultTopicBrowserSessionName(targetTopicID, targetTopicKind, agentID, true)
+		}
+		if !ValidateBrowserSessionName(sessionName) {
+			return Takeover{}, invalid("session_name", "invalid_session_name")
 		}
 
 		takeoverID := uuid.NewString()

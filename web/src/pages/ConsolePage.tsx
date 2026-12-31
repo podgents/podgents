@@ -11,7 +11,7 @@ import { clusterTone, machineTone } from "@/components/console/widgets/InfraWidg
 import { MonitoringPanelSheet } from "@/components/monitoring/MonitoringPanelSheet";
 import { useToast } from "@/components/ui/toast";
 import { useWorkspaceAgentRuns } from "@/hooks/useAgentActivity";
-import { useAgents, useMachines, useProjects, useWorkGroups } from "@/hooks/useCatalog";
+import { useAgents, useDirectModels, useMachines, useModelService, useProjects, useWorkGroups } from "@/hooks/useCatalog";
 import { useConsoleThreads, useConsoleTopics, useConsoleWorkflows } from "@/hooks/useConsole";
 import { useEventStream, useMeta } from "@/hooks/useControlPlane";
 import { useAppEnvironmentIndex, useApps } from "@/hooks/useDelivery";
@@ -87,6 +87,9 @@ const AttachmentPreviewDialog = lazy(() =>
   })),
 );
 
+const INTERACTIVE_OVERLAY_SELECTOR =
+  "[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [data-slot='popover-content'], [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='select-content'], [data-console-desktop][data-interacting='true']";
+
 /**
  * Console: an infinitely extending desktop combining non-editable dynamic preset zones
  * (Focus, Monitoring, Services & Infra, Overview) and user-managed custom zones.
@@ -154,6 +157,11 @@ export function ConsolePage() {
   const environmentsState = useEnvironments(session.config);
   const envIndex = useAppEnvironmentIndex(session.config, environmentsState.data ?? []);
   const machinesState = useMachines(session.config);
+  const directModelsState = useDirectModels(session.config);
+  const modelServiceState = useModelService(
+    session.config,
+    session.can("agent.manage.own") || session.can("agent.manage.all"),
+  );
   const clustersState = useClusters(session.config);
   const agentRunsState = useWorkspaceAgentRuns(session.config);
   const { members } = useMembers(session.config);
@@ -314,15 +322,39 @@ export function ConsolePage() {
     }
   }, [visibleZones, activeZoneId, hasEditableZones, editing]);
 
-  // Exit arrange mode with Escape.
+  const hasOpenModal =
+    galleryOpen ||
+    Boolean(configuringMonitoring) ||
+    Boolean(deployTarget) ||
+    Boolean(newTopicIntent) ||
+    Boolean(runDialog) ||
+    Boolean(subtopicTarget) ||
+    Boolean(previewState) ||
+    Boolean(activeDrawerTopicId);
+
+  // Exit arrange mode with Escape unless an overlay, input, or active drag owns the key.
   useEffect(() => {
     if (!editing) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setEditing(false);
+      if (event.key !== "Escape" || event.defaultPrevented || hasOpenModal) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
+        return;
+      }
+      setEditing(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editing]);
+  }, [editing, hasOpenModal]);
 
   // Fetch conversation tails for topics displayed in visible preset or custom zones.
   const topicsForThreads = useMemo(() => {
@@ -504,7 +536,7 @@ export function ConsolePage() {
   // Desktop keyboard ergonomics: [ / ] or Alt+Arrows step zones, / opens Widget Gallery.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || hasOpenModal) return;
       const target = event.target as HTMLElement | null;
       const editable =
         target &&
@@ -513,7 +545,9 @@ export function ConsolePage() {
           target.tagName === "SELECT" ||
           target.isContentEditable);
       if (editable) return;
-      if (target?.closest("[role='dialog'],[role='menu'],[role='listbox']")) return;
+      if (document.querySelector(INTERACTIVE_OVERLAY_SELECTOR)) {
+        return;
+      }
 
       if (event.altKey && event.key === "ArrowLeft") {
         event.preventDefault();
@@ -544,7 +578,7 @@ export function ConsolePage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [stepZone, visibleZones]);
+  }, [stepZone, visibleZones, hasOpenModal]);
 
   const handleAddZone = useCallback(() => {
     const nextIndex = desktop.zones.filter((zone) => !isPresetZone(zone)).length + 1;
@@ -1101,6 +1135,10 @@ export function ConsolePage() {
             currentUserId={session.user?.id ?? null}
             agents={agents}
             members={members}
+            machines={machines}
+            directModels={directModelsState.data ?? null}
+            directModelsLoading={directModelsState.loading}
+            modelService={modelServiceState.data ?? null}
             groups={groups}
             projects={projects}
             initialProjectId={newTopicIntent.projectId}

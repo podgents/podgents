@@ -25,13 +25,27 @@ func collabCommands() []command {
 			pFlag(fReq("visibility", "public or private")), pFlag(fReq("mode", "directed or free")),
 			pFlag(fStr("owner", "user:<id> or agent:<id>")), pRep(fStr("participant", "repeatable user:<id> or agent:<id>")),
 			pRep(fStr("mention", "repeatable mention (user id or agent id)")), pFlag(fStr("project", "project id")),
-			pFlag(fStr("group", "work group id")), pRep(fStr("field", "repeatable key=value extension field"))).
+			pFlag(fStr("group", "work group id")), pRep(fStr("field", "repeatable key=value extension field")),
+			pFlag(fStr("direct-model-preset", "workspace direct-model preset id")),
+			pFlag(fStr("direct-model", "direct-model id override")),
+			pFlag(fStr("direct-runtime-kind", "machine, official or local")),
+			pFlag(fStr("direct-machine", "direct-model machine id override")),
+			pFlag(fStr("direct-tool", "direct-model runtime tool override")),
+			pFlag(fStr("direct-thinking", "direct-model thinking level override")),
+			pFlag(fBool("direct-fast", "enable fast mode for direct-model chat"))).
 			reqFlags("visibility/mode").buildBody(buildTopicCreateBody),
 		cmdAct("topic update", "update topic status, people, visibility or fields", v1.PermTopicManage, http.MethodPatch, wsBase+"/topics/{0}", "topic-id",
 			pFlag(fStr("title", "topic title")), pFlag(fStr("status", "todo, in_progress, awaiting_feedback, done or cancelled")),
 			pFlag(fStr("mode", "directed or free")), pFlag(fStr("visibility", "public or private")),
 			pFlag(fStr("owner", "user:<id> or agent:<id>")), pRep(fStr("participant", "repeatable participant; replaces the full list")),
-			pFlag(fStr("project", "project id, or none to clear")), pRep(fStr("field", "repeatable key=value extension field"))).
+			pFlag(fStr("project", "project id, or none to clear")), pRep(fStr("field", "repeatable key=value extension field")),
+			pFlag(fStr("direct-model-preset", "workspace direct-model preset id")),
+			pFlag(fStr("direct-model", "direct-model id override")),
+			pFlag(fStr("direct-runtime-kind", "machine, official or local")),
+			pFlag(fStr("direct-machine", "direct-model machine id override")),
+			pFlag(fStr("direct-tool", "direct-model runtime tool override")),
+			pFlag(fStr("direct-thinking", "direct-model thinking level override")),
+			pFlag(fBool("direct-fast", "enable fast mode for direct-model chat"))).
 			buildBody(buildTopicUpdateBody),
 		cmdCustom("topic message list", "read topic messages (--latest for the newest window)", v1.PermTopicMessage, "read", "list", 1, runMessageList,
 			fInt("after-sequence", "return messages after this sequence"), fInt("to-sequence", "return messages up to and including this sequence"),
@@ -126,10 +140,53 @@ func buildTopicCreateBody(inv *invocation, ws string) (any, error) {
 	if p := inv.participants("participant"); len(p) > 0 {
 		body["participants"] = p
 	}
+	if dm := inv.directModelPayload(); dm != nil {
+		body["direct_model"] = dm
+	}
 	if len(fields) > 0 {
 		body["fields"] = fields
 	}
 	return body, nil
+}
+
+func (inv *invocation) directModelPayload() map[string]any {
+	flags := []string{
+		"direct-model-preset", "direct-model", "direct-runtime-kind",
+		"direct-machine", "direct-tool", "direct-thinking", "direct-fast",
+	}
+	anySet := false
+	for _, name := range flags {
+		if inv.flags.Changed(name) {
+			anySet = true
+			break
+		}
+	}
+	if !anySet {
+		return nil
+	}
+	dm := map[string]any{}
+	if v := strings.TrimSpace(inv.flags.String("direct-model-preset")); v != "" {
+		dm["preset_id"] = v
+	}
+	if v := strings.TrimSpace(inv.flags.String("direct-model")); v != "" {
+		dm["model"] = v
+	}
+	if v := strings.TrimSpace(inv.flags.String("direct-runtime-kind")); v != "" {
+		dm["runtime_kind"] = v
+	}
+	if v := strings.TrimSpace(inv.flags.String("direct-machine")); v != "" {
+		dm["machine_id"] = v
+	}
+	if v := strings.TrimSpace(inv.flags.String("direct-tool")); v != "" {
+		dm["tool"] = v
+	}
+	if inv.flags.Changed("direct-thinking") {
+		dm["thinking_level"] = strings.TrimSpace(inv.flags.String("direct-thinking"))
+	}
+	if inv.flags.Changed("direct-fast") {
+		dm["fast_mode"] = inv.flags.Bool("direct-fast")
+	}
+	return dm
 }
 
 func buildTopicUpdateBody(inv *invocation, ws string) (any, error) {
@@ -149,6 +206,9 @@ func buildTopicUpdateBody(inv *invocation, ws string) (any, error) {
 			p = ""
 		}
 		body["project_id"] = p
+	}
+	if dm := inv.directModelPayload(); dm != nil {
+		body["direct_model"] = dm
 	}
 	if fields, err := inv.fieldValues(ws, "topic"); err != nil {
 		return nil, err

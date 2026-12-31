@@ -179,10 +179,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 	botEnabled := botFound && cfg.Enabled
 
 	isManager := isAgentManager(item, actor)
-	defaultSession := v1.TopicBrowserSessionName(topicID, agentID)
-	if topicKind == "bot_home" || botEnabled {
-		defaultSession = v1.BotBrowserSessionName(agentID)
-	}
+	defaultSession := v1.DefaultTopicBrowserSessionName(topicID, topicKind, agentID, botEnabled)
 	sessionName, trimmedTakeover, err := s.resolveStageSession(ctx, workspaceID, agentID, topicID, defaultSession, requestedSession, takeoverID, botEnabled, isManager)
 	if err != nil {
 		return StageTarget{}, err
@@ -271,14 +268,26 @@ func (s *Service) resolveStageSession(ctx context.Context, workspaceID, agentID,
 		allowed := false
 		if botEnabled {
 			var err error
-			allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
-				SELECT EXISTS (
-					SELECT 1 FROM agent_bot_takeovers
-					WHERE workspace_id = $1 AND agent_id = $2
-					  AND session_name = $3
-					  AND status IN ('pending', 'in_control')
-					  AND expires_at > $4
-				)`, workspaceID, agentID, sessionName, s.now().UTC())
+			if topicID != "" {
+				allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
+					SELECT EXISTS (
+						SELECT 1 FROM agent_bot_takeovers
+						WHERE workspace_id = $1 AND agent_id = $2
+						  AND topic_id = $3
+						  AND session_name = $4
+						  AND status IN ('pending', 'in_control')
+						  AND expires_at > $5
+					)`, workspaceID, agentID, topicID, sessionName, s.now().UTC())
+			} else {
+				allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
+					SELECT EXISTS (
+						SELECT 1 FROM agent_bot_takeovers
+						WHERE workspace_id = $1 AND agent_id = $2
+						  AND session_name = $3
+						  AND status IN ('pending', 'in_control')
+						  AND expires_at > $4
+					)`, workspaceID, agentID, sessionName, s.now().UTC())
+			}
 			if err != nil {
 				return "", "", unavailable()
 			}

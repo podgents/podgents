@@ -1,0 +1,27 @@
+{
+  "event_id": "9b6f2c40-0000-4000-8000-000000000051",
+  "type": "project.updated",
+  "schema_version": "v1",
+  "workspace_id": "8f1c0e62-3f4f-4f6b-9f2e-4d0a6b7c8d90",
+  "sequence": 51,
+  "occurred_at": "2026-11-03T05:32:00Z",
+  "source": {
+    "kind": "user",
+    "id": "a1b2c3d4-0000-4000-8000-000000000001"
+  },
+  "subject": {
+    "project_id": "b1c2d3e4-0000-4000-8000-000000000010"
+  },
+  "causality": {
+    "trace_id": "trace-0051"
+  },
+  "versions": {},
+  "payload": {
+    "project_id": "b1c2d3e4-0000-4000-8000-000000000010",
+    "status": "active",
+    "lead_agent_id": "d1e2f3a4-0000-4000-8000-000000000003",
+    "lead_topic_id": "e1f2a3b4-0000-4000-8000-000000000020",
+    "dispatch_mode": "review_before_dispatch",
+    "version": 2
+  }
+}

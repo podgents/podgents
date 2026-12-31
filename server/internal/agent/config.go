@@ -35,6 +35,7 @@ type McpInjection struct {
 type Execution struct {
 	WorkspaceID      string               `json:"workspace_id"`
 	AgentID          string               `json:"agent_id"`
+	Kind             string               `json:"kind,omitempty"`
 	SlotID           string               `json:"slot_id,omitempty"`
 	ConfigVersion    int                  `json:"config_version"`
 	SkillSetVersion  string               `json:"skill_set_version"`
@@ -68,20 +69,20 @@ func (e Execution) String() string {
 
 // PrepareExecution assembles the execution configuration for the agent's primary slot.
 func (s *Service) PrepareExecution(ctx context.Context, workspaceID, agentID, userID string) (Execution, error) {
-	return s.PrepareExecutionForSlot(ctx, workspaceID, agentID, userID, "")
+	return s.PrepareExecutionForSlot(ctx, s.pool, workspaceID, agentID, userID, "")
 }
 
 // PrepareExecutionForSlot assembles the execution configuration for a specific runtime pool slot.
 // When slotID is empty, the primary slot is used.
-func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agentID, userID, slotID string) (Execution, error) {
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+func (s *Service) PrepareExecutionForSlot(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID, slotID string) (Execution, error) {
+	row, err := loadAgent(ctx, q, workspaceID, agentID)
 	if err != nil {
 		return Execution{}, err
 	}
 	if !row.Enabled {
 		return Execution{}, v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "agent_disabled"})
 	}
-	cfg, err := s.loadConfig(ctx, row.ID, row.ConfigVersion)
+	cfg, err := loadConfigTx(ctx, q, row.ID, row.ConfigVersion)
 	if err != nil {
 		return Execution{}, err
 	}
@@ -98,7 +99,7 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agen
 	slotCfg.FastMode = slot.FastMode
 	slotCfg.LaunchArgs = slot.LaunchArgs
 
-	resolved, err := s.resolveSlotExecution(ctx, workspaceID, row.CreatedBy, slot, slotCfg)
+	resolved, err := s.resolveSlotExecution(ctx, q, workspaceID, row.CreatedBy, slot, slotCfg)
 	if err != nil {
 		return Execution{}, err
 	}
@@ -106,12 +107,12 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agen
 		return Execution{}, err
 	}
 
-	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, q, row, userID)
 	if err != nil {
 		return Execution{}, err
 	}
 	execution := Execution{
-		WorkspaceID: workspaceID, AgentID: row.ID, SlotID: slot.ID, ConfigVersion: cfg.Version,
+		WorkspaceID: workspaceID, AgentID: row.ID, Kind: row.Kind, SlotID: slot.ID, ConfigVersion: cfg.Version,
 		Name: row.Name, Visibility: row.Visibility, Tool: slotCfg.Tool, ToolVersion: resolved.tool.Version,
 		Model: resolved.model, ThinkingLevel: resolved.thinkingLevel, FastMode: resolved.serviceTier != "",
 		ServiceTier: resolved.serviceTier, LaunchArgs: slotCfg.LaunchArgs,
@@ -125,28 +126,28 @@ func (s *Service) PrepareExecutionForSlot(ctx context.Context, workspaceID, agen
 		execution.Capabilities = []machine.Capability{}
 	}
 
-	skills, skillSetVersion, err := s.resolveExecutionSkills(ctx, workspaceID, cfg.Skills)
+	skills, skillSetVersion, err := s.resolveExecutionSkills(ctx, q, workspaceID, cfg.Skills)
 	if err != nil {
 		return Execution{}, err
 	}
 	execution.Skills = skills
 	execution.SkillSetVersion = skillSetVersion
 
-	runtimeSkills, err := s.executionRuntimeSkills(ctx, workspaceID, resolved.machineID, slotCfg.Tool,
+	runtimeSkills, err := s.executionRuntimeSkills(ctx, q, workspaceID, resolved.machineID, slotCfg.Tool,
 		cfg.RuntimeSkills, resolved.runtimeSkillsJSON, resolved.hasRuntimeSkills)
 	if err != nil {
 		return Execution{}, err
 	}
 	execution.RuntimeSkills = runtimeSkills
 
-	if err := s.resolveExecutionMcpAndVars(ctx, workspaceID, cfg.McpServers, cfg.Variables, &execution); err != nil {
+	if err := s.resolveExecutionMcpAndVars(ctx, q, workspaceID, cfg.McpServers, cfg.Variables, &execution); err != nil {
 		return Execution{}, err
 	}
 	return execution, nil
 }
 
 // resolveExecutionSkills batch-loads skill metadata once and resolves each bound skill's content.
-func (s *Service) resolveExecutionSkills(ctx context.Context, workspaceID string, bindings []skillBinding) ([]ResolvedSkill, string, error) {
+func (s *Service) resolveExecutionSkills(ctx context.Context, q sqlkit.Querier, workspaceID string, bindings []skillBinding) ([]ResolvedSkill, string, error) {
 	if len(bindings) == 0 {
 		return []ResolvedSkill{}, "", nil
 	}
@@ -154,7 +155,7 @@ func (s *Service) resolveExecutionSkills(ctx context.Context, workspaceID string
 	for _, binding := range bindings {
 		allIDs = append(allIDs, binding.ID)
 	}
-	refs, err := s.skills.Refs(ctx, workspaceID, sqlkit.UniqueNonEmpty(allIDs))
+	refs, err := s.skills.RefsWith(ctx, q, workspaceID, sqlkit.UniqueNonEmpty(allIDs))
 	if err != nil {
 		return nil, "", err
 	}
@@ -172,7 +173,7 @@ func (s *Service) resolveExecutionSkills(ctx context.Context, workspaceID string
 			}
 			targetVersion = ref.Version
 		}
-		content, missing, err := s.skills.ResolveContent(ctx, workspaceID, binding.ID, targetVersion)
+		content, missing, err := s.skills.ResolveContentWith(ctx, q, workspaceID, binding.ID, targetVersion)
 		if err != nil {
 			return nil, "", err
 		}
@@ -192,7 +193,7 @@ func (s *Service) resolveExecutionSkills(ctx context.Context, workspaceID string
 
 // resolveExecutionMcpAndVars batch-loads MCP connections and secret ciphertexts in at most two
 // queries while preserving per-item validation order and error codes.
-func (s *Service) resolveExecutionMcpAndVars(ctx context.Context, workspaceID string,
+func (s *Service) resolveExecutionMcpAndVars(ctx context.Context, q sqlkit.Querier, workspaceID string,
 	mcpBindings []mcpBinding, variables []variableEntry, execution *Execution) error {
 
 	type storedConnection struct {
@@ -208,7 +209,7 @@ func (s *Service) resolveExecutionMcpAndVars(ctx context.Context, workspaceID st
 		for _, b := range mcpBindings {
 			connIDs = append(connIDs, b.ConnectionID)
 		}
-		loaded, err := sqlkit.QueryMap(ctx, s.pool, `
+		loaded, err := sqlkit.QueryMap(ctx, q, `
 			SELECT id::text, name, endpoint, config, secret_id::text, deleted_at IS NOT NULL
 			FROM connections WHERE workspace_id = $1 AND id = ANY($2::uuid[])`,
 			func(sc sqlkit.Scanner) (string, storedConnection, error) {
@@ -236,7 +237,7 @@ func (s *Service) resolveExecutionMcpAndVars(ctx context.Context, workspaceID st
 	}
 	ciphertexts := map[string][]byte{}
 	if uniqueSecrets := sqlkit.UniqueNonEmpty(secretIDs); len(uniqueSecrets) > 0 && s.vault != nil {
-		loaded, err := sqlkit.QueryMap(ctx, s.pool, `
+		loaded, err := sqlkit.QueryMap(ctx, q, `
 			SELECT id::text, ciphertext FROM secrets
 			WHERE workspace_id = $1 AND id = ANY($2::uuid[]) AND cleared_at IS NULL`,
 			func(sc sqlkit.Scanner) (string, []byte, error) {
@@ -310,7 +311,7 @@ func (s *Service) decryptLoadedSecret(secretID string, ciphertexts map[string][]
 }
 
 // executionRuntimeSkills expands the agent's toggles into the full runnable set on the current machine.
-func (s *Service) executionRuntimeSkills(ctx context.Context, workspaceID, machineID, tool string,
+func (s *Service) executionRuntimeSkills(ctx context.Context, q sqlkit.Querier, workspaceID, machineID, tool string,
 	configured []RuntimeSkillToggle, preloaded []byte, hasPreloaded bool) ([]RuntimeSkillToggle, error) {
 
 	explicit := make(map[string]bool, len(configured))
@@ -330,7 +331,7 @@ func (s *Service) executionRuntimeSkills(ctx context.Context, workspaceID, machi
 	raw := preloaded
 	if !hasPreloaded {
 		var err error
-		raw, err = sqlkit.QueryScalar[[]byte](ctx, s.pool, `
+		raw, err = sqlkit.QueryScalar[[]byte](ctx, q, `
 			SELECT runtime_skills FROM machines WHERE workspace_id = $1 AND id = $2`,
 			workspaceID, machineID)
 		if err != nil {

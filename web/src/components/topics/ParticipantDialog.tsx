@@ -88,6 +88,12 @@ export function ParticipantDialog({ open, config, topic, agents, members, curren
       if (currentUserId && selected.has(`user:${currentUserId}`)) {
         participants.push({ kind: "user", id: currentUserId });
       }
+      // Preserve topic-scoped direct-model participants excluded from the standard agent catalog.
+      for (const participant of topic.participants) {
+        if (participant.is_direct_model && !participants.some((p) => p.kind === participant.kind && p.id === participant.id)) {
+          participants.push({ kind: participant.kind, id: participant.id });
+        }
+      }
       const updated = await updateTopic(config, topic.id, { participants }, topic.version);
       onUpdated(updated);
       onClose();

@@ -1,6 +1,13 @@
 package topic
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/podgents/podgents/server/internal/modelcfg"
+)
+
+// DirectModelInput specifies a direct-model preset and optional per-topic overrides.
+type DirectModelInput = modelcfg.DirectModelSelection
 
 // MessageInput is the write representation of a message.
 type MessageInput struct {
@@ -11,6 +18,8 @@ type MessageInput struct {
 	AttachmentIDs []string       `json:"attachment_ids"`
 	// ClientMessageID prevents duplicate messages across idempotency-key retries.
 	ClientMessageID string `json:"client_message_id"`
+	// ReplyToMessageID optionally references an earlier message in the same topic.
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 	// DeliveryMode controls handling when targeted agents are currently executing ("" / "queue" / "interrupt").
 	DeliveryMode string `json:"delivery_mode,omitempty"`
 	// BodyRefs are files referenced in the body (attachment:<id>), parsed by normalizeMessageInput.
@@ -37,6 +46,7 @@ type CreateInput struct {
 	Participants []ParticipantInput `json:"participants"`
 	ProjectID    string             `json:"project_id"`
 	GroupID      string             `json:"group_id"`
+	DirectModel  *DirectModelInput  `json:"direct_model,omitempty"`
 	FirstMessage MessageInput       `json:"first_message"`
 	// SuppressWorkflowEvents keeps a workflow's private run topic from firing topic.created recipes again.
 	SuppressWorkflowEvents bool `json:"-"`
@@ -54,6 +64,7 @@ type UpdateInput struct {
 	Owner        *ParticipantInput          `json:"owner"`
 	Participants *[]ParticipantInput        `json:"participants"`
 	ProjectID    *string                    `json:"project_id"`
+	DirectModel  *DirectModelInput          `json:"direct_model,omitempty"`
 	Fields       map[string]json.RawMessage `json:"fields"`
 	Pinned       *bool                      `json:"pinned"`
 	Archived     *bool                      `json:"archived"`
@@ -73,17 +84,18 @@ type SubtopicInput struct {
 
 // AgentMessageInput is the executor's visible reply reporting a claimed work item.
 type AgentMessageInput struct {
-	TopicID       string         `json:"topic_id"`
-	AgentID       string         `json:"agent_id"`
-	WorkID        string         `json:"work_id"`
-	RunID         string         `json:"run_id"`
-	BodyFormat    string         `json:"body_format"`
-	Body          string         `json:"body"`
-	Blocks        []MessageBlock `json:"blocks,omitempty"`
-	Mentions      []string       `json:"mentions"`
-	AttachmentIDs []string       `json:"attachment_ids"`
-	DedupeKey     string         `json:"dedupe_key"`
-	RequestedBy   string         `json:"requested_by"`
+	TopicID          string         `json:"topic_id"`
+	AgentID          string         `json:"agent_id"`
+	WorkID           string         `json:"work_id"`
+	RunID            string         `json:"run_id"`
+	BodyFormat       string         `json:"body_format"`
+	Body             string         `json:"body"`
+	Blocks           []MessageBlock `json:"blocks,omitempty"`
+	Mentions         []string       `json:"mentions"`
+	AttachmentIDs    []string       `json:"attachment_ids"`
+	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
+	DedupeKey        string         `json:"dedupe_key"`
+	RequestedBy      string         `json:"requested_by"`
 }
 
 // NoReplyInput reports that an agent judged a work item without posting a visible reply.

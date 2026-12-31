@@ -7,17 +7,6 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 )
 
-func botBrowserSessionName(agentID string) string {
-	compact := strings.ReplaceAll(strings.TrimSpace(strings.ToLower(agentID)), "-", "")
-	if len(compact) > 12 {
-		compact = compact[:12]
-	}
-	if compact == "" {
-		return "bot"
-	}
-	return "bot-" + compact
-}
-
 func wakeupSourceLabel(source string) string {
 	switch source {
 	case "followup":
@@ -70,7 +59,7 @@ func memoryKindLabel(kind string) string {
 	}
 }
 
-func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) string {
+func renderBotPromptSection(agentID, topicID, topicKind string, ctx *botPromptContext) string {
 	if ctx == nil {
 		return ""
 	}
@@ -128,7 +117,7 @@ func renderBotPromptSection(agentID, topicKind string, ctx *botPromptContext) st
 		b.WriteString("\n### 本次唤醒\n来源：人工消息（常驻主会话）\n")
 	}
 
-	session := botBrowserSessionName(agentID)
+	session := v1.DefaultTopicBrowserSessionName(topicID, topicKind, agentID, true)
 	b.WriteString("\n### Bot 自助工具\n")
 	fmt.Fprintf(&b, "- 核心记忆：`podgents bot memory get|set|append|clear %s`（常驻 MEMORY.md）\n", agentID)
 	fmt.Fprintf(&b, "- 长期记忆库：`podgents bot memory remember|recall|list|update|forget %s`（支持 semantic/episodic/procedural、--supersedes 替代旧事实、--pin 置顶）\n", agentID)

@@ -4,6 +4,11 @@ import { ErrorNotice } from "@/components/ErrorNotice";
 import { Composer } from "@/components/topics/Composer";
 import { FreeModePlanDock } from "@/components/topics/FreeModePlanDock";
 import { MessageStream } from "@/components/topics/MessageStream";
+import type {
+  UnreadJumpTarget,
+  UnreadScrollRequest,
+  VisibleReadSnapshot,
+} from "@/components/topics/stream/useTopicReadingProgress";
 import { NewTopicStage } from "@/components/topics/NewTopicStage";
 import { StreamStatusBanner } from "@/components/topics/StreamStatusBanner";
 import { SubtopicStartBanner } from "@/components/topics/SubtopicStartBanner";
@@ -12,13 +17,15 @@ import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
 import { StatePanel } from "@/components/ui/state-panel";
 import type { DraftAttachment } from "@/hooks/useAttachmentDraft";
+import type { SearchView } from "@/hooks/useTopicMessageSearch";
 import type { ClientConfig } from "@/lib/api";
 import type { BotTakeover } from "@/lib/bot";
-import type { Agent, Project, WorkGroup } from "@/lib/catalog";
+import type { Agent, DirectModelConfig, Machine, ModelService, Project, WorkGroup } from "@/lib/catalog";
 import type {
   Message,
   MessageAttachment,
   MessageDeliveryMode,
+  MessageQuote,
   Operation,
   Run,
   Topic,
@@ -50,12 +57,16 @@ export interface TopicConversationBodyProps {
   canManage: boolean;
   agents: Agent[];
   members: Member[];
+  machines?: Machine[];
+  directModels?: DirectModelConfig | null;
+  directModelsLoading?: boolean;
+  modelService?: ModelService | null;
   groups: WorkGroup[];
   projects: Project[];
   onTopicCreated?: (created: Topic) => void;
   composerRef: RefObject<HTMLDivElement | null>;
   composerHeight: number;
-  filteredMessages: Message[];
+  messages: Message[];
   workStates: WorkProgress[];
   runs: Run[];
   runHistoryRuns: Run[];
@@ -66,9 +77,18 @@ export interface TopicConversationBodyProps {
   decidingId: string | null;
   decideFailure: string | null;
   retryingRunId: string | null;
-  searching: boolean;
+  search?: SearchView;
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  hasLater: boolean;
+  loadingLater: boolean;
+  currentReadWatermark?: number;
+  unreadDividerMessageId: string | null;
+  unreadJumpTarget: UnreadJumpTarget | null;
+  unreadTargetIsLatest: boolean;
+  jumpingToUnread: boolean;
+  unreadScrollRequest: UnreadScrollRequest | null;
+  scrollToEndNonce: number;
   deliveries: Map<string, MessageDelivery>;
   withdrawingMessageId: string | null;
   stopPending: boolean;
@@ -76,7 +96,7 @@ export interface TopicConversationBodyProps {
   sendError: string | null;
   attachments: DraftAttachment[];
   topicResources: TopicResource[];
-  restoreDraftRequest: { text: string; seq: number } | null;
+  restoreDraftRequest: { text: string; seq: number; draftKey?: string } | null;
   renderSystemNote?: (message: Message) => ReactNode;
   unanchoredActiveTakeovers: BotTakeover[];
   canOpenTakeoverScreen: (takeover: BotTakeover) => boolean;
@@ -98,6 +118,10 @@ export interface TopicConversationBodyProps {
   onDownloadAttachment: (attachment: MessageAttachment) => void;
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void;
   onLoadEarlier: () => void;
+  onLoadLater: () => void;
+  onJumpToUnread: () => void;
+  onJumpToLatest: () => void;
+  onVisibleReadProgress: (snapshot: VisibleReadSnapshot) => void;
   onWithdrawMessage: (message: Message) => void;
   onInterruptForMessage: (runIds: string[]) => void;
   onSubmitInteraction: (messageId: string, blockId: string, payload: Record<string, unknown>) => Promise<void>;
@@ -105,11 +129,14 @@ export interface TopicConversationBodyProps {
   onRecordDecision: (message: Message) => void;
   onOpenDecisions: () => void;
   onQuoteToDraft: (snippet: { text: string; mentionName?: string }) => void;
+  onQuoteReply: (message: Message) => void;
+  onJumpToQuote: (quote: MessageQuote) => void;
   onUpload: (files: FileList | File[]) => Promise<void>;
+  onRetryAttachment?: (id: string) => void | Promise<void>;
   onRemoveAttachment: (id: string) => void;
   onRestoreAttachments: (items: DraftAttachment[]) => void;
   onAttachExisting: (item: DraftAttachment) => void;
-  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => Promise<boolean>;
+  onSend: (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode, replyToMessageId?: string) => Promise<boolean>;
   canInterruptComposer: (mentions: string[]) => boolean;
   onOpenSubtopic: () => void;
 }
@@ -134,12 +161,16 @@ export function TopicConversationBody({
   canManage,
   agents,
   members,
+  machines,
+  directModels,
+  directModelsLoading,
+  modelService,
   groups,
   projects,
   onTopicCreated,
   composerRef,
   composerHeight,
-  filteredMessages,
+  messages,
   workStates,
   runs,
   runHistoryRuns,
@@ -150,9 +181,18 @@ export function TopicConversationBody({
   decidingId,
   decideFailure,
   retryingRunId,
-  searching,
+  search,
   hasEarlier,
   loadingEarlier,
+  hasLater,
+  loadingLater,
+  currentReadWatermark,
+  unreadDividerMessageId,
+  unreadJumpTarget,
+  unreadTargetIsLatest,
+  jumpingToUnread,
+  unreadScrollRequest,
+  scrollToEndNonce,
   deliveries,
   withdrawingMessageId,
   stopPending,
@@ -182,6 +222,10 @@ export function TopicConversationBody({
   onDownloadAttachment,
   onPreviewAttachment,
   onLoadEarlier,
+  onLoadLater,
+  onJumpToUnread,
+  onJumpToLatest,
+  onVisibleReadProgress,
   onWithdrawMessage,
   onInterruptForMessage,
   onSubmitInteraction,
@@ -189,7 +233,10 @@ export function TopicConversationBody({
   onRecordDecision,
   onOpenDecisions,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
   onUpload,
+  onRetryAttachment,
   onRemoveAttachment,
   onRestoreAttachments,
   onAttachExisting,
@@ -220,6 +267,10 @@ export function TopicConversationBody({
           currentUserName={currentUserName}
           agents={agents}
           members={members}
+          machines={machines}
+          directModels={directModels}
+          directModelsLoading={directModelsLoading}
+          modelService={modelService}
           groups={groups}
           projects={projects}
           onCreated={(created) => onTopicCreated?.(created)}
@@ -231,7 +282,7 @@ export function TopicConversationBody({
             viewportId={embedded ? `sheet-stream-${topic.id}` : undefined}
             topic={topic}
             config={config}
-            messages={filteredMessages}
+            messages={messages}
             workStates={workStates}
             runs={runs}
             operations={operations}
@@ -247,10 +298,24 @@ export function TopicConversationBody({
             onOpenSubtopic={onSelectTopic}
             onDownload={onDownloadAttachment}
             onPreviewAttachment={onPreviewAttachment}
-            searching={searching}
+            search={search}
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={onLoadEarlier}
+            hasLater={hasLater}
+            loadingLater={loadingLater}
+            onLoadLater={onLoadLater}
+            onJumpToLatest={onJumpToLatest}
+            currentReadWatermark={currentReadWatermark}
+            unreadDividerMessageId={unreadDividerMessageId}
+            unreadJumpTarget={unreadJumpTarget}
+            unreadTargetIsLatest={unreadTargetIsLatest}
+            jumpingToUnread={jumpingToUnread}
+            onJumpToUnread={onJumpToUnread}
+            unreadScrollRequest={unreadScrollRequest}
+            scrollToEndNonce={scrollToEndNonce}
+            bottomInset={composerHeight}
+            onVisibleReadProgress={onVisibleReadProgress}
             deliveries={deliveries}
             onWithdrawMessage={onWithdrawMessage}
             withdrawingMessageId={withdrawingMessageId}
@@ -263,6 +328,7 @@ export function TopicConversationBody({
                   {unanchoredActiveTakeovers.map((tk) => (
                     <TopicTakeoverCardItem
                       key={tk.id}
+                      topic={topic}
                       takeover={tk}
                       currentUserId={currentUserId}
                       canManage={canManage}
@@ -286,6 +352,8 @@ export function TopicConversationBody({
             jumpTarget={jumpTarget}
             highlightedMessageId={highlightedMessageId}
             onQuoteToDraft={onQuoteToDraft}
+            onQuoteReply={onQuoteReply}
+            onJumpToQuote={onJumpToQuote}
           />
           <div className="chat-composer" ref={composerRef}>
             {topic.mode === "free" ? (
@@ -300,9 +368,11 @@ export function TopicConversationBody({
               onStop={onStopActiveRuns}
               attachments={attachments}
               onUpload={onUpload}
+              onRetryAttachment={onRetryAttachment}
               onRemoveAttachment={onRemoveAttachment}
               onPreviewAttachment={onPreviewAttachment}
               draftId={topic.id}
+              draftScope={{ userId: currentUserId, workspaceId: config.workspaceId }}
               onRestoreAttachments={onRestoreAttachments}
               onAttachExisting={onAttachExisting}
               config={config}

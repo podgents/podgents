@@ -7,7 +7,44 @@ import (
 	"testing"
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
+	"github.com/podgents/podgents/server/internal/topic"
 )
+
+func TestWithdrawInteractionReply(t *testing.T) {
+	env := newT05EnvWithSchema(t, "podgents_withdraw_interaction")
+	token, userID := env.registerUser("owner@example.dev", "Owner")
+	created := env.request(http.MethodPost, "/api/v1/workspaces", token, map[string]any{"name": "Replies"})
+	expectStatus(t, created, http.StatusCreated, "create workspace")
+	ws := str(created.body, "id")
+	machineID, _ := env.enrollMachine(token, ws, 1)
+	agentID := env.createRunAgent(token, ws, machineID, "Agent")
+	grant := env.request(http.MethodPut, "/api/v1/workspaces/"+ws+"/agents/"+agentID+"/permissions", token,
+		map[string]any{"permission_points": []string{string(v1.PermTopicMessage)}})
+	expectStatus(t, grant, http.StatusOK, "grant topic messages")
+	id := str(env.createMentionTopic(token, ws, agentID, "Review", "Check status"), "id")
+	question, err := env.topics.PostMessage(t.Context(), ws, id, topic.AgentActor(agentID, userID), topic.MessageInput{
+		Body: "Proceed?", Blocks: []topic.MessageBlock{{"id": "check", "type": "confirm", "title": "Proceed"}},
+	}, topic.RequestMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := "/api/v1/workspaces/" + ws + "/topics/" + id + "/messages/"
+	submit := func() response {
+		return env.requestWithHeaders(http.MethodPost, messages+question.ID+"/interactions/check/submit", token,
+			map[string]any{"payload": map[string]any{"decision": "confirmed", "note": "private explanation"}},
+			map[string]string{"Idempotency-Key": "confirm-reply"})
+	}
+	posted := submit()
+	expectStatus(t, posted, http.StatusOK, "submit interaction")
+	reply := str(posted.body["reply_message"].(map[string]any), "id")
+	expectStatus(t, env.request(http.MethodPost, messages+reply+"/withdraw", token, nil), http.StatusOK, "withdraw reply")
+	expectStatus(t, submit(), http.StatusNotFound, "replay hidden reply")
+	source := env.request(http.MethodGet, messages+question.ID, token, nil)
+	expectStatus(t, source, http.StatusOK, "source message")
+	if strings.Contains(string(source.raw), "private explanation") {
+		t.Fatal("source leaked withdrawn reply")
+	}
+}
 
 func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	env := newT05EnvWithSchema(t, "podgents_queued_msg_ctrl_it")
@@ -83,8 +120,30 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	}
 
 	// Post Message 2 while Run 1 is active -> next claim attaches it as queued input visible on ListTopicRuns.
-	msg2 := env.postMention(ownerToken, workspaceID, topicID, agentID, "Queued follow-up to withdraw")
-	msg2ID := str(msg2, "id")
+	messages := "/api/v1/workspaces/" + workspaceID + "/topics/" + topicID + "/messages"
+	payload := map[string]any{
+		"body_format": "markdown", "body": "Queued follow-up to withdraw", "mentions": []string{agentID},
+		"client_message_id": "queued-follow-up",
+	}
+	headers := map[string]string{"Idempotency-Key": "queued-follow-up-key"}
+	msg2 := env.requestWithHeaders(http.MethodPost, messages, ownerToken, payload, headers)
+	expectStatus(t, msg2, http.StatusOK, "post follow-up")
+	msg2ID := str(msg2.body, "id")
+	cached := env.requestWithHeaders(http.MethodPost, messages, ownerToken, payload, headers)
+	expectStatus(t, cached, http.StatusOK, "replay visible message")
+	if str(cached.body, "id") != msg2ID || str(cached.body, "body") != payload["body"] {
+		t.Fatal("visible receipt changed on replay")
+	}
+	retry := env.request(http.MethodPost, messages, ownerToken, payload)
+	expectStatus(t, retry, http.StatusOK, "retry with a new HTTP key")
+	if str(retry.body, "id") != msg2ID {
+		t.Fatal("client message retry created a duplicate")
+	}
+	visible := env.request(http.MethodGet, messages+"/"+msg2ID, otherToken, nil)
+	expectStatus(t, visible, http.StatusOK, "visible follow-up")
+	if _, ok := visible.body["client_message_id"]; ok {
+		t.Fatal("message detail disclosed the author's client ID")
+	}
 	_ = env.claim(machineToken)
 
 	runsResp := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/runs", ownerToken, nil)
@@ -112,14 +171,64 @@ func TestQueuedMessageInputsWithdrawAndInterrupt(t *testing.T) {
 	}
 
 	// Owner withdraws unread Message 2 -> succeeds, removes from ListMessages, cancels work item and run_input.
-	withdraw2 := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages/"+msg2ID+"/withdraw", ownerToken, nil)
+	withdraw := func(token string) response {
+		return env.requestWithHeaders(http.MethodPost, messages+"/"+msg2ID+"/withdraw", token, nil, map[string]string{"Idempotency-Key": "withdraw-follow-up"})
+	}
+	withdraw2 := withdraw(ownerToken)
 	expectStatus(t, withdraw2, http.StatusOK, "withdraw unread message")
 	if str(withdraw2.body, "withdrawn_at") == "" {
 		t.Fatalf("withdrawn_at must be populated: %v", withdraw2.body)
 	}
+	for caller, token := range map[string]string{
+		"another member":     otherToken,
+		"the author's agent": str(lease1, "run_token"),
+	} {
+		denied := withdraw(token)
+		expectStatus(t, denied, http.StatusForbidden, "replay withdrawal as "+caller)
+		if strings.Contains(string(denied.raw), "client_message_id") {
+			t.Fatalf("withdrawal replay disclosed the author's client ID to %s", caller)
+		}
+	}
+	cachedWithdrawal := withdraw(ownerToken)
+	expectStatus(t, cachedWithdrawal, http.StatusOK, "replay withdrawal")
+	if cachedWithdrawal.headers.Get("Idempotent-Replay") != "true" {
+		t.Fatal("expected the author's cached withdrawal receipt")
+	}
+	if str(cachedWithdrawal.body, "id") != msg2ID || str(cachedWithdrawal.body, "body") != "" {
+		t.Fatal("unexpected cached withdrawal")
+	}
 	// Idempotent second withdraw returns 200.
 	withdraw2Again := env.request(http.MethodPost, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages/"+msg2ID+"/withdraw", ownerToken, nil)
 	expectStatus(t, withdraw2Again, http.StatusOK, "idempotent withdraw")
+	if str(withdraw2Again.body, "withdrawn_at") != str(withdraw2.body, "withdrawn_at") || str(withdraw2Again.body, "id") != msg2ID {
+		t.Fatal("withdrawal receipt changed on retry")
+	}
+	for _, receipt := range []response{withdraw2, cachedWithdrawal, withdraw2Again} {
+		if str(receipt.body, "client_message_id") != payload["client_message_id"] {
+			t.Fatal("withdrawal did not identify the original client message")
+		}
+	}
+	for _, token := range []string{ownerToken, otherToken} {
+		expectStatus(t, env.request(http.MethodGet, messages+"/"+msg2ID, token, nil), http.StatusNotFound, "withdrawn detail")
+	}
+	search := env.request(http.MethodGet, messages+"?query=follow-up", otherToken, nil)
+	expectStatus(t, search, http.StatusOK, "search after withdrawal")
+	if len(search.body["items"].([]any)) != 0 {
+		t.Fatal("search found a withdrawn message")
+	}
+	for _, h := range []map[string]string{headers, nil} {
+		replay := env.requestWithHeaders(http.MethodPost, messages, ownerToken, payload, h)
+		expectStatus(t, replay, http.StatusNotFound, "retry after withdrawal")
+		if h == nil {
+			details, _ := replay.body["error"].(map[string]any)["details"].(map[string]any)
+			if str(details, "reason") != "message_withdrawn" {
+				t.Fatalf("expected terminal client ID rejection, got %v", replay.body)
+			}
+		}
+	}
+	if strings.Contains(string(withdraw2.raw)+string(withdraw2Again.raw), "Queued follow-up") {
+		t.Fatal("withdrawal returned message content")
+	}
 
 	listAfterWithdraw := env.request(http.MethodGet, "/api/v1/workspaces/"+workspaceID+"/topics/"+topicID+"/messages", ownerToken, nil)
 	expectStatus(t, listAfterWithdraw, http.StatusOK, "list messages after withdraw")

@@ -14,7 +14,6 @@ import {
   type TopicGridPreferences,
 } from "@/lib/topicLayout";
 import { useOptionalTopicDrawer } from "@/providers/topicDrawer";
-import { useUnread } from "@/providers/unread";
 import type {
   ActiveDragState,
   ActiveInteractionSession,
@@ -41,12 +40,11 @@ export type { TopicCardsViewProps };
 export function TopicCardsView(props: TopicCardsViewProps) {
   const {
     topics, loading, failure, hasMore, loadingMore, onLoadMore, onReload, config, stream,
-    currentUserId, agents, members, machines, groups, projects, projectName, canManage,
+    currentUserId, agents, members, machines, directModels = null, directModelsLoading = false, modelService = null, groups, projects, projectName, canManage,
     filters, onFiltersChange, onLayoutChange, onOpenPlaza, highlightedTopicId, creating,
     onOpenNew, onCloseNew, onCreatedTopic, onOpenRun, onSetPinned, onSetArchived,
     onPreviewAttachment, onDownloadAttachment, sizeScope, skipEntrance = false,
   } = props;
-  const { markRead } = useUnread();
   const topicDrawer = useOptionalTopicDrawer();
   const activeDrawerTopicId = topicDrawer?.open ? topicDrawer.topicId : null;
 
@@ -175,7 +173,6 @@ export function TopicCardsView(props: TopicCardsViewProps) {
     rects: layout.gridLayout.rects,
     gridLayoutRef: layout.gridLayoutRef,
     scrollerRef,
-    markRead,
   });
 
   const parentTitleMap = useMemo(() => {
@@ -199,12 +196,10 @@ export function TopicCardsView(props: TopicCardsViewProps) {
 
   const openTopicSidebar = useCallback(
     (topicId: string, detailOpen: boolean) => {
-      const target = deck.visibleTopics.find((item) => item.id === topicId) ?? topics.find((item) => item.id === topicId);
-      if (target) markRead(target.id, target.watermark);
       topicDrawer?.openTopic(topicId, { detailOpen });
       updates.clearPendingUpdate(topicId);
     },
-    [deck.visibleTopics, topics, markRead, topicDrawer, updates.clearPendingUpdate],
+    [topicDrawer, updates.clearPendingUpdate],
   );
 
   const handleLocateOrOpenSubtopic = useCallback(
@@ -341,6 +336,10 @@ export function TopicCardsView(props: TopicCardsViewProps) {
         currentUserId={currentUserId}
         agents={agents}
         members={members}
+        machines={machines}
+        directModels={directModels}
+        directModelsLoading={directModelsLoading}
+        modelService={modelService}
         groups={groups}
         projects={projects}
         onClose={onCloseNew}

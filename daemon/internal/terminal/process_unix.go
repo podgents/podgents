@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -20,8 +21,17 @@ type shellProcess struct {
 	stdin          io.WriteCloser
 	stdout         io.Reader
 	stderr         io.Reader
+	stdoutCloser   io.Closer
+	stderrCloser   io.Closer
 	master         *os.File
 	supportsResize bool
+	pgid           int
+
+	mu               sync.Mutex
+	exited           bool
+	done             chan struct{}
+	terminateOnce    sync.Once
+	closeReadersOnce sync.Once
 }
 
 // machineShell picks a usable login shell. Service accounts often have nologin as their shell,
@@ -65,25 +75,46 @@ func startProcess(command *exec.Cmd, tty bool, cols, rows int, env []string) (*s
 		}
 		return &shellProcess{
 			command: command, stdin: master, stdout: master, master: master, supportsResize: true,
+			pgid: command.Process.Pid,
+			done: make(chan struct{}),
 		}, nil
 	}
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := command.StdoutPipe()
+	// Use explicit os.Pipe pairs so exec.Cmd.Wait can run independently of pipe readers.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
-	stderr, err := command.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	command.Stdout = stdoutW
+	command.Stderr = stderrW
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, err
 	}
-	return &shellProcess{command: command, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	return &shellProcess{
+		command: command, stdin: stdin, stdout: stdoutR, stderr: stderrR,
+		stdoutCloser: stdoutR, stderrCloser: stderrR,
+		pgid: command.Process.Pid,
+		done: make(chan struct{}),
+	}, nil
 }
 
 func (p *shellProcess) resize(cols, rows int) {
@@ -93,25 +124,103 @@ func (p *shellProcess) resize(cols, rows int) {
 	_ = pty.Setsize(p.master, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 }
 
+// wait observes the primary shell exiting, terminates any lingering descendants in its process
+// group and disables further signaling in the SAME critical section BEFORE calling Wait() to reap,
+// guaranteeing PGID ownership and preventing any signal from reaching a reused PID after reap.
+func (p *shellProcess) wait() error {
+	if p == nil || p.command == nil {
+		return nil
+	}
+	if p.pgid > 0 && waitExitBeforeReap(p.pgid) {
+		p.mu.Lock()
+		if !p.exited {
+			_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+			p.exited = true
+			if p.done != nil {
+				close(p.done)
+			}
+		}
+		p.mu.Unlock()
+	}
+	err := p.command.Wait()
+	p.markExited()
+	return err
+}
+
+// markExited records that the shell process has been reaped so deferred signals never hit a reused PID.
+func (p *shellProcess) markExited() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	if !p.exited {
+		p.exited = true
+		if p.done != nil {
+			close(p.done)
+		}
+	}
+	p.mu.Unlock()
+}
+
+// closeReaders closes local pipe/PTY read descriptors without signaling any process group.
+func (p *shellProcess) closeReaders() {
+	if p == nil {
+		return
+	}
+	p.closeReadersOnce.Do(func() {
+		if p.master != nil {
+			_ = p.master.Close()
+		}
+		if p.stdoutCloser != nil {
+			_ = p.stdoutCloser.Close()
+		}
+		if p.stderrCloser != nil {
+			_ = p.stderrCloser.Close()
+		}
+	})
+}
+
 // terminate stops the whole process group: the shell and anything it started.
 func (p *shellProcess) terminate() {
 	if p == nil || p.command == nil || p.command.Process == nil {
 		return
 	}
-	pid := p.command.Process.Pid
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	go func() {
-		time.Sleep(2 * time.Second)
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-	}()
+	p.terminateOnce.Do(func() {
+		p.mu.Lock()
+		if p.exited {
+			p.mu.Unlock()
+			return
+		}
+		pid := p.command.Process.Pid
+		done := p.done
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		p.mu.Unlock()
+
+		go func() {
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+				return
+			case <-timer.C:
+			}
+			p.mu.Lock()
+			if !p.exited {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+			p.mu.Unlock()
+		}()
+	})
 }
 
 func (p *shellProcess) close() {
-	if p.master != nil {
-		_ = p.master.Close()
+	if p == nil {
 		return
 	}
-	_ = p.stdin.Close()
+	p.closeReaders()
+	if p.master == nil && p.stdin != nil {
+		_ = p.stdin.Close()
+	}
 }
 
 // exitCode maps the wait error to a process exit status; a signal is reported as 128+signal.

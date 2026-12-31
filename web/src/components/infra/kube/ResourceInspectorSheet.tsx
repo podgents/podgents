@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Download, Eye, EyeOff, Lock, Pencil, Radio, RefreshCw, RotateCw, Save, ScrollText, SlidersHorizontal, TerminalSquare, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { useOptionalToast } from "@/components/ui/toast";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockTitle } from "@/components/ui/code-block";
 import { StatusDot } from "@/components/ui/pill";
 import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -196,7 +198,7 @@ function ResourceSummaryPane({ detail, canReadLogs, canPodExec, onOpenTerminal, 
   detail: KubeResourceDetail; canReadLogs: boolean; canPodExec: boolean;
   onOpenTerminal: (ns: string, pod: string, c?: string) => void; onOpenLogs: (c?: string) => void;
 }) {
-  const { t } = useI18n(), format = useFormat();
+  const { t } = useI18n(), format = useFormat(), toastCtx = useOptionalToast();
   const obj = detail.object, meta = asObj(obj.metadata), spec = asObj(obj.spec), status = asObj(obj.status);
   const labels = (meta.labels as Record<string, string> | undefined) ?? {}, nodeInfo = (status.nodeInfo as Record<string, string> | undefined) ?? {};
   const createdAt = typeof meta.creationTimestamp === "string" ? meta.creationTimestamp : undefined;
@@ -282,7 +284,7 @@ function ResourceSummaryPane({ detail, canReadLogs, canPodExec, onOpenTerminal, 
                   <span className="font-mono text-mini font-medium text-ink">{key}</span>
                   <div className="flex items-center gap-1">
                     {isSecret && !redacted ? <ActionIcon label={t(shown ? "infra.k8s.inspector.hide" : "infra.k8s.inspector.reveal")} icon={shown ? EyeOff : Eye} onClick={() => setRevealed((cur) => ({ ...cur, [key]: !cur[key] }))} /> : null}
-                    {!redacted ? <ActionIcon label={t("common.copy")} icon={copiedKey === key ? Check : Copy} iconClass={copiedKey === key ? "text-ok" : undefined} onClick={() => void navigator.clipboard?.writeText(decoded).then(() => { setCopiedKey(key); window.setTimeout(() => setCopiedKey(null), 1500); })} /> : null}
+                    {!redacted ? <ActionIcon label={t("common.copy")} icon={copiedKey === key ? Check : Copy} iconClass={copiedKey === key ? "text-ok" : undefined} onClick={() => void copyTextToClipboard(decoded).then((ok) => { if (ok) { setCopiedKey(key); window.setTimeout(() => setCopiedKey(null), 1500); } else { toastCtx?.toast({ message: t("common.copyFailed"), tone: "error" }); } })} /> : null}
                   </div>
                 </div>
                 <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2 px-2.5 py-1.5 font-mono text-micro text-ink-2">{redacted ? "••••••••" : shown ? decoded : "••••••••••••"}</pre>
@@ -323,6 +325,7 @@ function PodLogsPane({ clusterId, namespace, pod, containers, containersReady, i
   const [container, setContainer] = useState(initialContainer || containers[0] || ""), [filter, setFilter] = useState("");
   const [opts, setOpts] = useState({ tail: "200", previous: false, timestamps: true, following: false });
   const [lines, setLines] = useState<string[]>([]), prevInitialRef = useRef(initialContainer), scrollerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
 
   useEffect(() => {
     if (initialContainer && initialContainer !== prevInitialRef.current) { prevInitialRef.current = initialContainer; setContainer(initialContainer); return; }
@@ -347,7 +350,21 @@ function PodLogsPane({ clusterId, namespace, pod, containers, containersReady, i
     return () => ctrl.abort();
   }, [canQueryLogs, opts.following, baseQuery, clusterId, session.config.baseUrl, session.config.token, session.config.workspaceId, setFailure, t]);
 
-  useEffect(() => { if (scrollerRef.current) scrollerRef.current.scrollTop = scrollerRef.current.scrollHeight; }, [lines]);
+  useEffect(() => {
+    stickToBottomRef.current = true;
+  }, [namespace, pod, container, opts.previous, opts.following]);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [lines]);
+
+  const handleLogScroll = () => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+  };
 
   const keyword = filter.trim().toLowerCase();
   const visibleLines = useMemo(() => (keyword ? lines.filter((l) => l.toLowerCase().includes(keyword)) : lines), [lines, keyword]);
@@ -372,7 +389,7 @@ function PodLogsPane({ clusterId, namespace, pod, containers, containersReady, i
         <ActionIcon size="icon-sm" label={t("infra.k8s.logs.download")} icon={Download} onClick={downloadLogs} />
       </div>
       {failure ? <div className="p-4"><InfraError failure={failure} onRetry={() => void reload()} /></div> : null}
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-auto bg-code-bg px-3.5 py-3 font-mono text-[12px] leading-[1.65] text-code-fg">
+      <div ref={scrollerRef} onScroll={handleLogScroll} className="min-h-0 flex-1 overflow-auto bg-code-bg px-3.5 py-3 font-mono text-[12px] leading-[1.65] text-code-fg">
         {(loading || !canQueryLogs) && lines.length === 0 ? <SpinnerBox size={20} className="h-full" /> : visibleLines.length === 0 ? (
           <div className="grid h-full place-items-center text-small text-code-muted">{t("infra.k8s.logs.empty")}</div>
         ) : visibleLines.map((line, i) => <div key={i} className="whitespace-pre-wrap break-all hover:bg-code-head/70">{line}</div>)}

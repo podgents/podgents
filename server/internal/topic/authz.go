@@ -120,16 +120,21 @@ func (s *Service) authorizeActor(ctx context.Context, q sqlkit.Querier, workspac
 		if role == "" {
 			return "", v1.NewAPIError(v1.ErrWorkspaceScope, nil)
 		}
-		enabled, err := loadAgentEnabled(ctx, q, workspaceID, actor.ID)
+		enabled, kind, err := loadAgentStatus(ctx, q, workspaceID, actor.ID)
 		if err != nil {
 			return "", err
 		}
 		if !enabled {
 			return "", v1.NewAPIError(v1.ErrForbidden, map[string]any{"reason": "agent_disabled"})
 		}
-		points, err := loadAgentGrant(ctx, q, workspaceID, actor.ID, actor.UserID)
-		if err != nil {
-			return "", err
+		var points []string
+		if kind == "direct_model" {
+			points = directModelGrantPoints(permissions)
+		} else {
+			points, err = loadAgentGrant(ctx, q, workspaceID, actor.ID, actor.UserID)
+			if err != nil {
+				return "", err
+			}
 		}
 		decision := authz.Decide(authz.Actor{
 			Kind: authz.ActorAgent, ID: actor.ID, WorkspaceID: workspaceID,
@@ -153,18 +158,37 @@ func deniedError(decision authz.Decision) error {
 	return v1.NewAPIError(code, map[string]any{"reason": decision.Reason})
 }
 
-func loadAgentEnabled(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string) (bool, error) {
-	enabled, err := sqlkit.QueryScalar[bool](ctx, q, `
-		SELECT enabled FROM agents
+var directModelBasePermissions = []v1.PermissionPoint{
+	v1.PermTopicMessage,
+	v1.PermTopicManage,
+	v1.PermFileUpload,
+	v1.PermFileDownload,
+}
+
+func directModelGrantPoints(permissions []v1.PermissionPoint) []string {
+	out := make([]string, 0, len(directModelBasePermissions))
+	for _, point := range directModelBasePermissions {
+		if v1.HasPermission(permissions, point) {
+			out = append(out, string(point))
+		}
+	}
+	return out
+}
+
+func loadAgentStatus(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string) (bool, string, error) {
+	var enabled bool
+	var kind string
+	err := q.QueryRow(ctx, `
+		SELECT enabled, kind FROM agents
 		WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL`,
-		workspaceID, agentID)
+		workspaceID, agentID).Scan(&enabled, &kind)
 	if sqlkit.IsNotFound(err) {
-		return false, v1.NewAPIError(v1.ErrNotFound, nil)
+		return false, "", v1.NewAPIError(v1.ErrNotFound, nil)
 	}
 	if err != nil {
-		return false, v1.NewAPIError(v1.ErrUnavailable, nil)
+		return false, "", v1.NewAPIError(v1.ErrUnavailable, nil)
 	}
-	return enabled, nil
+	return enabled, kind, nil
 }
 
 func loadAgentGrant(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string) ([]string, error) {
@@ -196,6 +220,7 @@ func grantPoints(points []string) []v1.PermissionPoint {
 // agentBrief holds agent metadata needed to validate participants and rosters.
 type agentBrief struct {
 	ID        string
+	Kind      string
 	Name      string
 	CreatedBy string
 	Enabled   bool
@@ -204,11 +229,11 @@ type agentBrief struct {
 
 func loadAgentBrief(ctx context.Context, q sqlkit.Querier, workspaceID, agentID string) (agentBrief, error) {
 	brief, err := sqlkit.QueryOne(ctx, q, `
-		SELECT id::text, name, created_by::text, enabled, deleted_at IS NOT NULL
+		SELECT id::text, kind, name, created_by::text, enabled, deleted_at IS NOT NULL
 		FROM agents WHERE workspace_id = $1 AND id = $2`,
 		func(s sqlkit.Scanner) (agentBrief, error) {
 			var b agentBrief
-			err := s.Scan(&b.ID, &b.Name, &b.CreatedBy, &b.Enabled, &b.Deleted)
+			err := s.Scan(&b.ID, &b.Kind, &b.Name, &b.CreatedBy, &b.Enabled, &b.Deleted)
 			return b, err
 		}, workspaceID, agentID)
 	if sqlkit.IsNotFound(err) {
@@ -229,11 +254,11 @@ func loadAgentBriefs(ctx context.Context, q sqlkit.Querier, workspaceID string, 
 		return map[string]agentBrief{}, nil
 	}
 	briefs, err := sqlkit.QueryMap(ctx, q, `
-		SELECT id::text, name, created_by::text, enabled, deleted_at IS NOT NULL
+		SELECT id::text, kind, name, created_by::text, enabled, deleted_at IS NOT NULL
 		FROM agents WHERE workspace_id = $1 AND id = ANY($2::uuid[])`,
 		func(s sqlkit.Scanner) (string, agentBrief, error) {
 			var b agentBrief
-			err := s.Scan(&b.ID, &b.Name, &b.CreatedBy, &b.Enabled, &b.Deleted)
+			err := s.Scan(&b.ID, &b.Kind, &b.Name, &b.CreatedBy, &b.Enabled, &b.Deleted)
 			return b.ID, b, err
 		}, workspaceID, ids)
 	if err != nil {
@@ -243,11 +268,11 @@ func loadAgentBriefs(ctx context.Context, q sqlkit.Querier, workspaceID string, 
 }
 
 // canUse reports whether userID may currently trigger agentID.
-func (d deps) canUse(ctx context.Context, workspaceID, agentID, userID string, arranged bool) (bool, error) {
+func (d deps) canUse(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string, arranged bool) (bool, error) {
 	if d.usage == nil {
 		return false, v1.NewAPIError(v1.ErrUnavailable, map[string]any{"reason": "agent_usage_unavailable"})
 	}
-	decision, err := d.usage.CheckUsage(ctx, workspaceID, agentID, userID, arranged)
+	decision, err := d.usage.CheckUsageWith(ctx, q, workspaceID, agentID, userID, arranged)
 	if err != nil {
 		var apiErr v1.APIError
 		if errors.As(err, &apiErr) && (apiErr.Code == v1.ErrNotFound || apiErr.Code == v1.ErrAgentUsageDenied) {
@@ -335,7 +360,7 @@ func isParticipant(ctx context.Context, q sqlkit.Querier, workspaceID, topicID, 
 // canManage reports whether actor may change participants, visibility, mode, and owner.
 func (s *Service) canManage(ctx context.Context, q sqlkit.Querier, topic topicRow, actor Actor) (bool, error) {
 	if actor.Kind == "agent" {
-		if actor.ID != topic.OwnerID {
+		if actor.ID != topic.OwnerID && actor.ID != topic.DirectModelAgentID {
 			row, err := loadAgentBrief(ctx, q, topic.WorkspaceID, actor.ID)
 			if err != nil {
 				return false, err

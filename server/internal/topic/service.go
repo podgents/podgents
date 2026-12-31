@@ -22,7 +22,7 @@ import (
 
 // UsageChecker validates that the originating user may use a private agent on every trigger.
 type UsageChecker interface {
-	CheckUsage(ctx context.Context, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error)
+	CheckUsageWith(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error)
 }
 
 // GateCheckpoint atomically attaches a new interaction card to its run.
@@ -60,12 +60,14 @@ type deps struct {
 // Service is the entry point for topics, messages, rounds, and trigger decisions.
 type Service struct {
 	deps
-	fields         *field.Service
-	groups         *GroupService
-	projects       *ProjectService
-	titles         TextGenerator
-	titleTimeout   time.Duration
-	workflowEvents WorkflowEventSink
+	fields             *field.Service
+	groups             *GroupService
+	projects           *ProjectService
+	titles             TextGenerator
+	titleTimeout       time.Duration
+	workflowEvents     WorkflowEventSink
+	directModelCatalog DirectModelCatalog
+	directModels       DirectModelManager
 }
 
 // New builds the topic service.
@@ -80,7 +82,7 @@ func New(pool *pgxpool.Pool, usage UsageChecker, publisher *events.Publisher, op
 		opts.TitleTimeout = 6 * time.Second
 	}
 	shared := deps{pool: pool, pub: publisher, usage: usage, now: opts.Now, log: opts.Logger}
-	return &Service{
+	svc := &Service{
 		deps:         shared,
 		fields:       field.New(pool),
 		groups:       &GroupService{deps: shared},
@@ -88,6 +90,8 @@ func New(pool *pgxpool.Pool, usage UsageChecker, publisher *events.Publisher, op
 		titles:       opts.Titles,
 		titleTimeout: opts.TitleTimeout,
 	}
+	svc.projects.topics = svc
+	return svc
 }
 
 // SetWorkflowEvents wires event-triggered workflows after both services exist.

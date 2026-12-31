@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent as ReactDragEvent, type RefObject } from "react";
 
-import { readDraft } from "@/lib/composerDraft";
+import { readDraft, readDraftQuote, type DraftScope } from "@/lib/composerDraft";
 
 function hasDraggedFiles(event: ReactDragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -9,9 +9,9 @@ function hasDraggedFiles(event: ReactDragEvent<HTMLElement>): boolean {
 export interface UseTopicCardComposerStateParams {
   topicId: string;
   listTopicId: string;
+  draftScope?: DraftScope;
   sendingRef: RefObject<boolean>;
   attachmentCount: number;
-  onAcknowledge: () => void;
   onUploadFiles: (files: FileList) => Promise<void>;
 }
 
@@ -19,12 +19,12 @@ export interface UseTopicCardComposerStateParams {
 export function useTopicCardComposerState({
   topicId,
   listTopicId,
+  draftScope,
   sendingRef,
   attachmentCount,
-  onAcknowledge,
   onUploadFiles,
 }: UseTopicCardComposerStateParams) {
-  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId)));
+  const [composerActive, setComposerActive] = useState(() => Boolean(readDraft(listTopicId, draftScope) || readDraftQuote(listTopicId, draftScope)));
   const [autoMention, setAutoMention] = useState(false);
   const [mentionRequest, setMentionRequest] = useState<{ name: string; seq: number } | null>(null);
   const [quickDraft, setQuickDraft] = useState("");
@@ -80,7 +80,7 @@ export function useTopicCardComposerState({
           return;
         }
       }
-      if (readDraft(topicId).trim().length > 0 || attachmentCount > 0) return;
+      if (readDraft(topicId, draftScope).trim().length > 0 || readDraftQuote(topicId, draftScope) || attachmentCount > 0) return;
       collapseComposer();
     };
     const onPointerDown = (event: PointerEvent) => maybeCollapse(event.target);
@@ -91,7 +91,7 @@ export function useTopicCardComposerState({
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("focusin", onFocusIn, true);
     };
-  }, [composerActive, sendingRef, topicId, attachmentCount, collapseComposer]);
+  }, [composerActive, sendingRef, topicId, draftScope?.userId, draftScope?.workspaceId, attachmentCount, collapseComposer]);
 
   // Reset the file drop overlay if a drag is cancelled or ends outside the card.
   useEffect(() => {
@@ -141,12 +141,11 @@ export function useTopicCardComposerState({
       setFileDragOver(false);
       const files = event.dataTransfer?.files;
       if (files && files.length > 0) {
-        onAcknowledge();
         expandComposer();
         void onUploadFiles(files);
       }
     },
-    [onAcknowledge, expandComposer, onUploadFiles],
+    [expandComposer, onUploadFiles],
   );
 
   const handleSubmitted = useCallback(() => {
@@ -158,10 +157,9 @@ export function useTopicCardComposerState({
 
   const handleMentionAgent = useCallback(
     (agentName: string) => {
-      onAcknowledge();
       expandComposer({ targetName: agentName });
     },
-    [onAcknowledge, expandComposer],
+    [expandComposer],
   );
 
   return {

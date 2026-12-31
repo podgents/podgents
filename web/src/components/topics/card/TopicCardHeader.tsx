@@ -18,6 +18,7 @@ import type { SubtopicSummary, Topic, TopicStatus } from "@/lib/conversation";
 
 type TopicParticipant = Topic["participants"][number];
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/ime";
 import type { PresenceEntry } from "@/lib/presence";
 import type { TopicCardSize } from "@/lib/topicLayout";
 import { TopicCardMenu } from "./TopicCardMenu";
@@ -58,7 +59,6 @@ export interface TopicCardHeaderProps {
   progress?: { done: number; total: number };
   subtopics: readonly SubtopicSummary[];
   onPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
-  onAcknowledge: () => void;
   onTitleDraftChange: (value: string) => void;
   onStartRename: () => void;
   onCancelRename: () => void;
@@ -115,7 +115,6 @@ export const TopicCardHeader = memo(function TopicCardHeader({
   progress,
   subtopics,
   onPointerDown,
-  onAcknowledge,
   onTitleDraftChange,
   onStartRename,
   onCancelRename,
@@ -190,6 +189,7 @@ export const TopicCardHeader = memo(function TopicCardHeader({
               aria-label={t("topic.rename")}
               onChange={(event) => onTitleDraftChange(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   onCommitTitle();
@@ -206,10 +206,7 @@ export const TopicCardHeader = memo(function TopicCardHeader({
               <button
                 type="button"
                 className="tc-title-btn"
-                onClick={() => {
-                  onAcknowledge();
-                  onOpenFocus(topic.id);
-                }}
+                onClick={() => onOpenFocus(topic.id)}
               >
                 {topic.title}
               </button>
@@ -273,10 +270,7 @@ export const TopicCardHeader = memo(function TopicCardHeader({
             title={t("chat.detail")}
             aria-label={t("chat.detail")}
             aria-expanded={detailOpen}
-            onClick={() => {
-              onAcknowledge();
-              onOpenDetail(topic);
-            }}
+            onClick={() => onOpenDetail(topic)}
           >
             <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

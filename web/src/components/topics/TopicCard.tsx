@@ -9,6 +9,7 @@ import {
 import { Upload } from "lucide-react";
 
 import { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
+import { scopedDraftKey } from "@/lib/composerDraft";
 import { useSpotlight } from "@/hooks/useMotion";
 import { cn } from "@/lib/cn";
 import type { Message, Operation, Run, TopicStatus } from "@/lib/conversation";
@@ -22,6 +23,7 @@ import type { CardResizeEdge, TopicCardProps } from "./card/types";
 import { useTopicCardActions } from "./card/useTopicCardActions";
 import { useTopicCardComposerState } from "./card/useTopicCardComposerState";
 import { useTopicCardViewModel } from "./card/useTopicCardViewModel";
+import { useMessageJump } from "./useMessageJump";
 
 export type { CardResizeEdge, TopicCardProps };
 
@@ -48,7 +50,8 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const { t } = useI18n();
   const { spotlightStyle, onMouseMove, onMouseLeave } = useSpotlight();
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const attachmentDraft = useAttachmentDraft(config);
+  const draftScope = { userId: currentUserId, workspaceId: config.workspaceId };
+  const attachmentDraft = useAttachmentDraft(config, scopedDraftKey(listTopic.id, draftScope));
 
   const vm = useTopicCardViewModel({
     listTopic,
@@ -70,14 +73,15 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const composerState = useTopicCardComposerState({
     topicId: vm.topic.id,
     listTopicId: listTopic.id,
+    draftScope,
     sendingRef,
     attachmentCount: attachmentDraft.items.length,
-    onAcknowledge: vm.acknowledge,
     onUploadFiles: attachmentDraft.upload,
   });
 
   const actions = useTopicCardActions({
     config,
+    draftScope,
     topic: vm.topic,
     hydrated: vm.hydrated,
     canManage,
@@ -87,7 +91,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
     quickDraft: composerState.quickDraft,
     setQuickDraft: composerState.setQuickDraft,
     setComposerActive: composerState.setComposerActive,
-    acknowledge: vm.acknowledge,
     conversation: vm.conversation,
     attachmentDraft,
     onStatusChange,
@@ -96,6 +99,19 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
     onTopicUpdated,
   });
   sendingRef.current = actions.sending;
+
+  const messageJump = useMessageJump({
+    messages: vm.effectiveMessages,
+    loadUntilSequence: vm.conversation.actions.loadUntilSequence,
+  });
+
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      const authorName = vm.directory.get(message.author_kind, message.author_id).name;
+      actions.handleQuoteReply(message, authorName);
+    },
+    [vm.directory, actions.handleQuoteReply],
+  );
 
   const handleHeaderPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
@@ -113,6 +129,7 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
   const handleRetryRun = useCallback((runId: string) => void actions.retryFailedRun(runId), [actions.retryFailedRun]);
   const handleOpenTopicRun = useCallback((runId: string) => onOpenRun(vm.topic.id, runId), [onOpenRun, vm.topic.id]);
   const handleLoadEarlier = useCallback(() => void vm.conversation.actions.loadEarlier(), [vm.conversation.actions]);
+  const handleLoadLater = useCallback(() => void vm.conversation.actions.loadLater(), [vm.conversation.actions]);
   const handleWithdrawMessage = useCallback((msg: Message) => void actions.withdrawUserMessage(msg), [actions.withdrawUserMessage]);
   const handleInterruptForMessage = useCallback((runIds: string[]) => void actions.stopRuns(runIds), [actions.stopRuns]);
   const handleChangeStatus = useCallback((status: TopicStatus) => void actions.changeStatus(status), [actions.changeStatus]);
@@ -174,7 +191,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         onMouseLeave();
         if (familyRootId) onFamilyHover?.(null);
       }}
-      onPointerDown={vm.acknowledge}
       onDragEnter={composerState.handleCardDragEnter}
       onDragOver={composerState.handleCardDragOver}
       onDragLeave={composerState.handleCardDragLeave}
@@ -227,7 +243,6 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         progress={vm.progress}
         subtopics={vm.subtopics}
         onPointerDown={handleHeaderPointerDown}
-        onAcknowledge={vm.acknowledge}
         onTitleDraftChange={actions.setTitleDraft}
         onStartRename={actions.startRename}
         onCancelRename={actions.cancelRename}
@@ -255,27 +270,33 @@ export const TopicCard = memo(function TopicCard(props: TopicCardProps) {
         operations={vm.conversation.operations} directory={vm.directory} currentUserId={currentUserId}
         decidingId={actions.decidingId} decideFailure={actions.decideError?.message ?? null}
         retryingRunId={actions.retryingRunId} hasEarlier={vm.conversation.hasEarlier}
-        loadingEarlier={vm.conversation.loadingEarlier} deliveries={vm.deliveries}
+        loadingEarlier={vm.conversation.loadingEarlier} hasLater={vm.conversation.hasLater}
+        loadingLater={vm.conversation.loadingLater} loadingRange={vm.conversation.loadingRange}
+        deliveries={vm.deliveries}
         withdrawingMessageId={actions.withdrawingMessageId} interruptingRuns={actions.stopPending}
         onStartSubtopic={handleStartSubtopic} onDecide={handleDecideOperation} onStopRun={handleStopSingleRun}
         onRetryRun={handleRetryRun} onOpenRun={handleOpenTopicRun} onOpenSubtopic={onOpenSubtopic}
         onDownload={onDownloadAttachment} onPreviewAttachment={onPreviewAttachment} onLoadEarlier={handleLoadEarlier}
+        onLoadLater={handleLoadLater} onLoadRangeAfterSequence={vm.conversation.actions.loadRangeAfterSequence}
+        onJumpToLatestRange={vm.conversation.actions.jumpToLatest}
         onWithdrawMessage={handleWithdrawMessage} onInterruptForMessage={handleInterruptForMessage}
         onSubmitInteraction={actions.handleSubmitInteraction} onQuickReply={actions.handleQuickReply}
-        onQuoteToDraft={actions.handleQuoteToDraft}
+        onQuoteToDraft={actions.handleQuoteToDraft} onQuoteReply={handleQuoteReply}
+        onJumpToQuote={messageJump.jumpToQuote} jumpTarget={messageJump.jumpTarget}
+        highlightedMessageId={messageJump.highlightedMessageId}
       />
 
       <TopicCardComposer
-        topic={vm.topic} config={config} directory={vm.directory} presence={vm.presence}
+        topic={vm.topic} config={config} draftScope={draftScope} directory={vm.directory} presence={vm.presence}
         composerWrapRef={composerState.composerWrapRef} quickFileRef={composerState.quickFileRef}
         composerActive={composerState.composerActive} autoMention={composerState.autoMention}
         mentionRequest={composerState.mentionRequest} quickDraft={composerState.quickDraft}
         sending={actions.sending} sendError={actions.sendError} activeRunCount={vm.activeRuns.length}
         attachments={attachmentDraft.items} restoreDraftRequest={actions.restoreDraftRequest}
         quickReplyAriaLabel={quickReplyAriaLabel} sendAriaLabel={sendAriaLabel}
-        onQuickDraftChange={composerState.setQuickDraft} onAcknowledge={vm.acknowledge}
+        onQuickDraftChange={composerState.setQuickDraft}
         onExpandComposer={composerState.expandComposer} onCollapseComposer={composerState.collapseComposer}
-        onUpload={attachmentDraft.upload} onRemoveAttachment={attachmentDraft.remove}
+        onUpload={attachmentDraft.upload} onRetryAttachment={attachmentDraft.retry} onRemoveAttachment={attachmentDraft.remove}
         onRestoreAttachments={attachmentDraft.restore} onAttachExisting={attachmentDraft.attach}
         onPreviewAttachment={onPreviewAttachment} onSend={actions.sendMessage}
         onSubmitQuickReply={actions.submitQuickReply} onStopActiveRuns={handleStopActiveRuns}

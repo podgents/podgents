@@ -9,6 +9,7 @@ import type { Message, Topic } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import { useFormat } from "@/lib/useFormat";
 import type { Directory } from "../directory";
+import { Markdown } from "../Markdown";
 
 export interface SystemNoteProps {
   message: Message;
@@ -100,7 +101,7 @@ export const SystemNote = memo(function SystemNote({
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               {heading ? <b>{heading}</b> : null}
               {mentionEntries.map((entry) =>
-                entry.kind === "agent" ? (
+                entry.kind === "agent" && !entry.isDirectModel ? (
                   <EntityLink
                     key={entry.id}
                     kind="agent"
@@ -129,7 +130,13 @@ export const SystemNote = memo(function SystemNote({
             </div>
           ) : null}
           {type !== "subtopic_event" ? (
-            <div className={heading ? "text-tiny text-ink-2" : undefined}>{message.body}</div>
+            type === "project_task_dispatch" || type === "project_task_event" ? (
+              <div className="min-w-0 text-small text-ink">
+                <Markdown source={message.body ?? ""} />
+              </div>
+            ) : (
+              <div className={heading ? "text-tiny text-ink-2" : undefined}>{message.body}</div>
+            )
           ) : null}
           {type === "conclusion" && child ? (
             <button

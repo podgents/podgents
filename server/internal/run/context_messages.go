@@ -19,8 +19,12 @@ const (
 
 // messageLine formats one topic message line with sequence, timestamp, author, body, and block summary.
 func messageLine(message promptSource, names map[string]string) string {
-	line := fmt.Sprintf("#%d %s %s：%s", message.Sequence,
-		message.CreatedAt.Format(time.RFC3339), authorLabel(message, names), message.Body)
+	replyTag := ""
+	if message.ReplyToSequence > 0 {
+		replyTag = fmt.Sprintf("（回复 #%d）", message.ReplyToSequence)
+	}
+	line := fmt.Sprintf("#%d %s %s%s：%s", message.Sequence,
+		message.CreatedAt.Format(time.RFC3339), authorLabel(message, names), replyTag, message.Body)
 	if summary := topic.SummarizeBlocksForPrompt(message.BlocksRaw); summary != "" {
 		line += "\n" + summary
 	}
@@ -41,7 +45,15 @@ func pendingInputContent(body string, blocksRaw []byte) string {
 
 // formatPendingInput formats a newly arrived message for the pending-inputs section.
 func formatPendingInput(id, format, body string, blocksRaw []byte) string {
-	return fmt.Sprintf("- [%s]（%s）\n%s", shortID(id), format, pendingInputContent(body, blocksRaw))
+	return formatPendingInputWithReply(id, format, body, blocksRaw, 0)
+}
+
+func formatPendingInputWithReply(id, format, body string, blocksRaw []byte, replyToSeq int64) string {
+	replyTag := ""
+	if replyToSeq > 0 {
+		replyTag = fmt.Sprintf("，回复 #%d", replyToSeq)
+	}
+	return fmt.Sprintf("- [%s]（%s%s）\n%s", shortID(id), format, replyTag, pendingInputContent(body, blocksRaw))
 }
 
 // buildMemoryRecallCue constructs a clean associative recall cue from pending inputs, recent

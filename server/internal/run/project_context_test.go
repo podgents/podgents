@@ -1,0 +1,109 @@
+package run
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/podgents/podgents/server/internal/topic"
+)
+
+func TestRenderProjectLeadContextModes(t *testing.T) {
+	proj := promptProjectInfo{
+		ID:               "p-1",
+		Name:             "Billing Engine",
+		Key:              "PAY",
+		Status:           topic.ProjectStatusActive,
+		DispatchMode:     topic.ProjectDispatchReview,
+		Brief:            "Keep migrations backward compatible.",
+		MaxParallelTasks: 3,
+		Repositories: []topic.ProjectRepository{
+			{Name: "billing", URL: "https://github.com/acme/billing", DefaultBranch: "main"},
+		},
+	}
+	members := []promptProjectMember{
+		{AgentID: "a-worker", Name: "Coder", Role: topic.ProjectMemberRoleWorker, Enabled: true, Description: "Backend Go specialist"},
+		{AgentID: "a-rev", Name: "Reviewer", Role: topic.ProjectMemberRoleReviewer, Enabled: true},
+	}
+	tasks := []promptProjectTask{
+		{ID: "t-1", Seq: 1, Title: "Add ledger table", Status: topic.TaskStatusDone, Priority: topic.TaskPriorityHigh, AssigneeName: "Coder", PRURL: "https://github.com/acme/billing/pull/1"},
+		{ID: "t-2", Seq: 2, Title: "Expose API", Status: topic.TaskStatusTodo, Priority: topic.TaskPriorityMedium, AssigneeName: "Coder", DependsOnKeys: []string{"PAY-1"}, BlockedBy: 0},
+	}
+
+	reviewText := renderProjectLeadContext(proj, members, tasks)
+	for _, want := range []string{
+		"Billing Engine", "[PAY]", "Keep migrations backward compatible.",
+		"billing — https://github.com/acme/billing", "Coder", "Reviewer",
+		"PAY-1", "PAY-2", "依赖已满足", "先确认后派发模式", "podgents project task create p-1",
+	} {
+		if !strings.Contains(reviewText, want) {
+			t.Fatalf("review lead context missing %q:\n%s", want, reviewText)
+		}
+	}
+
+	proj.DispatchMode = topic.ProjectDispatchAutonomous
+	autoText := renderProjectLeadContext(proj, members, tasks)
+	if !strings.Contains(autoText, "自主推进模式") {
+		t.Fatalf("autonomous lead context missing autonomous instructions:\n%s", autoText)
+	}
+}
+
+func TestRenderProjectTaskContextWithUpstream(t *testing.T) {
+	proj := promptProjectInfo{
+		ID:     "p-1",
+		Name:   "Billing Engine",
+		Key:    "PAY",
+		Status: topic.ProjectStatusActive,
+		Brief:  "Use strict JSON tags.",
+		Repositories: []topic.ProjectRepository{
+			{Name: "billing", URL: "https://github.com/acme/billing", DefaultBranch: "main"},
+		},
+	}
+	item := promptProjectTask{
+		ID:           "t-2",
+		Seq:          2,
+		Title:        "Expose API",
+		Spec:         "Implement GET /invoices",
+		Status:       topic.TaskStatusInProgress,
+		Priority:     topic.TaskPriorityHigh,
+		ReviewerName: "Reviewer",
+	}
+	upstream := []promptProjectTask{
+		{
+			ID:            "t-1",
+			Seq:           1,
+			Title:         "Add ledger table",
+			Status:        topic.TaskStatusDone,
+			Branch:        "feat/ledger",
+			PRURL:         "https://github.com/acme/billing/pull/1",
+			ResultSummary: "Migration 0040 merged",
+		},
+	}
+
+	text := renderProjectTaskContext(proj, item, upstream)
+	for _, want := range []string{
+		"PAY-2", "Expose API", "Reviewer", "Use strict JSON tags.",
+		"Implement GET /invoices", "PAY-1", "feat/ledger", "Migration 0040 merged",
+		"podgents project task report p-1 t-2",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("task context missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestHashTopicStateTracksProjectContext(t *testing.T) {
+	base := topicPromptRow{
+		Title:          "Project Lead",
+		Visibility:     "public",
+		Mode:           "free",
+		ProjectContext: "## Board\n- PAY-1 todo",
+	}
+	updated := base
+	updated.ProjectContext = "## Board\n- PAY-1 done"
+
+	h1 := hashTopicState(base, nil, "")
+	h2 := hashTopicState(updated, nil, "")
+	if h1 == h2 {
+		t.Fatalf("expected hashTopicState to change when ProjectContext changes (%s)", h1)
+	}
+}

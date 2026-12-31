@@ -102,6 +102,7 @@ export const TopicCardPresenceRow = memo(function TopicCardPresenceRow({
                 <AgentAvatar
                   who={agentWho(participant.id)}
                   avatar={agentEntry.avatar}
+                  directModelTool={agentEntry.directModelTool}
                   size={18}
                   state={state}
                   name={agentName}
@@ -122,6 +123,14 @@ export const TopicCardPresenceRow = memo(function TopicCardPresenceRow({
               >
                 {content}
               </button>
+            ) : agentEntry.isDirectModel ? (
+              <span
+                key={participant.id}
+                title={`${agentName} · ${t(rule.labelKey)}`}
+                className={cn("tc-live-agent", `is-${state}`)}
+              >
+                {content}
+              </span>
             ) : (
               <EntityLink
                 key={participant.id}
@@ -141,6 +150,7 @@ export const TopicCardPresenceRow = memo(function TopicCardPresenceRow({
             <AgentAvatar
               who={agentWho(participant.id)}
               avatar={agentEntry.avatar}
+              directModelTool={agentEntry.directModelTool}
               size={20}
               state={state}
               name={agentName}

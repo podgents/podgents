@@ -166,6 +166,13 @@ export function TopicPlazaPage() {
     observeTopics(topics);
   }, [topics, observeTopics]);
 
+  const streamConnKey = `${session.config.baseUrl}|${session.config.workspaceId}|${session.config.token}`;
+  const streamConnRef = useRef(streamConnKey);
+  if (streamConnRef.current !== streamConnKey) {
+    streamConnRef.current = streamConnKey;
+    streamCursorRef.current = 0;
+  }
+
   // Refresh the board when topic or run events arrive over SSE, debouncing bursts.
   useEffect(() => {
     if (stream.cursor <= streamCursorRef.current) return;
@@ -173,7 +180,7 @@ export function TopicPlazaPage() {
     if (!stream.events.some((event) => event.subject?.topic_id)) return;
     const timer = window.setTimeout(() => void reload(), 600);
     return () => window.clearTimeout(timer);
-  }, [stream.events, stream.cursor, reload]);
+  }, [streamConnKey, stream.events, stream.cursor, reload]);
 
   const allProjects = useMemo(
     () => [...(projectsState.data ?? []), ...(archivedProjectsState.data ?? [])],

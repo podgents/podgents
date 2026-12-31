@@ -339,7 +339,7 @@ export function useTopicStageController({
   });
 
   const stageActions = useTopicStageModeActions({
-    stageDisplayMode, setStageDisplayMode, desktopBridge, desktopStatus, isLocalDesktopHost,
+    topic, stageDisplayMode, setStageDisplayMode, desktopBridge, desktopStatus, isLocalDesktopHost,
     useNativeFloatingStage, topicLocalSessions, resolvedStageSurface, compactDetail, compactDetailRef,
     latestLocalActivityAt, latestLocalActivityAtRef, dismissedLocalActivityRef, explicitStageLockRef,
     remoteStage, primaryActiveTakeover, setSelectedStageAgentId, setStageSurface, setTakeoverTarget,

@@ -37,10 +37,12 @@ export interface Subject {
   machine_id?: string;
   message_id?: string;
   operation_id?: string;
+  project_id?: string;
   release_id?: string;
   round_id?: string;
   run_id?: string;
   target_id?: string;
+  task_id?: string;
   topic_id?: string;
 }
 export interface Versions {

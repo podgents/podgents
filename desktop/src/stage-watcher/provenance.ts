@@ -130,7 +130,9 @@ export function matchBrowserRunRecord(sessionName: string, records: StageRunReco
   if (botMatch) {
     const [, agentPrefix] = botMatch;
     return records.find(
-      (item) => compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
+      (item) =>
+        (!item.browserSession || item.browserSession === sessionName) &&
+        compactIdPrefix(item.agentId, agentPrefix!.length) === agentPrefix!.toLowerCase(),
     );
   }
 

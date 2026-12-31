@@ -85,9 +85,14 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	builder.WriteString("标题：" + topic.Title + "\n")
 	builder.WriteString("ID：" + topicID + "\n")
 	builder.WriteString("可见性：" + visibilityPrompt(topic.Visibility) + "\n")
-	if topic.Kind == "bot_home" {
+	switch topic.Kind {
+	case "bot_home":
 		builder.WriteString("模式：Bot 常驻主会话（直接发消息即可触发，无需 @）。\n")
-	} else {
+	case "project_lead":
+		builder.WriteString("模式：项目 Lead 专属指挥会话（直接发消息即可触发，无需 @）。\n")
+	case "project_task":
+		builder.WriteString("模式：项目任务独立执行会话（直接发消息即可触发，无需 @）。\n")
+	default:
 		builder.WriteString("模式：" + modePrompt(topic.Mode) + "\n")
 	}
 	builder.WriteString("状态：" + statusPrompt(topic.Status) + "\n")
@@ -95,7 +100,8 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	if inputs > 0 {
 		fmt.Fprintf(&builder, "这轮有 %d 条新输入，列在下面。\n", inputs)
 	}
-	builder.WriteString(nextStepPrompt(topic.Mode, firstRun && topic.Kind != "bot_home", topicID))
+	skipRename := topic.Kind == "bot_home" || topic.Kind == "project_lead" || topic.Kind == "project_task"
+	builder.WriteString(nextStepPrompt(topic.Mode, firstRun && !skipRename, topicID))
 	builder.WriteString(topicStatusBlock(topicID))
 	builder.WriteString(replyInstruction(topicID, canPost))
 	return builder.String()
@@ -234,9 +240,12 @@ func participantRoster(participants []promptParticipant, selfName, selfAgentID s
 		}
 		kind := "人"
 		if item.Kind == "agent" {
-			if item.IsBot {
+			switch {
+			case item.IsDirectModel:
+				kind = "模型"
+			case item.IsBot:
 				kind = "Bot"
-			} else {
+			default:
 				kind = "智能体"
 			}
 		}
@@ -278,7 +287,7 @@ func countAgentParticipants(participants []promptParticipant) int {
 
 func respondingGuidelines(mode, trigger string, agentCount int) string {
 	var builder strings.Builder
-	if mode == "directed" {
+	if mode == "directed" || trigger == "direct" {
 		switch trigger {
 		case "group_first":
 			builder.WriteString("- 这个话题的首条消息默认交给你，按工作群约定处理。\n")
@@ -291,7 +300,7 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		case "start":
 			builder.WriteString("- 子话题创建者启动了讨论，先读启动前的内容，再决定如何接手。\n")
 		case "direct":
-			builder.WriteString("- 这项工作明确指派给你，处理它。\n")
+			builder.WriteString("- 对方正在直接与你对话，直接回应即可。\n")
 		default:
 			builder.WriteString("- 上面有人 @ 了你，回答别人问你的问题。\n")
 		}

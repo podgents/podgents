@@ -97,6 +97,8 @@ func (s *Server) registerAccountAndWorkspaceRoutes(protected chi.Router, ws wsRo
 	ws.get("/model-service", point(v1.PermAgentManageAny), s.handleGetModelService)
 	ws.put("/model-service", point(v1.PermWorkspaceSettings), s.handleSaveModelService)
 	ws.post("/model-service/test", point(v1.PermWorkspaceSettings), s.handleTestModelService)
+	ws.get("/direct-models", point(v1.PermTopicCreate), s.handleGetDirectModels)
+	ws.put("/direct-models", point(v1.PermWorkspaceSettings), s.handleSaveDirectModels)
 	ws.get("/model-usage", point(v1.PermWorkspaceSettings), s.handleGetModelUsage)
 	ws.put("/model-quota", point(v1.PermWorkspaceSettings), s.handleSaveModelQuota)
 }

@@ -1,5 +1,75 @@
 # Changelog
 
+## [0.1.0.16] - 2026-12-30 — controlplane
+
+### Changed
+
+- Updated desktop release artifact metadata to `0.1.0-14` to distribute the Windows elevated startup fix.
+
+## [0.1.0-14] - 2026-12-30 — desktop
+
+### Fixed
+
+- Disabled Chromium's OS process sandbox on Windows so elevated administrator launches start GPU and renderer processes reliably.
+
+## [0.1.0.15] - 2026-12-30 — controlplane
+
+### Added
+
+- Lead Agent project development mode with dedicated Lead Room workflow, task coordination, and schema support (`0039_project_lead_mode`).
+- Direct model chat in workspace settings and topics, linking model presets and options to runtime capabilities (`0038_direct_model_chat`).
+- Crush CLI runtime support across agent pools, machine capabilities, and usage tracking (`0037_add_crush_tool`).
+- Topic message text search with isolated context-window navigation and one-click message quote reply with jump-to-original support.
+
+### Changed
+
+- Updated bundled Pi runtime version to `1.12.0`.
+
+### Fixed
+
+- Resolved release artifact tags using the controlplane version during installation.
+- Hardened workflow and bot scheduling locks, active-run race isolation, locked transaction reuse, and late run report persistence after rollback.
+- Improved HTTP lifecycle reliability by allowing slow uploads, cleaning up multipart spill files, and draining event streams before graceful shutdown.
+- Hardened topic conversation synchronization, uncertain retry preservation, stream reset handling, and withdrawal receipt scoping.
+- Bounded login throttling and enforced OAuth account link verification.
+
+## [0.1.0.14] - 2026-12-30 — web
+
+### Added
+
+- Lead Agent project workbench with a compact header, resizable Lead Room splitter, and integrated task management.
+- Direct model chat configuration in workspace settings and topic pickers linked to runtime capabilities and machine tool support.
+- Crush CLI runtime branding, catalog entry, and documentation.
+- Topic message search bar with contextual window navigation, one-click message quote reply with jump-to-original, and resume-from-first-unread reading progress tracking.
+
+### Fixed
+
+- Hardened composer draft isolation, IME composition guards, mention range mapping, local attachment handling, shared workspace SSE backoff, and unified clipboard copy behavior.
+- Guarded against stale cross-topic sync, withdrawal restore, unread gate, and jump-to-latest cancellation races.
+- Polished touch and tablet layouts, dark overlays, dynamic toast clearance, keyboard shortcut guards, and card unread states.
+
+## [0.1.0.13] - 2026-12-30 — daemon
+
+### Added
+
+- Crush CLI runtime integration over ACP v1 with capability probing, permission flag filtering, thinking options, and stop-reason handling.
+- Support for Lead Agent project development mode and direct model chat in daemon and CLI workflows.
+
+### Fixed
+
+- Drained oversized stdout/stderr lines without blocking child process pipes.
+- Hardened cross-platform lifecycle management, pre-reap terminal process group cleanup, bounded post-exit terminal reads, failure tail redaction, attachment download commits, and config handling.
+
+## [0.1.0-13] - 2026-12-30 — desktop
+
+### Changed
+
+- Bundled `podgents` daemon `0.1.0.13` and updated bundled Pi runtime to `1.12.0`.
+
+### Fixed
+
+- Hardened cross-platform desktop lifecycle, supervisor recovery, process cleanup, and config handling.
+
 ## [0.1.0.14] - 2026-12-21 — controlplane
 
 ### Changed

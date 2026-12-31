@@ -9,6 +9,7 @@ import (
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/server/internal/field"
 	"github.com/podgents/podgents/server/internal/identity"
+	"github.com/podgents/podgents/server/internal/modelcfg"
 	"github.com/podgents/podgents/server/internal/routing"
 	"github.com/podgents/podgents/server/internal/sqlkit"
 )
@@ -40,13 +41,17 @@ func AgentRunActor(agentID, userID, runID string) Actor {
 
 // Participant is a topic participant (user or agent).
 type Participant struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Name   string `json:"name,omitempty"`
-	Avatar string `json:"avatar,omitempty"`
-	Role   string `json:"role"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Name          string `json:"name,omitempty"`
+	Avatar        string `json:"avatar,omitempty"`
+	Role          string `json:"role"`
+	IsBot         bool   `json:"is_bot,omitempty"`
+	IsDirectModel bool   `json:"is_direct_model,omitempty"`
 }
+
+// DirectModelConfig describes the active model runtime attached to a direct-model topic.
+type DirectModelConfig = modelcfg.DirectModelInfo
 
 // Owner is the topic owner (user or agent).
 type Owner struct {
@@ -103,36 +108,37 @@ type LastMessage struct {
 
 // Topic represents a topic resource.
 type Topic struct {
-	ID               string            `json:"id"`
-	WorkspaceID      string            `json:"workspace_id"`
-	ParentTopicID    string            `json:"parent_topic_id,omitempty"`
-	Kind             string            `json:"kind"`
-	Title            string            `json:"title"`
-	Visibility       string            `json:"visibility"`
-	Mode             string            `json:"mode"`
-	Status           string            `json:"status"`
-	Owner            Owner             `json:"owner"`
-	Participants     []Participant     `json:"participants"`
-	ProjectID        string            `json:"project_id,omitempty"`
-	Group            *GroupSnapshot    `json:"group,omitempty"`
-	Background       string            `json:"background,omitempty"`
-	Subtopics        []SubtopicSummary `json:"subtopics"`
-	SubtopicProgress *SubtopicProgress `json:"subtopic_progress,omitempty"`
-	Fields           []fieldValue      `json:"fields,omitempty"`
-	Round            *Round            `json:"round,omitempty"`
-	Watermark        int64             `json:"watermark"`
-	PendingWork      int               `json:"pending_work"`
-	LastMessage      *LastMessage      `json:"last_message,omitempty"`
-	RunningAgents    []string          `json:"running_agents,omitempty"`
-	Creator          Owner             `json:"creator"`
-	StartedAt        *time.Time        `json:"started_at,omitempty"`
-	StartedBy        string            `json:"started_by,omitempty"`
-	CreatedBy        string            `json:"created_by"`
-	CreatedAt        time.Time         `json:"created_at"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	PinnedAt         *time.Time        `json:"pinned_at,omitempty"`
-	ArchivedAt       *time.Time        `json:"archived_at,omitempty"`
-	Version          int               `json:"version"`
+	ID               string             `json:"id"`
+	WorkspaceID      string             `json:"workspace_id"`
+	ParentTopicID    string             `json:"parent_topic_id,omitempty"`
+	Kind             string             `json:"kind"`
+	Title            string             `json:"title"`
+	Visibility       string             `json:"visibility"`
+	Mode             string             `json:"mode"`
+	Status           string             `json:"status"`
+	Owner            Owner              `json:"owner"`
+	Participants     []Participant      `json:"participants"`
+	ProjectID        string             `json:"project_id,omitempty"`
+	Group            *GroupSnapshot     `json:"group,omitempty"`
+	DirectModel      *DirectModelConfig `json:"direct_model,omitempty"`
+	Background       string             `json:"background,omitempty"`
+	Subtopics        []SubtopicSummary  `json:"subtopics"`
+	SubtopicProgress *SubtopicProgress  `json:"subtopic_progress,omitempty"`
+	Fields           []fieldValue       `json:"fields,omitempty"`
+	Round            *Round             `json:"round,omitempty"`
+	Watermark        int64              `json:"watermark"`
+	PendingWork      int                `json:"pending_work"`
+	LastMessage      *LastMessage       `json:"last_message,omitempty"`
+	RunningAgents    []string           `json:"running_agents,omitempty"`
+	Creator          Owner              `json:"creator"`
+	StartedAt        *time.Time         `json:"started_at,omitempty"`
+	StartedBy        string             `json:"started_by,omitempty"`
+	CreatedBy        string             `json:"created_by"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
+	PinnedAt         *time.Time         `json:"pinned_at,omitempty"`
+	ArchivedAt       *time.Time         `json:"archived_at,omitempty"`
+	Version          int                `json:"version"`
 }
 
 type fieldValue = field.Value
@@ -149,6 +155,19 @@ type Attachment struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// MessageQuote is the live viewer-scoped preview of a quoted message.
+type MessageQuote struct {
+	MessageID       string `json:"message_id,omitempty"`
+	Sequence        int64  `json:"sequence,omitempty"`
+	AuthorKind      string `json:"author_kind,omitempty"`
+	AuthorID        string `json:"author_id,omitempty"`
+	AuthorName      string `json:"author_name,omitempty"`
+	Excerpt         string `json:"excerpt,omitempty"`
+	AttachmentCount int    `json:"attachment_count,omitempty"`
+	Withdrawn       bool   `json:"withdrawn,omitempty"`
+	Restricted      bool   `json:"restricted,omitempty"`
+}
+
 // Message is a topic message.
 type Message struct {
 	ID           string               `json:"id"`
@@ -163,12 +182,16 @@ type Message struct {
 	Mentions     []string             `json:"mentions"`
 	State        string               `json:"state"`
 	Meta         map[string]any       `json:"meta,omitempty"`
+	Quote        *MessageQuote        `json:"quote,omitempty"`
 	Blocks       []MessageBlock       `json:"blocks,omitempty"`
 	Interactions []MessageInteraction `json:"interactions,omitempty"`
 	Attachments  []Attachment         `json:"attachments"`
 	WithdrawnAt  *time.Time           `json:"withdrawn_at,omitempty"`
 	WithdrawnBy  string               `json:"withdrawn_by,omitempty"`
 	CreatedAt    time.Time            `json:"created_at"`
+
+	// ClientMessageID identifies the original send on the author's withdrawal receipt.
+	ClientMessageID string `json:"client_message_id,omitempty"`
 }
 
 // Round is a discussion round with derived silence status.
@@ -240,17 +263,27 @@ type TopicList struct {
 	HasMore    bool    `json:"has_more"`
 }
 
-// MessageList is a catch-up message response.
-type MessageList struct {
-	Items   []Message `json:"items"`
-	After   int64     `json:"after_sequence"`
-	HasMore bool      `json:"has_more"`
+// MessageLocation identifies a matching message within a topic.
+type MessageLocation struct {
+	ID       string `json:"id"`
+	Sequence int64  `json:"sequence"`
 }
 
-// Topic kind identifiers distinguish standard topics from dedicated bot home topics.
+type MessageList = MessagePage[Message]
+
+// MessagePage advances by topic sequence for both search and catch-up reads.
+type MessagePage[T any] struct {
+	Items   []T   `json:"items"`
+	After   int64 `json:"after_sequence"`
+	HasMore bool  `json:"has_more"`
+}
+
+// Topic kind identifiers distinguish standard topics from bot home and project topics.
 const (
-	KindStandard = "standard"
-	KindBotHome  = "bot_home"
+	KindStandard    = "standard"
+	KindBotHome     = "bot_home"
+	KindProjectLead = "project_lead"
+	KindProjectTask = "project_task"
 )
 
 // Trigger sources matching the Run.trigger enum.

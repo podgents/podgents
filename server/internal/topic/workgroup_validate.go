@@ -73,7 +73,7 @@ func (s *GroupService) validateGroupAgents(ctx context.Context, tx pgx.Tx, works
 	member := make(map[string]bool, len(in.Members))
 	for _, agentID := range in.Members {
 		brief, ok := briefs[agentID]
-		if !ok {
+		if !ok || brief.Kind == "direct_model" {
 			return v1.NewAPIError(v1.ErrInvalidArgument, map[string]any{
 				"field": "agent_id", "reason": "agent_not_found", "agent_id": agentID,
 			})
@@ -86,7 +86,7 @@ func (s *GroupService) validateGroupAgents(ctx context.Context, tx pgx.Tx, works
 		if !brief.Enabled {
 			return v1.NewAPIError(v1.ErrConflict, map[string]any{"reason": "agent_disabled", "agent_id": agentID})
 		}
-		usable, err := s.canUse(ctx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
+		usable, err := s.canUse(ctx, tx, workspaceID, agentID, actorUserID, brief.CreatedBy == actorUserID)
 		if err != nil {
 			return err
 		}

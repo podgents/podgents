@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/podgents/podgents/contracts/go/v1"
 	"github.com/podgents/podgents/contracts/go/v1/authz"
+	"github.com/podgents/podgents/server/internal/sqlkit"
 )
 
 // Reason codes for read-only eligibility, aligned one-to-one with DecideOperation error outcomes.
@@ -122,7 +123,7 @@ func (s *Service) CheckPoint(ctx context.Context, workspaceID, agentID, userID s
 	if err != nil || !member {
 		return false, err
 	}
-	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, userID)
 	if err != nil {
 		return false, err
 	}
@@ -153,7 +154,7 @@ func (s *Service) AppScopeForPoint(ctx context.Context, workspaceID, agentID, us
 	if err != nil || !member {
 		return false, false, nil, err
 	}
-	points, err := s.grantPoints(ctx, workspaceID, row.ID, userID)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, userID)
 	if err != nil {
 		return false, false, nil, err
 	}
@@ -206,7 +207,7 @@ func (s *Service) AuthorizeTool(ctx context.Context, in ToolRequest, meta Reques
 	if err != nil {
 		return ToolDecision{}, err
 	}
-	points, err := s.grantPoints(ctx, in.WorkspaceID, row.ID, in.RequestedBy)
+	points, err := s.grantPointsForRow(ctx, s.pool, row, in.RequestedBy)
 	if err != nil {
 		return ToolDecision{}, err
 	}
@@ -332,18 +333,23 @@ func decisionError(decision authz.Decision, operationID string) error {
 
 // CheckUsage verifies whether a user can trigger an agent.
 func (s *Service) CheckUsage(ctx context.Context, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error) {
-	row, err := s.loadAgent(ctx, workspaceID, agentID)
+	return s.CheckUsageWith(ctx, s.pool, workspaceID, agentID, userID, arrangedByOwner)
+}
+
+// CheckUsageWith checks the agent and requester on the caller's connection.
+func (s *Service) CheckUsageWith(ctx context.Context, q sqlkit.Querier, workspaceID, agentID, userID string, arrangedByOwner bool) (authz.Decision, error) {
+	row, err := loadAgent(ctx, q, workspaceID, agentID)
 	if err != nil {
 		return authz.Decision{}, err
 	}
-	return s.checkUsageForRow(ctx, row, userID, arrangedByOwner)
+	return checkUsageForRow(ctx, q, row, userID, arrangedByOwner)
 }
 
-func (s *Service) checkUsageForRow(ctx context.Context, row agentRow, userID string, arrangedByOwner bool) (authz.Decision, error) {
+func checkUsageForRow(ctx context.Context, q sqlkit.Querier, row agentRow, userID string, arrangedByOwner bool) (authz.Decision, error) {
 	if !row.Enabled {
 		return authz.Decision{Code: v1.ErrConflict, Reason: "agent_disabled"}, nil
 	}
-	_, _, _, member, err := s.membership(ctx, row.WorkspaceID, userID)
+	_, _, _, member, err := membership(ctx, q, row.WorkspaceID, userID)
 	if err != nil {
 		return authz.Decision{}, err
 	}
@@ -358,7 +364,7 @@ func (s *Service) checkUsageForRow(ctx context.Context, row agentRow, userID str
 }
 
 func (s *Service) requireUsage(ctx context.Context, row agentRow, userID string, arrangedByOwner bool) error {
-	decision, err := s.checkUsageForRow(ctx, row, userID, arrangedByOwner)
+	decision, err := checkUsageForRow(ctx, s.pool, row, userID, arrangedByOwner)
 	if err != nil {
 		return err
 	}

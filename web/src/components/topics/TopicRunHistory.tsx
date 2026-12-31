@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Check, ChevronRight, CircleStop, Clock, MessageSquareOff, TriangleAlert } from "lucide-react";
 import { AgentMark } from "@/components/agents/AgentMark";
 import { MosaicSpinner } from "@/components/gent/MosaicSpinner";
@@ -19,16 +20,20 @@ import type { Directory } from "./directory";
  * and when. The name column stays narrow so the reply preview keeps the readable width,
  * and the full text is always in the row's accessible name and tooltip.
  */
-export function TopicRunHistory({ history, directory, onOpenRun }: {
+export function TopicRunHistory({ history, directory, onOpenRun, headerAction }: {
   history: History;
   directory: Directory;
   onOpenRun: (runId: string) => void;
+  headerAction?: ReactNode;
 }) {
   const { t } = useI18n();
   const format = useFormat();
   return (
     <section className="detail-sec" data-slot="topic-run-history" aria-label={t("chat.run.debug")}>
-      <h4>{t("chat.run.debug")}</h4>
+      <h4>
+        <span>{t("chat.run.debug")}</span>
+        {headerAction ? <span className="right">{headerAction}</span> : null}
+      </h4>
       {history.runs.length === 0 ? <p className="m-0 text-small text-ink-3">{t("chat.noRuns")}</p> : null}
       <div className="run-history">
         {history.runs.map((run) => {
@@ -46,7 +51,7 @@ export function TopicRunHistory({ history, directory, onOpenRun }: {
                 "run-row group/run h-8 w-full min-w-0 shrink-0 items-center gap-1.5 px-1.5 text-left outline-none",
                 "transition-colors hover:bg-surface-3/70 focus-visible:shadow-ring",
               )}>
-              <AgentMark agentId={agent.id} name={agent.name} avatar={agent.avatar} size={20} />
+              <AgentMark agentId={agent.id} name={agent.name} avatar={agent.avatar} directModelTool={agent.directModelTool} size={20} />
               <span
                 className={cn(
                   "truncate font-medium text-ink",

@@ -72,7 +72,7 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		if !ok {
 			return false, nil
 		}
-		return s.canUse(ctx, topic.WorkspaceID, agentID, originUser, p.CreatedBy == originUser)
+		return s.canUse(ctx, tx, topic.WorkspaceID, agentID, originUser, p.CreatedBy == originUser)
 	}
 
 	if !automation && msg.Sequence == 1 && topic.GroupFirstHandlerID != "" && containsString(topic.GroupRoster, topic.GroupFirstHandlerID) {
@@ -102,7 +102,9 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		}
 	}
 
-	if topic.Kind == KindBotHome && !automation && msg.AuthorKind == "user" && !agentMentioned &&
+	if (topic.Kind == KindBotHome || topic.Kind == KindProjectTask ||
+		(topic.Kind == KindProjectLead && topic.Status != "done" && topic.Status != "cancelled")) &&
+		!automation && msg.AuthorKind == "user" && !agentMentioned &&
 		topic.OwnerKind == "agent" && topic.OwnerID != "" {
 		if _, ok := agents[topic.OwnerID]; ok {
 			if canRun, err := usable(topic.OwnerID); err != nil {
@@ -113,7 +115,19 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		}
 	}
 
-	if topic.Mode == "free" && !automation {
+	directModelAutoTriggered := false
+	if topic.DirectModelAgentID != "" && !automation && msg.AuthorKind == "user" && !agentMentioned && len(participants) == 1 {
+		if _, ok := agents[topic.DirectModelAgentID]; ok {
+			if canRun, err := usable(topic.DirectModelAgentID); err != nil {
+				return nil, err
+			} else if canRun {
+				addHit(topic.DirectModelAgentID, TriggerDirect)
+				directModelAutoTriggered = true
+			}
+		}
+	}
+
+	if topic.Mode == "free" && !automation && !directModelAutoTriggered {
 		candidateIDs := make([]string, 0, len(participants))
 		for _, p := range participants {
 			if !(msg.AuthorKind == "agent" && msg.AuthorID == p.ID) {

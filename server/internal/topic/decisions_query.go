@@ -146,6 +146,18 @@ func (s *Service) loadDecision(ctx context.Context, q sqlkit.Querier, workspaceI
 	return item, nil
 }
 
+func (s *Service) visibleDecision(ctx context.Context, q sqlkit.Querier, workspaceID, topicID, decisionID string, actor Actor, actorUserID string) (Decision, error) {
+	item, err := s.loadDecision(ctx, q, workspaceID, topicID, decisionID)
+	if err != nil {
+		return Decision{}, err
+	}
+	items := []Decision{item}
+	if err := s.redactRestrictedSources(ctx, q, workspaceID, topicID, actor, actorUserID, items); err != nil {
+		return Decision{}, err
+	}
+	return items[0], nil
+}
+
 func scanDecision(row sqlkit.Scanner) (Decision, error) {
 	var (
 		item       Decision

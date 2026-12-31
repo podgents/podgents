@@ -19,11 +19,9 @@ export interface UseTopicPaneViewModelParams {
   members: Member[];
   machines: Machine[];
   currentUserId: string | null;
-  searching: boolean;
-  query: string;
 }
 
-/** Derives memoized directory, presence, work queues, deliveries, participants, and filtered messages for TopicConversationPane. */
+/** Derives memoized directory, presence, work queues, deliveries and participants for TopicConversationPane. */
 export function useTopicPaneViewModel({
   topic,
   messages,
@@ -35,8 +33,6 @@ export function useTopicPaneViewModel({
   members,
   machines,
   currentUserId,
-  searching,
-  query,
 }: UseTopicPaneViewModelParams) {
   const directory = useMemo(() => buildDirectory(topic, members, agents), [topic, members, agents]);
   const workStates = useMemo<WorkProgress[]>(
@@ -78,12 +74,6 @@ export function useTopicPaneViewModel({
     return list;
   }, [agents, members]);
 
-  const filteredMessages = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    if (!searching || !term) return messages;
-    return messages.filter((message) => (message.body ?? "").toLowerCase().includes(term));
-  }, [messages, searching, query]);
-
   const deliveries = useMemo(
     () => deriveMessageDeliveries(messages, workItems, runs, agents, machines, currentUserId),
     [messages, workItems, runs, agents, machines, currentUserId],
@@ -109,7 +99,6 @@ export function useTopicPaneViewModel({
     userParticipants,
     canConclude,
     people,
-    filteredMessages,
     deliveries,
     canInterruptComposer,
     latestRunByAgent,

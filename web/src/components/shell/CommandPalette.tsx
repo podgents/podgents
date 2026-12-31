@@ -14,6 +14,7 @@ import {
   Boxes,
   Columns3,
   Compass,
+  Cpu,
   Folder,
   Gauge,
   GitBranch,
@@ -109,6 +110,7 @@ const SETTINGS_ENTRIES: {
   { key: "fields", icon: <LayoutList className="ic" />, keywords: ["fields", "custom"] },
   { key: "repositories", icon: <GitBranch className="ic" />, keywords: ["repositories", "repos", "git"], permissions: ["workspace.repo.read"] },
   { key: "modelService", icon: <Bot className="ic" />, keywords: ["model", "llm", "endpoint"], permissions: ["workspace.settings.update"] },
+  { key: "directModels", icon: <Cpu className="ic" />, keywords: ["model", "chat", "direct", "模型", "对话"], permissions: ["workspace.settings.update"] },
   { key: "modelUsage", icon: <Gauge className="ic" />, keywords: ["model", "usage", "quota"], permissions: ["workspace.settings.update"] },
   { key: "workspace", icon: <Boxes className="ic" />, keywords: ["workspace", "settings"], permissions: ["workspace.settings.update"] },
 ];
@@ -164,6 +166,15 @@ function useBuiltinCommands(): CommandItem[] {
         run: () => navigate("topics/plaza"),
       },
       {
+        id: "page.projects",
+        group: "pages",
+        page: "projects",
+        label: t("nav.projects"),
+        keywords: ["projects"],
+        icon: <Folder className="ic" />,
+        run: () => navigate("projects"),
+      },
+      {
         id: "page.agents",
         group: "pages",
         label: t("nav.agents"),
@@ -188,15 +199,6 @@ function useBuiltinCommands(): CommandItem[] {
         keywords: ["automations", "automation", "workflow", "schedule", "cron"],
         icon: <Sparkles className="ic" />,
         run: () => navigate("automations"),
-      },
-      {
-        id: "page.projects",
-        group: "pages",
-        page: "projects",
-        label: t("nav.projects"),
-        keywords: ["projects"],
-        icon: <Folder className="ic" />,
-        run: () => navigate("projects"),
       },
       {
         id: "page.apps",

@@ -5,14 +5,13 @@ import type { useAttachmentDraft } from "@/hooks/useAttachmentDraft";
 import type { useConversation } from "@/hooks/useConversation";
 import type { useTopicDecisions } from "@/hooks/useTopicDecisions";
 import type { ClientConfig } from "@/lib/api";
+import type { DraftScope } from "@/lib/composerDraft";
 import {
   cancelRun,
   cancelTopicResponses,
   retryRun,
   startSubtopic,
   updateTopic,
-  type Message,
-  type MessageDeliveryMode,
   type Run,
   type Topic,
   type TopicStatus,
@@ -21,10 +20,13 @@ import {
 } from "@/lib/conversation";
 import { useI18n } from "@/lib/i18n";
 import type { WorkProgress } from "@/lib/workQueue";
-import { createClientMessageId, localizeTopicFailure } from "../topicMutations";
+import { localizeTopicFailure } from "../topicMutations";
+import { useTopicMessageActions } from "../useTopicMessageActions";
 
 export interface UseTopicPaneActionsParams {
   config: ClientConfig;
+  draftKey: string;
+  draftScope?: DraftScope;
   topic: Topic | null;
   activeRuns: Run[];
   workStates: WorkProgress[];
@@ -37,6 +39,8 @@ export interface UseTopicPaneActionsParams {
 /** Manages conversation mutations, run controls, inline rename, and approvals for TopicConversationPane. */
 export function useTopicPaneActions({
   config,
+  draftKey,
+  draftScope,
   topic,
   activeRuns,
   workStates,
@@ -48,10 +52,6 @@ export function useTopicPaneActions({
   const { t } = useI18n();
   const { toast } = useToast();
 
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const [withdrawingMessageId, setWithdrawingMessageId] = useState<string | null>(null);
-  const [restoreDraftRequest, setRestoreDraftRequest] = useState<{ text: string; seq: number } | null>(null);
   const [cancellingAll, setCancellingAll] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const [retryingRunId, setRetryingRunId] = useState<string | null>(null);
@@ -64,52 +64,12 @@ export function useTopicPaneActions({
   const [titleDraft, setTitleDraft] = useState("");
   const titleCancelled = useRef(false);
 
-  const send = useCallback(
-    async (text: string, mentions: string[], deliveryMode?: MessageDeliveryMode) => {
-      setSending(true);
-      setSendError(null);
-      try {
-        await conversation.actions.send(text, {
-          mentions,
-          clientMessageId: createClientMessageId(),
-          deliveryMode,
-        });
-        attachmentDraft.reset();
-        if (deliveryMode === "interrupt") {
-          void conversation.actions.sync("delta");
-        }
-        onTopicMutated?.();
-        return true;
-      } catch (error) {
-        setSendError(localizeTopicFailure(error, t, "chat.sendFailed"));
-        return false;
-      } finally {
-        setSending(false);
-      }
-    },
-    [conversation.actions, attachmentDraft, onTopicMutated, t],
-  );
-
-  const withdrawUserMessage = useCallback(
-    async (message: Message) => {
-      if (withdrawingMessageId) return;
-      setWithdrawingMessageId(message.id);
-      try {
-        await conversation.actions.withdraw(message.id);
-        topicDecisions.reload();
-        if (message.body?.trim()) {
-          setRestoreDraftRequest((prev) => ({ text: message.body ?? "", seq: (prev?.seq ?? 0) + 1 }));
-        }
-        onTopicMutated?.();
-      } catch (error) {
-        toast({ message: localizeTopicFailure(error, t, "chat.delivery.withdrawFailed") });
-        void conversation.actions.sync("delta");
-      } finally {
-        setWithdrawingMessageId(null);
-      }
-    },
-    [withdrawingMessageId, conversation.actions, topicDecisions.reload, onTopicMutated, toast, t],
-  );
+  const {
+    sending, sendError, send, withdrawUserMessage, withdrawingMessageId, restoreDraftRequest,
+    handleSubmitInteraction, handleQuickReply,
+  } = useTopicMessageActions({
+    config, draftKey, draftScope, topic, conversation, attachmentDraft, onTopicMutated, onWithdraw: topicDecisions.reload,
+  });
 
   const cancelAll = useCallback(async () => {
     if (!topic || cancellingAll) return;
@@ -303,28 +263,6 @@ export function useTopicPaneActions({
       return (run.waiting_reason ? t(`run.waiting.${run.waiting_reason}`) : "") || t("run.state.waiting");
     },
     [conversation.operations, conversation.runs, workStates, t],
-  );
-
-  const handleSubmitInteraction = useCallback(
-    async (messageId: string, blockId: string, payload: Record<string, unknown>) => {
-      await conversation.actions.submitInteraction(messageId, blockId, payload);
-      onTopicMutated?.();
-    },
-    [conversation.actions, onTopicMutated],
-  );
-
-  const handleQuickReply = useCallback(
-    async (text: string, replyTo: Message) => {
-      const mentions =
-        topic &&
-        replyTo.author_kind === "agent" &&
-        topic.participants.some((p) => p.kind === "agent" && p.id === replyTo.author_id)
-          ? [replyTo.author_id]
-          : undefined;
-      await conversation.actions.send(text, { mentions });
-      onTopicMutated?.();
-    },
-    [topic, conversation.actions, onTopicMutated],
   );
 
   return {

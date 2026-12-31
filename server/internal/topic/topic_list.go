@@ -48,6 +48,10 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		w.And("t.kind = 'standard'")
 	case KindBotHome:
 		w.And("t.kind = 'bot_home'")
+	case KindProjectLead:
+		w.And("t.kind = 'project_lead'")
+	case KindProjectTask:
+		w.And("t.kind = 'project_task'")
 	case "all":
 	default:
 		return TopicList{}, invalid("kind", "invalid_kind")
@@ -118,7 +122,8 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 				'kind', p.participant_kind, 'id', p.participant_id::text,
 				'role', p.role, 'name', coalesce(u.display_name, a.name, ''),
 				'avatar', coalesce(u.avatar, a.avatar, ''),
-				'is_bot', coalesce(ab.enabled, false))
+				'is_bot', coalesce(ab.enabled, false),
+				'is_direct_model', coalesce(a.kind = 'direct_model', false))
 				ORDER BY (p.role = 'owner') DESC, p.added_at)
 			FROM topic_participants p
 			LEFT JOIN users u ON p.participant_kind = 'user' AND u.id = p.participant_id
@@ -133,19 +138,32 @@ func (s *Service) List(ctx context.Context, workspaceID, viewerID string, opts L
 		ORDER BY (t.pinned_at IS NOT NULL) DESC, t.created_at DESC, t.id DESC
 		LIMIT ` + limitArg
 
-	items, err := sqlkit.QueryAllCap(ctx, s.pool, opts.Limit+1, query,
-		func(sc sqlkit.Scanner) (Topic, error) {
+	type listEntry struct {
+		row   topicRow
+		topic Topic
+	}
+	entries, err := sqlkit.QueryAllCap(ctx, s.pool, opts.Limit+1, query,
+		func(sc sqlkit.Scanner) (listEntry, error) {
 			row, participants, err := scanTopicWithParticipants(sc)
 			if err != nil {
-				return Topic{}, err
+				return listEntry{}, err
 			}
-			return s.renderTopicRow(row, participants), nil
+			return listEntry{row: row, topic: s.renderTopicRow(row, participants)}, nil
 		}, w.Args()...)
 	if err != nil {
 		return TopicList{}, mapDBErr(err, v1.ErrUnavailable)
 	}
 
-	page, hasMore := sqlkit.TrimPage(items, opts.Limit)
+	pageEntries, hasMore := sqlkit.TrimPage(entries, opts.Limit)
+	page := make([]Topic, len(pageEntries))
+	pageRows := make([]topicRow, len(pageEntries))
+	for i, entry := range pageEntries {
+		page[i] = entry.topic
+		pageRows[i] = entry.row
+	}
+	if err := s.hydrateDirectModels(ctx, workspaceID, pageRows, page); err != nil {
+		return TopicList{}, err
+	}
 	result := TopicList{Items: page, HasMore: hasMore}
 	if hasMore {
 		last := page[len(page)-1]

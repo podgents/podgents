@@ -1,5 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, type ReactNode } from "react"
-import { ChevronDown } from "lucide-react"
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 import { EmptyState } from "@/components/EmptyState"
 import { useDesktopLiveStage } from "@/components/shell/DesktopLiveStageHost"
@@ -8,15 +7,15 @@ import { EmptyHint } from "@/components/ui/empty"
 import { MessageGroup } from "@/components/ui/message"
 import {
   MessageScroller,
-  MessageScrollerButton,
   MessageScrollerContent,
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import type { SearchView } from "@/hooks/useTopicMessageSearch"
 import type { ClientConfig } from "@/lib/api"
 import { cn } from "@/lib/cn"
-import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation"
+import type { Message, MessageAttachment, MessageQuote, Operation, Run, Topic } from "@/lib/conversation"
 import { useI18n } from "@/lib/i18n"
 import type { WorkProgress } from "@/lib/workQueue"
 import type { Directory } from "./directory"
@@ -27,7 +26,17 @@ import { MessageItem } from "./MessageItem"
 import type { MessageDelivery } from "./messageDelivery"
 import { PendingReplyItem } from "./PendingReplyItem"
 import { pendingReplies, placePendingReplies, type PendingReply } from "./pendingReplies"
-import { FollowOwnMessage, JumpToMessage, StartMarker } from "./stream/MessageStreamHelpers"
+import {
+  FollowOwnMessage,
+  JumpToMessage,
+  ReadingProgressTracker,
+  ScrollToUnread,
+  StartMarker,
+  StreamNavigationControls,
+  UnreadMarker,
+  type UnreadPillPlacement,
+} from "./stream/MessageStreamHelpers"
+import type { UnreadJumpTarget, UnreadScrollRequest, VisibleReadSnapshot } from "./stream/useTopicReadingProgress"
 import {
   buildFailuresByMessage,
   buildLatestRunNote,
@@ -35,6 +44,7 @@ import {
   filterPendingOperations,
   matchTopicForeground,
 } from "./stream/messageStreamData"
+import { SearchPosition } from "./stream/SearchPosition"
 import { SystemNote } from "./stream/SystemNote"
 
 const EMPTY_RUNS: Run[] = []
@@ -65,16 +75,39 @@ export interface MessageStreamProps {
   onPreviewAttachment: (attachment: MessageAttachment, gallery?: MessageAttachment[]) => void
   /** Execution entries follow the run log to show what is happening now. */
   config?: ClientConfig
-  /** Whether filtering by keyword; an empty result must say so clearly instead of "no messages yet". */
-  searching?: boolean
+  search?: SearchView
   /** Whether earlier messages exist before this window; only the latest window is loaded, never silently truncated. */
   hasEarlier: boolean
   loadingEarlier: boolean
   onLoadEarlier: () => void
+  /** Whether later messages exist beyond a detached history window. */
+  hasLater?: boolean
+  loadingLater?: boolean
+  onLoadLater?: () => void
+  /** Jumps back to the live latest window when detached, or clears any unread gate on jump-to-latest. */
+  onJumpToLatest?: () => void
+  /** Current read watermark for distinguishing older-history scrolling from the reading frontier. */
+  currentReadWatermark?: number
+  /** Message ID immediately preceded by the session unread divider. */
+  unreadDividerMessageId?: string | null
+  /** Target for the floating jump-to-first-unread pill. */
+  unreadJumpTarget?: UnreadJumpTarget | null
+  /** Whether the unread jump target is already the very last message in the live stream. */
+  unreadTargetIsLatest?: boolean
+  /** True while fetching a far-away unread sequence range. */
+  jumpingToUnread?: boolean
+  onJumpToUnread?: () => void
+  /** Imperative scroll request targeting the first unread message. */
+  unreadScrollRequest?: UnreadScrollRequest | null
+  /** Incrementing nonce requesting an immediate scroll to end after rejoining the live tail. */
+  scrollToEndNonce?: number
+  /** Height in pixels covered by a floating bottom composer overlay. */
+  bottomInset?: number
+  /** Reports visible message sequences in the foreground viewport for strict read tracking. */
+  onVisibleReadProgress?: (snapshot: VisibleReadSnapshot) => void
   /** Compact mode for tiled topic cards: tighter spacing, scoped viewport id, and no side history rail. */
   compact?: boolean
   viewportId?: string
-  /** Optional custom empty state rendered when no messages exist and no search query is active. */
   emptyContent?: ReactNode
   /** Optional custom renderer for specialized system notes (e.g. Bot human-takeover cards). Return null/undefined for default rendering. */
   renderSystemNote?: (message: Message) => ReactNode
@@ -99,6 +132,8 @@ export interface MessageStreamProps {
   /** Message ID currently highlighted after jumping to provenance. */
   highlightedMessageId?: string | null
   onQuoteToDraft?: (snippet: { text: string; mentionName?: string }) => void
+  onQuoteReply?: (message: Message) => void
+  onJumpToQuote?: (quote: MessageQuote) => void
 }
 
 /**
@@ -127,10 +162,24 @@ export const MessageStream = memo(function MessageStream({
   onDownload,
   onPreviewAttachment,
   config,
-  searching = false,
+  search,
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
+  hasLater = false,
+  loadingLater = false,
+  onLoadLater,
+  onJumpToLatest,
+  currentReadWatermark,
+  unreadDividerMessageId = null,
+  unreadJumpTarget = null,
+  unreadTargetIsLatest = false,
+  jumpingToUnread = false,
+  onJumpToUnread,
+  unreadScrollRequest = null,
+  scrollToEndNonce = 0,
+  bottomInset = 0,
+  onVisibleReadProgress,
   compact = false,
   viewportId,
   emptyContent,
@@ -149,8 +198,11 @@ export const MessageStream = memo(function MessageStream({
   jumpTarget,
   highlightedMessageId,
   onQuoteToDraft,
+  onQuoteReply,
+  onJumpToQuote,
 }: MessageStreamProps) {
   const { t } = useI18n()
+  const searching = Boolean(search)
 
   // Free mode reads as a conversation: progress and outcomes live in header avatars.
   const conversationOnly = topic.mode === "free"
@@ -192,6 +244,7 @@ export const MessageStream = memo(function MessageStream({
   const isTopicOwner = topic.owner.kind === "user" && topic.owner.id === currentUserId
   const streamLabel = t("chat.streamLabel", { title: topic.title })
   const viewport = useRef<HTMLDivElement>(null)
+  const [unreadPillPlacement, setUnreadPillPlacement] = useState<UnreadPillPlacement>(null)
   const resolvedViewportId = viewportId ?? (compact ? `topic-stream-${topic.id}` : "topic-stream")
   const startedAt = topic.parent_topic_id ? topic.started_at : undefined
   const startIndex = useMemo(() => {
@@ -201,10 +254,27 @@ export const MessageStream = memo(function MessageStream({
   }, [startedAt, searching, messages])
 
   return (
-    <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+    <MessageScrollerProvider autoScroll={!searching} defaultScrollPosition="end">
       <MessageScroller className="flex-1" aria-label={streamLabel}>
-        <FollowOwnMessage messages={messages} currentUserId={currentUserId} />
+        {!searching && <FollowOwnMessage messages={messages} currentUserId={currentUserId} />}
         <JumpToMessage target={jumpTarget} viewport={viewport} />
+        <ScrollToUnread
+          request={unreadScrollRequest}
+          scrollToEndNonce={scrollToEndNonce}
+          unreadDividerMessageId={unreadDividerMessageId}
+          messagesCount={messages.length}
+          viewport={viewport}
+        />
+        <ReadingProgressTracker
+          viewport={viewport}
+          messages={messages}
+          searching={searching}
+          bottomInset={bottomInset}
+          currentReadWatermark={currentReadWatermark}
+          unreadJumpTarget={unreadJumpTarget}
+          onVisibleReadProgress={onVisibleReadProgress}
+          onPillPlacementChange={setUnreadPillPlacement}
+        />
         <MessageScrollerViewport
           ref={viewport}
           id={resolvedViewportId}
@@ -219,9 +289,7 @@ export const MessageStream = memo(function MessageStream({
           >
             {messages.length === 0 ? (
               <MessageScrollerItem messageId="empty">
-                {searching ? (
-                  <EmptyHint title={t("chat.searchEmpty")} />
-                ) : emptyContent ? (
+                {emptyContent ? (
                   emptyContent
                 ) : compact ? (
                   <EmptyHint title={t("chat.empty.title")} className="py-6" />
@@ -232,7 +300,7 @@ export const MessageStream = memo(function MessageStream({
             ) : null}
 
             <MessageScrollerItem messageId="earlier">
-              <AutoLoadMore hasMore={hasEarlier} loading={loadingEarlier} onLoadMore={onLoadEarlier} className="mx-6 mt-2" />
+              <AutoLoadMore hasMore={!searching && hasEarlier} loading={loadingEarlier} onLoadMore={onLoadEarlier} className="mx-6 mt-2" />
             </MessageScrollerItem>
 
             {pendingBefore.map((entry) => (
@@ -258,8 +326,14 @@ export const MessageStream = memo(function MessageStream({
                         <StartMarker />
                       </MessageScrollerItem>
                     ) : null}
+                    {message.id === unreadDividerMessageId ? (
+                      <MessageScrollerItem messageId="unread-divider">
+                        <UnreadMarker compact={compact} />
+                      </MessageScrollerItem>
+                    ) : null}
                     <MessageScrollerItem
                       messageId={message.id}
+                      data-search-hit={search?.ids.has(message.id) ? (search.currentId === message.id ? "current" : "match") : undefined}
                       className={!searching && index === messages.length - 1 ? "animate-rise" : undefined}
                     >
                       {message.author_kind === "system" ? (
@@ -300,6 +374,8 @@ export const MessageStream = memo(function MessageStream({
                           onOpenDecisions={onOpenDecisions}
                           highlighted={highlightedMessageId === message.id}
                           onQuoteToDraft={onQuoteToDraft}
+                          onQuoteReply={onQuoteReply}
+                          onJumpToQuote={onJumpToQuote}
                         />
                       )}
                     </MessageScrollerItem>
@@ -378,19 +454,27 @@ export const MessageStream = memo(function MessageStream({
                 </div>
               </MessageScrollerItem>
             ) : null}
+            {!searching && hasLater && onLoadLater ? (
+              <MessageScrollerItem messageId="later">
+                <AutoLoadMore hasMore={hasLater} loading={loadingLater} onLoadMore={onLoadLater} root={viewport} className="mx-6 mb-2" />
+              </MessageScrollerItem>
+            ) : null}
 
           </MessageScrollerContent>
         </MessageScrollerViewport>
-        {compact ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
-        <MessageScrollerButton
-          className={cn(
-            "border border-line-2 bg-surface p-0 text-ink-2 hover:bg-surface-2 hover:text-ink",
-            compact ? "size-7 shadow-sm" : "size-9 shadow-none",
-          )}
-        >
-          <ChevronDown className={compact ? "size-3.5" : "ic"} aria-hidden="true" />
-          <span className="sr-only">{t("chat.jumpToLatest")}</span>
-        </MessageScrollerButton>
+        <SearchPosition search={search} viewport={viewport} messages={messages} />
+        {compact || searching ? null : <HistoryRail messages={messages} directory={directory} viewport={viewport} />}
+        {!searching ? (
+          <StreamNavigationControls
+            compact={compact}
+            hasLater={hasLater}
+            unreadPillPlacement={unreadPillPlacement}
+            unreadTargetIsLatest={unreadTargetIsLatest}
+            jumpingToUnread={jumpingToUnread}
+            onJumpToUnread={onJumpToUnread}
+            onJumpToLatest={onJumpToLatest}
+          />
+        ) : null}
       </MessageScroller>
     </MessageScrollerProvider>
   )

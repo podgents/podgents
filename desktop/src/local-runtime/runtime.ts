@@ -185,11 +185,8 @@ export class LocalRuntime {
     );
     this.storage.recordOwner(workspaceId, userId);
     this.storage.removeStandalonePreference(workspaceId);
-    // Restart the running Daemon so it picks up the newly written registration credential.
-    if (this.supervisor.isRunning()) {
-      this.supervisor.stopChild();
-    }
-    this.supervisor.start();
+    // Replace any running Daemon only after it exits so the new process does not race for the host lock.
+    this.supervisor.restart();
     this.supervisor.watchRegistrations();
     const next = this.status();
     this.emitStatus(next);

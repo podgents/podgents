@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { Activity, ArrowLeft, BookMarked, Clock3, Repeat2 } from "lucide-react";
 
 import { ErrorNotice } from "@/components/ErrorNotice";
@@ -8,7 +8,11 @@ import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import type { BotWorkbenchConversationActions, useBotWorkbenchActions } from "@/components/bot/useBotWorkbenchActions";
 import { GentFigure } from "@/components/gent/GentFigure";
 import { Composer } from "@/components/topics/Composer";
+import { draftQuoteFromMessage } from "@/components/topics/MessageQuoteBar";
 import { MessageStream } from "@/components/topics/MessageStream";
+import { useFloatingComposerHeight } from "@/components/topics/conversation/useTopicPaneLayoutEffects";
+import { useMessageJump } from "@/components/topics/useMessageJump";
+import { useTopicReadingProgress } from "@/components/topics/stream/useTopicReadingProgress";
 import type { Directory } from "@/components/topics/directory";
 import type { MessageDelivery } from "@/components/topics/messageDelivery";
 import { Button } from "@/components/ui/button";
@@ -19,6 +23,7 @@ import { agentWho } from "@/lib/agentIdentity";
 import type { BotTakeover, BotView } from "@/lib/bot";
 import type { Agent } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
+import { enqueueDraftQuote } from "@/lib/composerDraft";
 import type { Message, MessageAttachment, Operation, Run, Topic } from "@/lib/conversation";
 import type { ApiFailure } from "@/lib/errors";
 import { useI18n } from "@/lib/i18n";
@@ -59,8 +64,12 @@ export interface BotWorkbenchConversationProps {
   activeRuns: Run[];
   operations: Operation[];
   failure: ApiFailure | null;
+  loading?: boolean;
   hasEarlier: boolean;
   loadingEarlier: boolean;
+  hasLater?: boolean;
+  loadingLater?: boolean;
+  loadingRange?: boolean;
   conversationActions: BotWorkbenchConversationActions;
   directory: Directory;
   presence: Map<string, PresenceEntry>;
@@ -90,8 +99,12 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
   activeRuns,
   operations,
   failure,
+  loading = false,
   hasEarlier,
   loadingEarlier,
+  hasLater = false,
+  loadingLater = false,
+  loadingRange = false,
   conversationActions,
   directory,
   presence,
@@ -107,18 +120,11 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
 }: BotWorkbenchConversationProps) {
   const { t } = useI18n();
   const composerRef = useRef<HTMLDivElement | null>(null);
-  const [composerHeight, setComposerHeight] = useState(0);
-
-  useLayoutEffect(() => {
-    const node = composerRef.current;
-    if (!node) return;
-    const measure = () => setComposerHeight(Math.ceil(node.getBoundingClientRect().height));
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [topic?.id]);
+  const composerHeight = useFloatingComposerHeight(composerRef, topic?.id);
+  const messageJump = useMessageJump({
+    messages,
+    loadUntilSequence: conversationActions.loadUntilSequence,
+  });
 
   const anchoredTakeoverIds = useMemo(() => {
     const ids = new Set<string>();
@@ -167,6 +173,17 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
 
   const handleSyncFull = useCallback(() => void conversationActions.sync("full"), [conversationActions]);
   const handleLoadEarlier = useCallback(() => void conversationActions.loadEarlier(), [conversationActions]);
+  const handleLoadLater = useCallback(() => void conversationActions.loadLater?.(), [conversationActions]);
+  const reading = useTopicReadingProgress({
+    topic,
+    messages,
+    loading,
+    searching: false,
+    hasEarlier,
+    hasLater,
+    loadRangeAfterSequence: conversationActions.loadRangeAfterSequence,
+    jumpToLatest: conversationActions.jumpToLatest,
+  });
   const handleDecide = useCallback(
     (operation: Operation, decision: "approved" | "rejected") => void actions.decide(operation.id, decision),
     [actions],
@@ -207,6 +224,18 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
       await conversationActions.send(text, { mentions });
     },
     [conversationActions, topic],
+  );
+  const draftScope = useMemo(
+    () => ({ userId: currentUserId, workspaceId: config.workspaceId }),
+    [currentUserId, config.workspaceId],
+  );
+  const handleQuoteReply = useCallback(
+    (message: Message) => {
+      if (!topic) return;
+      const authorName = directory.get(message.author_kind, message.author_id).name;
+      enqueueDraftQuote(topic.id, draftQuoteFromMessage(message, authorName), draftScope);
+    },
+    [topic, directory, draftScope],
   );
 
   const emptyStarter = useMemo(
@@ -333,6 +362,20 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={handleLoadEarlier}
+            hasLater={hasLater}
+            loadingLater={loadingLater}
+            onLoadLater={handleLoadLater}
+            onJumpToLatest={reading.handleJumpToLatest}
+            currentReadWatermark={reading.currentReadWatermark}
+            unreadDividerMessageId={reading.unreadDividerMessageId}
+            unreadJumpTarget={reading.unreadJumpTarget}
+            unreadTargetIsLatest={reading.unreadTargetIsLatest}
+            jumpingToUnread={reading.jumpingToUnread || loadingRange}
+            onJumpToUnread={() => void reading.handleJumpToUnread()}
+            unreadScrollRequest={reading.unreadScrollRequest}
+            scrollToEndNonce={reading.scrollToEndNonce}
+            bottomInset={composerHeight}
+            onVisibleReadProgress={reading.handleVisibleReadProgress}
             deliveries={deliveries}
             onWithdrawMessage={handleWithdraw}
             withdrawingMessageId={actions.withdrawingMessageId}
@@ -340,6 +383,10 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
             interruptingRuns={actions.stopPending}
             onSubmitInteraction={handleSubmitInteraction}
             onQuickReply={handleQuickReply}
+            onQuoteReply={handleQuoteReply}
+            onJumpToQuote={messageJump.jumpToQuote}
+            jumpTarget={messageJump.jumpTarget}
+            highlightedMessageId={messageJump.highlightedMessageId}
             emptyContent={emptyStarter}
             renderSystemNote={renderTakeoverSystemNote}
             afterMessages={afterMessages}
@@ -354,9 +401,11 @@ export const BotWorkbenchConversation = memo(function BotWorkbenchConversation({
               onStop={handleStopActiveRuns}
               attachments={attachmentDraft.items}
               onUpload={attachmentDraft.upload}
+              onRetryAttachment={attachmentDraft.retry}
               onRemoveAttachment={attachmentDraft.remove}
               onPreviewAttachment={onPreviewAttachment}
               draftId={topic.id}
+              draftScope={draftScope}
               onRestoreAttachments={attachmentDraft.restore}
               onAttachExisting={attachmentDraft.attach}
               config={config}

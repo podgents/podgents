@@ -102,29 +102,6 @@ func adminAgentCommands() []command {
 		cmdAct("work-group archive", "archive a work group, or restore it with --restore", v1.PermWorkGroupManage, http.MethodPatch, wsBase+"/work-groups/{0}/archive", "group-id",
 			bBoolInv("restore", "archived", "restore an archived work group instead of archiving")),
 		cmdAct("work-group duplicate", "duplicate a work group", v1.PermWorkGroupManage, http.MethodPost, wsBase+"/work-groups/{0}/duplicate", "group-id"),
-
-		cmdList("project list", "list projects", v1.PermProjectRead, wsBase+"/projects", false,
-			"id name description apps archived_at version", "", qBool("archived", "", "list archived projects instead of projects in use")),
-		cmdGet("project get", "show one project with linked apps and topics", v1.PermProjectRead, wsBase+"/projects/{0}", "project-id"),
-		cmdAct("project create", "create a project", v1.PermProjectManage, http.MethodPost, wsBase+"/projects", "",
-			bStrReq("name", "", "project name"), bParam(fStr("description", "project description"), fieldSpec{flag: "description", kind: fkStrRaw}),
-			bStr("avatar", "", "avatar value (empty clears)")).staticBody(map[string]any{"avatar": ""}),
-		cmdAct("project update", "update a project", v1.PermProjectManage, http.MethodPatch, wsBase+"/projects/{0}", "project-id",
-			bParam(fReq("name", "project name"), fieldSpec{flag: "name", changed: true}), bStrRawCh("description", "", "project description"),
-			bStrCh("avatar", "", "avatar value (empty clears)")).initBody(func(inv *invocation, ws string) (map[string]any, error) {
-			cur, err := inv.currentRecord("/api/v1/workspaces/" + url.PathEscape(ws) + "/projects/" + url.PathEscape(strings.TrimSpace(inv.args[0])))
-			if err != nil {
-				return nil, err
-			}
-			body := map[string]any{}
-			copyMapKeys(body, cur, "name", "description", "avatar")
-			return body, nil
-		}),
-		cmdDel("project delete", "delete a project association", v1.PermProjectManage, wsBase+"/projects/{0}", "project-id"),
-		cmdAct("project archive", "archive a project, or restore it with --restore", v1.PermProjectManage, http.MethodPatch, wsBase+"/projects/{0}/archive", "project-id",
-			bBoolInv("restore", "archived", "restore an archived project instead of archiving")),
-		cmdAct("project link-app", "link an application to a project", v1.PermProjectManage, http.MethodPut, wsBase+"/projects/{0}/apps/{1}", "project-id app-id"),
-		cmdAct("project unlink-app", "unlink an application from a project", v1.PermProjectManage, http.MethodDelete, wsBase+"/projects/{0}/apps/{1}", "project-id app-id").scope("destructive").destructive(),
 	}
 }
 

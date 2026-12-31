@@ -36,6 +36,19 @@ func TopicBrowserSessionName(topicID, agentID string) string {
 	}
 }
 
+// DefaultTopicBrowserSessionName returns the default browser session name for an agent in a topic.
+// Project lead and project task topics always isolate per topic so the same agent does not cross-talk
+// across project roles or collide with a shared Bot home browser session.
+func DefaultTopicBrowserSessionName(topicID, topicKind, agentID string, botEnabled bool) string {
+	if topicKind == "project_lead" || topicKind == "project_task" {
+		return TopicBrowserSessionName(topicID, agentID)
+	}
+	if topicKind == "bot_home" || botEnabled {
+		return BotBrowserSessionName(agentID)
+	}
+	return TopicBrowserSessionName(topicID, agentID)
+}
+
 func compactStageID(raw string, maxLen int) string {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	if trimmed == "" {

@@ -767,6 +767,94 @@
       "title": "OperationVoidedPayload",
       "type": "object"
     },
+    "ProjectTaskUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "created",
+            "updated",
+            "dispatched",
+            "deleted"
+          ],
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "backlog",
+            "todo",
+            "in_progress",
+            "in_review",
+            "blocked",
+            "done",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "topic_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "project_id",
+        "task_id",
+        "action"
+      ],
+      "title": "ProjectTaskUpdatedPayload",
+      "type": "object"
+    },
+    "ProjectUpdatedPayload": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "dispatch_mode": {
+          "enum": [
+            "review_before_dispatch",
+            "autonomous"
+          ],
+          "type": "string"
+        },
+        "lead_agent_id": {
+          "type": "string"
+        },
+        "lead_topic_id": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "planned",
+            "active",
+            "paused",
+            "completed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "project_id",
+        "status",
+        "version"
+      ],
+      "title": "ProjectUpdatedPayload",
+      "type": "object"
+    },
     "ReleaseCreatedPayload": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -1479,6 +1567,19 @@
         "operation_id"
       ]
     },
+    "project.task.updated": {
+      "payload": "#/$defs/ProjectTaskUpdatedPayload",
+      "required_subject": [
+        "project_id",
+        "task_id"
+      ]
+    },
+    "project.updated": {
+      "payload": "#/$defs/ProjectUpdatedPayload",
+      "required_subject": [
+        "project_id"
+      ]
+    },
     "release.created": {
       "payload": "#/$defs/ReleaseCreatedPayload",
       "required_subject": [
@@ -1701,6 +1802,12 @@
     },
     {
       "$ref": "#/$defs/OperationVoidedPayload"
+    },
+    {
+      "$ref": "#/$defs/ProjectTaskUpdatedPayload"
+    },
+    {
+      "$ref": "#/$defs/ProjectUpdatedPayload"
     },
     {
       "$ref": "#/$defs/ReleaseCreatedPayload"
