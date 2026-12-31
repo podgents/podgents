@@ -56,12 +56,21 @@ export function ProjectTaskRuns({ config, topicId, stream, agents, members, onOp
   const paginatedRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
   const seenCursorRef = useRef(stream?.cursor ?? 0);
 
   const directory = useMemo(() => buildDirectory(null, members, agents), [members, agents]);
 
+  const clearRefreshTimer = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, []);
+
   const fetchFirstPage = useCallback(
     (replace: boolean) => {
+      clearRefreshTimer();
       if (!config.workspaceId || !config.token || !topicId) {
         setRuns([]);
         setHasMore(false);
@@ -98,18 +107,19 @@ export function ProjectTaskRuns({ config, topicId, stream, agents, members, onOp
           }
         });
     },
-    [config.baseUrl, config.workspaceId, config.token, topicId],
+    [clearRefreshTimer, config.baseUrl, config.workspaceId, config.token, topicId],
   );
 
   useEffect(() => {
     seenCursorRef.current = stream?.cursor ?? 0;
     fetchFirstPage(true);
     return () => {
+      clearRefreshTimer();
       refreshAbortRef.current?.abort();
       refreshAbortRef.current = null;
       loadingMoreRef.current = false;
     };
-  }, [fetchFirstPage]);
+  }, [clearRefreshTimer, fetchFirstPage]);
 
   useEffect(() => {
     if (!topicId || !stream?.events || stream.cursor <= seenCursorRef.current) return;
@@ -119,9 +129,12 @@ export function ProjectTaskRuns({ config, topicId, stream, agents, members, onOp
       (ev) => ev.sequence > prev && TASK_RUN_EVENTS.has(ev.type) && ev.subject?.topic_id === topicId,
     );
     if (!relevant) return;
-    const timer = window.setTimeout(() => fetchFirstPage(false), 200);
-    return () => window.clearTimeout(timer);
-  }, [fetchFirstPage, stream?.cursor, stream?.events, topicId]);
+    clearRefreshTimer();
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      fetchFirstPage(false);
+    }, 200);
+  }, [clearRefreshTimer, fetchFirstPage, stream?.cursor, stream?.events, topicId]);
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current || !config.workspaceId || !config.token || !topicId) return;

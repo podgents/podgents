@@ -268,14 +268,26 @@ func (s *Service) resolveStageSession(ctx context.Context, workspaceID, agentID,
 		allowed := false
 		if botEnabled {
 			var err error
-			allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
-				SELECT EXISTS (
-					SELECT 1 FROM agent_bot_takeovers
-					WHERE workspace_id = $1 AND agent_id = $2
-					  AND session_name = $3
-					  AND status IN ('pending', 'in_control')
-					  AND expires_at > $4
-				)`, workspaceID, agentID, sessionName, s.now().UTC())
+			if topicID != "" {
+				allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
+					SELECT EXISTS (
+						SELECT 1 FROM agent_bot_takeovers
+						WHERE workspace_id = $1 AND agent_id = $2
+						  AND topic_id = $3
+						  AND session_name = $4
+						  AND status IN ('pending', 'in_control')
+						  AND expires_at > $5
+					)`, workspaceID, agentID, topicID, sessionName, s.now().UTC())
+			} else {
+				allowed, err = sqlkit.QueryScalar[bool](ctx, s.pool, `
+					SELECT EXISTS (
+						SELECT 1 FROM agent_bot_takeovers
+						WHERE workspace_id = $1 AND agent_id = $2
+						  AND session_name = $3
+						  AND status IN ('pending', 'in_control')
+						  AND expires_at > $4
+					)`, workspaceID, agentID, sessionName, s.now().UTC())
+			}
 			if err != nil {
 				return "", "", unavailable()
 			}

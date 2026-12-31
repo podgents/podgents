@@ -823,6 +823,54 @@ func TestProjectBotEnabledSelfDispatchBrowserIsolation(t *testing.T) {
 		"agent_id": botID, "takeover_id": leadTakeoverID,
 	})
 	expectStatus(t, crossStage, http.StatusNotFound, "lead takeover must not attach to task topic stage")
+
+	// A non-manager workspace member with access to the task topic must be rejected when passing
+	// only the Lead Room's active takeover session_name, while a custom takeover session created
+	// on the task topic itself remains allowed.
+	memberToken, memberID := env.registerUser("pbot-member@example.dev", "Member")
+	if _, err := env.pool.Exec(context.Background(),
+		`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'member')`,
+		wsID, memberID); err != nil {
+		t.Fatal(err)
+	}
+	customTaskSession := "task-custom-login"
+	customTaskTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", taskRunToken, map[string]any{
+		"reason": "Need custom login in task topic", "session_name": customTaskSession,
+	})
+	expectStatus(t, customTaskTakeover, http.StatusCreated, "task custom session takeover")
+
+	// Simulate a member-accessible task topic and Bot agent while Lead Room stays private.
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE agents SET visibility = 'public' WHERE workspace_id = $1 AND id = $2`,
+		wsID, botID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.pool.Exec(context.Background(),
+		`UPDATE topics SET visibility = 'public' WHERE workspace_id = $1 AND id = $2`,
+		wsID, taskTopicID); err != nil {
+		t.Fatal(err)
+	}
+
+	memberDefaultTaskStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID,
+	})
+	expectStatus(t, memberDefaultTaskStage, http.StatusOK, "member default task stage ticket")
+	if str(memberDefaultTaskStage.body, "session_name") != taskSession {
+		t.Fatalf("member default task stage session_name = %q, want %q", str(memberDefaultTaskStage.body, "session_name"), taskSession)
+	}
+
+	memberCrossSession := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID, "session_name": leadSession,
+	})
+	expectStatus(t, memberCrossSession, http.StatusForbidden, "non-manager must not attach to lead takeover session from task topic")
+
+	memberSameTopicCustom := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", memberToken, map[string]any{
+		"agent_id": botID, "session_name": customTaskSession,
+	})
+	expectStatus(t, memberSameTopicCustom, http.StatusOK, "non-manager may attach to same-topic active takeover session")
+	if str(memberSameTopicCustom.body, "session_name") != customTaskSession {
+		t.Fatalf("member same-topic custom session_name = %q, want %q", str(memberSameTopicCustom.body, "session_name"), customTaskSession)
+	}
 }
 
 func sliceOf(v any) []any {

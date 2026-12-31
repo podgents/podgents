@@ -668,11 +668,17 @@ describe("Lead Agent project workbench UI", () => {
 
     expect(await screen.findByText("还没有执行记录")).toBeTruthy();
 
-    // Machine claims and starts the task run; SSE delivers run.started for task-topic-1.
+    // Machine claims and starts the task run; SSE delivers run.started followed immediately
+    // by an unrelated event within the debounce window, which must not cancel the pending refresh.
     const startedEvent = {
       sequence: 10,
       type: "run.started",
       subject: { topic_id: "task-topic-1", run_id: "run-task-live" },
+    } as unknown as EventEnvelope;
+    const unrelatedEvent = {
+      sequence: 11,
+      type: "message.created",
+      subject: { topic_id: "other-topic-9" },
     } as unknown as EventEnvelope;
     view.rerender(
       <ProjectTaskSheet
@@ -684,6 +690,24 @@ describe("Lead Agent project workbench UI", () => {
         agents={mocks.agents}
         members={mocks.members}
         stream={{ events: [startedEvent], cursor: 10 }}
+        canManage
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+        onOpenTopic={vi.fn()}
+        onOpenRun={onOpenRun}
+      />,
+    );
+    view.rerender(
+      <ProjectTaskSheet
+        open
+        projectId="p-lead"
+        projectName="Payment Platform"
+        task={SAMPLE_TASKS[0]!}
+        allTasks={SAMPLE_TASKS}
+        agents={mocks.agents}
+        members={mocks.members}
+        stream={{ events: [startedEvent, unrelatedEvent], cursor: 11 }}
         canManage
         onClose={vi.fn()}
         onSaved={vi.fn()}
