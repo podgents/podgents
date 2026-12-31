@@ -146,3 +146,20 @@ func TestHashTopicStateTracksProjectContext(t *testing.T) {
 		t.Fatalf("expected hashTopicState to change when ProjectContext changes (%s)", h1)
 	}
 }
+
+func TestRespondingGuidelinesSuppressesUserFormsForProjectTask(t *testing.T) {
+	taskRules := respondingGuidelinesForKind(topic.KindProjectTask, "directed", "direct", 1)
+	if strings.Contains(taskRules, "--form-file") || strings.Contains(taskRules, "--blocks-file") {
+		t.Fatalf("project_task guidelines must not instruct sending user forms:\n%s", taskRules)
+	}
+	if !strings.Contains(taskRules, "podgents project task report --status blocked") {
+		t.Fatalf("project_task guidelines must direct blockers to project task report:\n%s", taskRules)
+	}
+
+	for _, kind := range []string{"", topic.KindStandard, topic.KindProjectLead} {
+		rules := respondingGuidelinesForKind(kind, "free", "free", 1)
+		if !strings.Contains(rules, "--form-file") {
+			t.Fatalf("kind %q guidelines must keep --form-file guidance:\n%s", kind, rules)
+		}
+	}
+}

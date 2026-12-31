@@ -344,3 +344,22 @@ func (s *ProjectService) emitProjectUpdated(ctx context.Context, workspaceID str
 		}),
 	})
 }
+
+// emitProjectTopicChanged emits a project.updated event when a project-linked standard topic changes.
+// For private topics that stay private without participant changes, scopedTopicID limits delivery
+// to topic participants via workspace event visibility checks.
+func (s *ProjectService) emitProjectTopicChanged(ctx context.Context, workspaceID string, actor Actor, projectID, scopedTopicID string, meta RequestMeta) {
+	if projectID == "" {
+		return
+	}
+	s.emit(ctx, v1.EventEnvelope{
+		WorkspaceID: workspaceID,
+		Type:        v1.EventProjectUpdated,
+		Source:      sourceFor(actor),
+		Subject:     v1.Subject{ProjectID: projectID, TopicID: scopedTopicID},
+		Causality:   v1.Causality{TraceID: traceOr(meta.TraceID, meta.RequestID)},
+		Payload: mustPayload(v1.ProjectUpdatedPayload{
+			ProjectID: projectID,
+		}),
+	})
+}

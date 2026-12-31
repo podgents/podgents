@@ -7,8 +7,6 @@ import { useWsResource } from "./useAsyncResource";
 const PROJECT_DETAIL_EVENTS = new Set([
   "project.updated",
   "project.task.updated",
-  "topic.created",
-  "topic.updated",
 ]);
 
 export function useProjectDetails(c: ClientConfig, projectId: string, stream?: ProjectEventStreamLike) {

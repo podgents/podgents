@@ -33,6 +33,8 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 	type txOut struct {
 		statusChanged  bool
 		updatedVersion int
+		notifyProjects []string
+		scopedTopicID  string
 	}
 	committed, err := withTxValue(ctx, s.deps, func(tx pgx.Tx) (txOut, error) {
 		item, err := s.loadTopic(ctx, tx, workspaceID, topicID, true)
@@ -211,7 +213,32 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 			details["direct_model_model"] = resolvedDirectModel.Model
 		}
 		s.audit(ctx, tx, workspaceID, actor, "topic.updated", "topic", topicID, details, meta)
-		return txOut{statusChanged: statusChanged, updatedVersion: item.Version + 1}, nil
+		var notifyProjects []string
+		scopedTopicID := ""
+		if item.Kind == KindStandard && !item.Hidden {
+			projectChanged := in.ProjectID != nil && *in.ProjectID != item.ProjectID
+			titleChanged := in.Title != nil && *in.Title != item.Title
+			participantsChanged := in.Participants != nil || in.Owner != nil
+			if projectChanged {
+				if item.ProjectID != "" {
+					notifyProjects = append(notifyProjects, item.ProjectID)
+				}
+				if *in.ProjectID != "" {
+					notifyProjects = append(notifyProjects, *in.ProjectID)
+				}
+			} else if item.ProjectID != "" && (titleChanged || statusChanged || visibilityChanged || (effectiveVisibility == "private" && participantsChanged)) {
+				notifyProjects = append(notifyProjects, item.ProjectID)
+			}
+			if len(notifyProjects) > 0 && item.Visibility == "private" && effectiveVisibility == "private" && !participantsChanged {
+				scopedTopicID = topicID
+			}
+		}
+		return txOut{
+			statusChanged:  statusChanged,
+			updatedVersion: item.Version + 1,
+			notifyProjects: notifyProjects,
+			scopedTopicID:  scopedTopicID,
+		}, nil
 	})
 	if err != nil {
 		return Topic{}, err
@@ -222,6 +249,11 @@ func (s *Service) Update(ctx context.Context, workspaceID, topicID string, actor
 		}
 	}
 	s.emitSilenceIfNeeded(ctx, workspaceID, topicID)
+	if s.projects != nil {
+		for _, projectID := range committed.notifyProjects {
+			s.projects.emitProjectTopicChanged(ctx, workspaceID, actor, projectID, committed.scopedTopicID, meta)
+		}
+	}
 	return s.Get(ctx, workspaceID, topicID, actorUserID)
 }
 

@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -918,6 +919,11 @@ func TestProjectTaskFormsHiddenFromTriageAndLeadStaysDirectAfterDone(t *testing.
 	if taskLease == nil || str(taskLease, "topic_id") != taskTopicID {
 		t.Fatalf("expected task lease on %s, got %s", taskTopicID, taskClaim.raw)
 	}
+	if _, guidelines, ok := strings.Cut(str(taskLease, "dynamic_context"), "\n## 如何回应\n"); !ok {
+		t.Fatalf("expected responding guidelines section in task prompt")
+	} else if strings.Contains(guidelines, "--form-file") || !strings.Contains(guidelines, "project task report --status blocked") {
+		t.Fatalf("project_task responding guidelines must replace user-form instructions with Lead blocker report:\n%s", guidelines)
+	}
 	taskRunToken := str(taskLease, "run_token")
 
 	// Post both a form and a confirm block inside the project_task topic.
@@ -1028,6 +1034,73 @@ func TestProjectTaskFormsHiddenFromTriageAndLeadStaysDirectAfterDone(t *testing.
 	}
 	if strings.Contains(str(l2, "dynamic_context"), "指定发言") {
 		t.Fatalf("resumed project_lead prompt must not tell Lead it switched to directed mode:\n%s", str(l2, "dynamic_context"))
+	}
+
+	// Linked standard topics emit project.updated on create and overview-visible updates,
+	// while private linked topics stay scoped to topic participants.
+	memberToken, _ := env.inviteUser(ownerToken, wsID, "pt-member@example.dev", "Member", "member")
+	latestSeq := func(tok string) int64 {
+		var after int64
+		for {
+			ev := env.req(http.MethodGet, fmt.Sprintf("%s/events?after_sequence=%d&limit=50", base, after), tok, nil)
+			expectStatus(t, ev, http.StatusOK, "list events cursor")
+			cursor, _ := ev.body["cursor"].(map[string]any)
+			if next, ok := cursor["after_sequence"].(float64); ok && int64(next) > after {
+				after = int64(next)
+			}
+			hasMore, _ := cursor["has_more"].(bool)
+			if !hasMore {
+				return after
+			}
+		}
+	}
+	hasProjectUpdated := func(tok string, after int64) bool {
+		ev := env.req(http.MethodGet, fmt.Sprintf("%s/events?after_sequence=%d&limit=50", base, after), tok, nil)
+		expectStatus(t, ev, http.StatusOK, "list project.updated events")
+		for _, raw := range sliceOf(ev.body["items"]) {
+			m, _ := raw.(map[string]any)
+			if str(m, "type") != string(v1.EventProjectUpdated) {
+				continue
+			}
+			subj, _ := m["subject"].(map[string]any)
+			if str(subj, "project_id") == projectID {
+				return true
+			}
+		}
+		return false
+	}
+
+	seqBeforePub := latestSeq(memberToken)
+	pubTopic := env.req(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title": "Public Linked Topic", "visibility": "public", "mode": "free", "project_id": projectID,
+		"first_message": map[string]any{"body_format": "markdown", "body": "hello"},
+	})
+	expectStatus(t, pubTopic, http.StatusCreated, "create linked public topic")
+	pubTopicID := str(pubTopic.body, "id")
+	if !hasProjectUpdated(memberToken, seqBeforePub) {
+		t.Fatalf("expected project.updated event for member after linked public topic creation")
+	}
+
+	seqBeforeRename := latestSeq(memberToken)
+	expectStatus(t, env.req(http.MethodPatch, base+"/topics/"+pubTopicID, ownerToken, map[string]any{
+		"title": "Renamed Linked Topic",
+	}), http.StatusOK, "rename linked public topic")
+	if !hasProjectUpdated(memberToken, seqBeforeRename) {
+		t.Fatalf("expected project.updated event for member after linked public topic rename")
+	}
+
+	seqBeforePriv := latestSeq(ownerToken)
+	memberSeqBeforePriv := latestSeq(memberToken)
+	privTopic := env.req(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title": "Private Linked Topic", "visibility": "private", "mode": "free", "project_id": projectID,
+		"first_message": map[string]any{"body_format": "markdown", "body": "secret"},
+	})
+	expectStatus(t, privTopic, http.StatusCreated, "create linked private topic")
+	if !hasProjectUpdated(ownerToken, seqBeforePriv) {
+		t.Fatalf("expected project.updated event for participant after linked private topic creation")
+	}
+	if hasProjectUpdated(memberToken, memberSeqBeforePriv) {
+		t.Fatalf("non-participant member must not receive project.updated for private linked topic")
 	}
 }
 

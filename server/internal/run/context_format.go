@@ -305,6 +305,10 @@ func countAgentParticipants(participants []promptParticipant) int {
 }
 
 func respondingGuidelines(mode, trigger string, agentCount int) string {
+	return respondingGuidelinesForKind("", mode, trigger, agentCount)
+}
+
+func respondingGuidelinesForKind(topicKind, mode, trigger string, agentCount int) string {
 	var builder strings.Builder
 	if mode == "directed" || trigger == "direct" {
 		switch trigger {
@@ -340,7 +344,11 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		"完整方案、代码、清单写成文档附件，正文只留结论和要点。每回合只发一条消息。\n")
 	builder.WriteString("- 没有要说的，只输出 " + v1.NoReplyToken + "，不要输出别的内容，也不要宣布你保持沉默。\n")
 	builder.WriteString("- 只能提及上面列出的成员：在回复里写 @名字 就是请对方接着回应，只在需要它参与时才这样做。\n")
-	builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
+	if topicKind == "project_task" {
+		builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具，也不要向用户发送确认表单或交互式审批卡片；需要决策或遇阻时通过 `podgents project task report --status blocked` 回报给项目 Lead。\n")
+	} else {
+		builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
+	}
 	builder.WriteString("- 使用话题正在使用的语言。\n")
 	return builder.String()
 }
