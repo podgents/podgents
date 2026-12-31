@@ -173,7 +173,7 @@ export function ProjectTaskList({
                     </a>
                   ) : null}
 
-                  <div className="hidden w-28 flex-none items-center gap-1.5 sm:flex">
+                  <div className="project-list-assignee hidden w-28 flex-none items-center gap-1.5 sm:flex">
                     {task.assignee ? (
                       <>
                         {task.assignee.kind === "agent" ? (
@@ -193,7 +193,7 @@ export function ProjectTaskList({
                     )}
                   </div>
 
-                  <span className="hidden w-16 flex-none text-right text-micro tabular-nums text-ink-4 md:inline">
+                  <span className="project-list-updated hidden w-16 flex-none text-right text-micro tabular-nums text-ink-4 md:inline">
                     {format.relative(task.updated_at)}
                   </span>
 

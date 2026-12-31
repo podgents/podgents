@@ -6,12 +6,17 @@ import { useI18n } from "@/lib/i18n";
 export const LEAD_DOCK_DEFAULT = 440;
 export const LEAD_DOCK_MIN = 320;
 export const LEAD_DOCK_MAX = 760;
+export const WORKSPACE_MIN_WIDTH = 320;
 const LEAD_DOCK_STEP = 20;
 const STORAGE_KEY = "podgents.projectLeadDockWidth";
 
 function clampDockWidth(value: number, containerWidth?: number): number {
-  const maxByContainer = containerWidth && containerWidth > 0 ? Math.max(LEAD_DOCK_MIN, Math.round(containerWidth * 0.65)) : LEAD_DOCK_MAX;
-  const upper = Math.min(LEAD_DOCK_MAX, maxByContainer);
+  if (!containerWidth || containerWidth <= 0) {
+    return Math.min(LEAD_DOCK_MAX, Math.max(LEAD_DOCK_MIN, Math.round(value)));
+  }
+  const maxByRatio = Math.round(containerWidth * 0.65);
+  const maxByWorkspace = Math.round(containerWidth - WORKSPACE_MIN_WIDTH);
+  const upper = Math.max(LEAD_DOCK_MIN, Math.min(LEAD_DOCK_MAX, maxByRatio, maxByWorkspace));
   return Math.min(upper, Math.max(LEAD_DOCK_MIN, Math.round(value)));
 }
 

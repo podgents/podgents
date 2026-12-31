@@ -509,6 +509,38 @@ describe("Lead Agent project workbench UI", () => {
     fireEvent.keyDown(splitter, { key: "ArrowRight" });
     expect(splitter.getAttribute("aria-valuenow")).toBe("630");
     expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("630");
+
+    // In an 800px container, the left workspace retains at least 320px so Lead Room clamps to 480px.
+    vi.spyOn(container, "getBoundingClientRect").mockReturnValue({
+      width: 800,
+      height: 800,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.keyDown(splitter, { key: "ArrowLeft" });
+    expect(splitter.getAttribute("aria-valuenow")).toBe("480");
+    expect(localStorage.getItem("podgents.projectLeadDockWidth")).toBe("480");
+  });
+
+  it("renders a container-linked responsive board grid synchronized with the split pane", () => {
+    const view = renderApp(<ProjectDetailPage projectId="p-lead" />, { locale: "zh-CN", withSession: false });
+    const pane = view.container.querySelector(".project-pane");
+    const grid = view.container.querySelector('[data-slot="project-board-grid"]');
+    expect(pane).not.toBeNull();
+    expect(grid).not.toBeNull();
+    expect(grid?.getAttribute("data-cols")).toBe("4");
+
+    const sections = grid?.querySelectorAll("section") ?? [];
+    expect(sections.length).toBe(4);
+    for (const section of sections) {
+      expect(section.className).not.toContain("flex-none");
+      expect(section.className).not.toContain("w-[196px]");
+    }
   });
 
   it("measures floating composer height once the lead topic finishes loading", () => {

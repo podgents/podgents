@@ -121,7 +121,7 @@ export const ProjectTaskCard = memo(function ProjectTaskCard({
         }
       }}
       className={cn(
-        "group relative flex cursor-pointer flex-col gap-2 rounded-xl border bg-surface p-3 text-left transition-[border-color,box-shadow,background-color] duration-150",
+        "group relative flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl border bg-surface p-2.5 text-left transition-[border-color,box-shadow,background-color] duration-150",
         "focus-visible:outline-none focus-visible:shadow-ring",
         isRunning
           ? "border-terra/50 shadow-xs"
@@ -130,9 +130,9 @@ export const ProjectTaskCard = memo(function ProjectTaskCard({
             : "border-line-soft hover:border-sage-300 hover:shadow-xs",
       )}
     >
-      <div className="flex items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
         <TaskPriorityDot priority={task.priority} />
-        <span className="font-mono text-micro font-medium text-ink-3">{task.key}</span>
+        <span className="shrink-0 font-mono text-micro font-medium text-ink-3">{task.key}</span>
         {isRunning ? (
           <span
             title={t("projects.tasks.running")}
