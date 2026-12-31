@@ -1,0 +1,119 @@
+/* Container-linked layout for the Project Workbench split pane so Kanban columns,
+ * task lists, and overview sections resize smoothly alongside the Lead Room dock. */
+
+.project-pane {
+  container-type: inline-size;
+  container-name: project-pane;
+}
+
+.project-board-grid {
+  display: grid;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  gap: 0.625rem;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-bottom: 0.25rem;
+}
+
+.project-board-grid > section {
+  min-width: 0;
+  min-height: 152px;
+}
+
+@container project-pane (min-width: 380px) {
+  .project-board-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container project-pane (min-width: 540px) {
+  .project-board-grid[data-cols="5"],
+  .project-board-grid[data-cols="6"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container project-pane (min-width: 660px) {
+  .project-board-grid[data-cols="4"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    overflow-y: hidden;
+  }
+
+  .project-board-grid[data-cols="4"] > section {
+    min-height: 0;
+  }
+}
+
+@container project-pane (min-width: 820px) {
+  .project-board-grid[data-cols="5"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    overflow-y: hidden;
+  }
+
+  .project-board-grid[data-cols="5"] > section {
+    min-height: 0;
+  }
+}
+
+@container project-pane (min-width: 980px) {
+  .project-board-grid[data-cols="6"] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr);
+    align-content: stretch;
+    overflow-y: hidden;
+  }
+
+  .project-board-grid[data-cols="6"] > section {
+    min-height: 0;
+  }
+}
+
+@container project-pane (max-width: 399px) {
+  .project-list-row {
+    gap: 0.5rem;
+    padding-inline: 0.625rem;
+  }
+
+  .project-list-key {
+    width: auto;
+  }
+
+  .project-list-running {
+    padding: 0.25rem;
+  }
+
+  .project-list-running-label {
+    display: none;
+  }
+}
+
+@container project-pane (max-width: 479px) {
+  .project-list-assignee {
+    display: none;
+  }
+}
+
+@container project-pane (max-width: 619px) {
+  .project-list-updated {
+    display: none;
+  }
+}
+
+@container project-pane (max-width: 679px) {
+  .project-overview-split > div {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .project-overview-split > div > [data-detail-column] {
+    overflow: visible;
+  }
+}

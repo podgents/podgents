@@ -301,7 +301,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
             className="flex min-h-0 flex-1 overflow-hidden"
             style={{ "--lead-w": `${leadDock.width}px` } as CSSProperties}
           >
-            <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", activeView !== "lead" && "p-3 desk:p-4")}>
+            <div className={cn("project-pane flex min-h-0 min-w-0 flex-1 flex-col", activeView !== "lead" && "p-3 desk:p-4")}>
               {activeView === "board" ? (
                 <ProjectTaskBoard
                   tasks={tasks}
@@ -360,7 +360,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
             {showDockedLead ? (
               <aside
                 className="relative flex h-full min-h-0 flex-none flex-col border-l border-line-soft"
-                style={{ width: "min(var(--lead-w, 440px), 65%)" }}
+                style={{ width: "min(var(--lead-w, 440px), 65%, calc(100% - 320px))" }}
               >
                 <ProjectLeadSplitter width={leadDock.width} onResize={leadDock.resize} />
                 <ProjectLeadRoom

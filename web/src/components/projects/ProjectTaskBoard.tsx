@@ -52,7 +52,7 @@ export function ProjectTaskBoard({
   }, [columns, tasks]);
 
   return (
-    <div className="flex min-h-0 flex-1 gap-2.5 overflow-x-auto pb-1">
+    <div data-slot="project-board-grid" data-cols={columns.length} className="project-board-grid">
       {columns.map((status) => {
         const items = byStatus.get(status) ?? [];
         const dropping = dragOverCol === status;
@@ -84,7 +84,7 @@ export function ProjectTaskBoard({
               }
             }}
             className={cn(
-              "flex min-h-0 w-[196px] flex-none flex-col rounded-2xl border bg-surface-2/60 p-2.5 transition-colors duration-150 2xl:w-[228px]",
+              "flex min-h-0 min-w-0 flex-col rounded-2xl border bg-surface-2/60 p-2 transition-colors duration-150",
               dropping ? "border-brand bg-sage-50/70" : "border-line-soft",
             )}
           >

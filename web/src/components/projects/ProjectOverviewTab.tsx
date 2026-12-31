@@ -62,6 +62,7 @@ export function ProjectOverviewTab({
   const links = project.links ?? [];
 
   return (
+    <div className="project-overview-split flex min-h-0 flex-1 flex-col">
     <DetailSplit
       columns="desk:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]"
       main={
@@ -317,5 +318,6 @@ export function ProjectOverviewTab({
         </>
       }
     />
+    </div>
   );
 }

@@ -141,17 +141,21 @@ export function ProjectTaskList({
                       onSelectTask(task);
                     }
                   }}
-                  className="group flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
+                  className="project-list-row group flex cursor-pointer items-center gap-3 px-3 py-2.5 transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:shadow-ring"
                 >
                   <TaskStatusIcon status={task.status} />
                   <TaskPriorityDot priority={task.priority} />
-                  <span className="w-14 flex-none font-mono text-micro text-ink-3">{task.key}</span>
+                  <span className="project-list-key w-14 flex-none font-mono text-micro text-ink-3">{task.key}</span>
                   <span className="min-w-0 flex-1 truncate text-small font-medium text-ink">{task.title}</span>
 
                   {isRunning ? (
-                    <span className="inline-flex flex-none items-center gap-1 rounded-pill bg-terra/12 px-2 py-0.5 text-[10.5px] font-medium text-terra">
+                    <span
+                      title={t("projects.tasks.running")}
+                      aria-label={t("projects.tasks.running")}
+                      className="project-list-running inline-flex flex-none items-center gap-1 rounded-pill bg-terra/12 px-2 py-0.5 text-[10.5px] font-medium text-terra"
+                    >
                       <span className="size-1.5 animate-pulse rounded-full bg-terra" aria-hidden="true" />
-                      {t("projects.tasks.running")}
+                      <span className="project-list-running-label">{t("projects.tasks.running")}</span>
                     </span>
                   ) : task.blocked_by_count > 0 ? (
                     <span className="inline-flex flex-none items-center gap-1 rounded-pill bg-surface-2 px-2 py-0.5 font-mono text-micro text-ink-4">
@@ -173,7 +177,7 @@ export function ProjectTaskList({
                     </a>
                   ) : null}
 
-                  <div className="hidden w-28 flex-none items-center gap-1.5 sm:flex">
+                  <div className="project-list-assignee hidden w-28 flex-none items-center gap-1.5 sm:flex">
                     {task.assignee ? (
                       <>
                         {task.assignee.kind === "agent" ? (
@@ -193,43 +197,45 @@ export function ProjectTaskList({
                     )}
                   </div>
 
-                  <span className="hidden w-16 flex-none text-right text-micro tabular-nums text-ink-4 md:inline">
+                  <span className="project-list-updated hidden w-16 flex-none text-right text-micro tabular-nums text-ink-4 md:inline">
                     {format.relative(task.updated_at)}
                   </span>
 
-                  <div className="flex w-14 flex-none items-center justify-end gap-1">
-                    {task.topic_id ? (
-                      <button
-                        type="button"
-                        title={t("projects.tasks.openExecution")}
-                        aria-label={t("projects.tasks.openExecution")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenTopic(task.topic_id!);
-                        }}
-                        className="inline-flex size-6 items-center justify-center rounded-md text-ink-4 hover:bg-surface hover:text-ink"
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                    {canDispatch ? (
-                      <button
-                        type="button"
-                        disabled={dispatchingId === task.id}
-                        title={t("projects.tasks.dispatch")}
-                        aria-label={t("projects.tasks.dispatch")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDispatchTask(task);
-                        }}
-                        className={cn(
-                          "inline-flex size-6 items-center justify-center rounded-md bg-sage-100 text-brand-soft hover:bg-brand-solid hover:text-on-brand disabled:opacity-50",
-                        )}
-                      >
-                        <Play className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
+                  {task.topic_id || canDispatch ? (
+                    <div className="flex flex-none items-center justify-end gap-1">
+                      {task.topic_id ? (
+                        <button
+                          type="button"
+                          title={t("projects.tasks.openExecution")}
+                          aria-label={t("projects.tasks.openExecution")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenTopic(task.topic_id!);
+                          }}
+                          className="inline-flex size-6 items-center justify-center rounded-md text-ink-4 hover:bg-surface hover:text-ink"
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      {canDispatch ? (
+                        <button
+                          type="button"
+                          disabled={dispatchingId === task.id}
+                          title={t("projects.tasks.dispatch")}
+                          aria-label={t("projects.tasks.dispatch")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDispatchTask(task);
+                          }}
+                          className={cn(
+                            "inline-flex size-6 items-center justify-center rounded-md bg-sage-100 text-brand-soft hover:bg-brand-solid hover:text-on-brand disabled:opacity-50",
+                          )}
+                        >
+                          <Play className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

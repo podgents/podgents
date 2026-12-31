@@ -14,6 +14,7 @@ import "./styles/infra.css";
 import "./styles/console.css";
 import "./styles/automationFlow.css";
 import "./styles/ops.css";
+import "./styles/projects.css";
 
 import { App } from "./App";
 import { resolveInitialLocale } from "./lib/i18n";
