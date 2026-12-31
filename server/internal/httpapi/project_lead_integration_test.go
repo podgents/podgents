@@ -338,13 +338,13 @@ func TestProjectLeadModeEndToEnd(t *testing.T) {
 }
 
 // TestProjectLeadSecurityAndConcurrencyGuards verifies project configuration, isolation, and concurrency invariants:
-// 1) Admin-triggered unassigned agents cannot report unrelated tasks via PermTopicMessage.
-// 2) Switching a private Lead to public (or clearing Lead) never widens old room visibility or leaves old Lead triggerable.
-// 3) Agents with PermProjectManage can configure all project fields (lead, dispatch_mode, etc.) and dispatch tasks.
-// 4) Uppercase UUID dependency cycles are rejected.
-// 5) Lead dispatching a task assigned to itself isolates execution in a dedicated project_task topic/session
-//    and reports back to wake the Lead Room without cross-talk or self-wake loops.
-// 6) Concurrent Lead reassignment rejects a non-manager-triggered removed Lead after acquiring the project lock.
+//  1. Admin-triggered unassigned agents cannot report unrelated tasks via PermTopicMessage.
+//  2. Switching a private Lead to public (or clearing Lead) never widens old room visibility or leaves old Lead triggerable.
+//  3. Agents with PermProjectManage can configure all project fields (lead, dispatch_mode, etc.) and dispatch tasks.
+//  4. Uppercase UUID dependency cycles are rejected.
+//  5. Lead dispatching a task assigned to itself isolates execution in a dedicated project_task topic/session
+//     and reports back to wake the Lead Room without cross-talk or self-wake loops.
+//  6. Concurrent Lead reassignment rejects a non-manager-triggered removed Lead after acquiring the project lock.
 func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	env := newGovernanceTestEnv(t, "podgents_project_lead_sec")
 	ownerToken, _, wsID := env.registerAndWorkspace("sec-owner@example.dev", "SecOwner", "SecWS")
