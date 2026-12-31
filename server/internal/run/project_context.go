@@ -393,7 +393,8 @@ func renderProjectTaskContext(proj promptProjectInfo, item promptProjectTask, up
 	}
 	fmt.Fprintf(&b, "\n### 任务汇报\n完成或遇阻时务必更新任务状态，系统将自动通知项目 Lead：\n"+
 		"- 提交验收：`podgents project task report %s %s --status in_review --branch <分支> --pr-url <PR链接> --summary \"<摘要>\"`\n"+
-		"- 汇报阻塞：`podgents project task report %s %s --status blocked --blocked-reason \"<原因>\"`\n",
+		"- 汇报阻塞：`podgents project task report %s %s --status blocked --blocked-reason \"<原因>\"`\n"+
+		"- 不要在任务执行话题中向用户发送确认表单或交互式审批卡片（如 `--form-file` / `--blocks-file` 中的 `form`/`confirm`）；若需人工决策或澄清，直接汇报阻塞交由项目 Lead 统一对接用户。\n",
 		proj.ID, item.ID, proj.ID, item.ID)
 	return b.String()
 }

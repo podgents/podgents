@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import type { EventEnvelope } from "@contracts/event-envelope";
 
 import type { ClientConfig } from "@/lib/api";
@@ -6,8 +6,10 @@ import { listProjectTasks, type ProjectTask } from "@/lib/projects";
 import { catalogKey, isCatalogReady, useScopedFetch } from "./useAsyncResource";
 
 const RUN_EVENTS = new Set([
+  "run.queued",
   "run.started",
   "run.leased",
+  "run.waiting",
   "run.succeeded",
   "run.failed",
   "run.cancelled",
@@ -18,11 +20,12 @@ const RUN_EVENTS = new Set([
 export interface ProjectEventStreamLike {
   events: readonly EventEnvelope[];
   cursor: number;
+  resetCount?: number;
 }
 
 /**
  * Loads project tasks and keeps them live-synchronized on project.task.updated,
- * project.updated, and execution topic run lifecycle events.
+ * project.updated, execution topic run lifecycle events, and SSE reconnect resets.
  */
 export function useProjectTasks(
   config: ClientConfig,
@@ -41,19 +44,49 @@ export function useProjectTasks(
     catalogKey(config, `project-tasks:${projectId}`),
     enabled,
     (sig) => listProjectTasks(config, ws, projectId, undefined, sig),
+    { silentReload: true },
   );
 
   const tasks = resource.data ?? [];
   const topicIds = useMemo(() => new Set(tasks.map((t) => t.topic_id).filter(Boolean) as string[]), [tasks]);
-  const seenCursorRef = useRef(0);
+  const topicIdsRef = useRef(topicIds);
+  topicIdsRef.current = topicIds;
   const stream = options?.stream;
+  const seenCursorRef = useRef(stream?.cursor ?? 0);
+  const seenResetRef = useRef(stream?.resetCount ?? 0);
+  const reloadTimerRef = useRef<number | null>(null);
+
+  const clearReloadTimer = useCallback(() => {
+    if (reloadTimerRef.current !== null) {
+      window.clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleReload = useCallback(() => {
+    clearReloadTimer();
+    reloadTimerRef.current = window.setTimeout(() => {
+      reloadTimerRef.current = null;
+      resource.reload();
+    }, 200);
+  }, [clearReloadTimer, resource.reload]);
 
   useEffect(() => {
-    seenCursorRef.current = 0;
-  }, [projectId]);
+    seenCursorRef.current = stream?.cursor ?? 0;
+    seenResetRef.current = stream?.resetCount ?? 0;
+    clearReloadTimer();
+    return clearReloadTimer;
+  }, [clearReloadTimer, enabled, projectId]);
 
   useEffect(() => {
-    if (!enabled || !stream || stream.cursor <= seenCursorRef.current) return;
+    if (!enabled || !stream) return;
+    if (typeof stream.resetCount === "number" && stream.resetCount > seenResetRef.current) {
+      seenResetRef.current = stream.resetCount;
+      seenCursorRef.current = stream.cursor;
+      scheduleReload();
+      return;
+    }
+    if (stream.cursor <= seenCursorRef.current) return;
     const prev = seenCursorRef.current;
     seenCursorRef.current = stream.cursor;
     const relevant = stream.events.some((ev) => {
@@ -61,15 +94,14 @@ export function useProjectTasks(
       if ((ev.type === "project.task.updated" || ev.type === "project.updated") && ev.subject?.project_id === projectId) {
         return true;
       }
-      if (RUN_EVENTS.has(ev.type) && ev.subject?.topic_id && topicIds.has(ev.subject.topic_id)) {
+      if (RUN_EVENTS.has(ev.type) && ev.subject?.topic_id && topicIdsRef.current.has(ev.subject.topic_id)) {
         return true;
       }
       return false;
     });
     if (!relevant) return;
-    const timer = window.setTimeout(() => resource.reload(), 250);
-    return () => window.clearTimeout(timer);
-  }, [enabled, projectId, resource.reload, stream?.cursor, stream?.events, topicIds]);
+    scheduleReload();
+  }, [enabled, projectId, scheduleReload, stream?.cursor, stream?.events, stream?.resetCount]);
 
   return {
     tasks,

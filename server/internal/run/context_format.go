@@ -85,16 +85,7 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	builder.WriteString("标题：" + topic.Title + "\n")
 	builder.WriteString("ID：" + topicID + "\n")
 	builder.WriteString("可见性：" + visibilityPrompt(topic.Visibility) + "\n")
-	switch topic.Kind {
-	case "bot_home":
-		builder.WriteString("模式：Bot 常驻主会话（直接发消息即可触发，无需 @）。\n")
-	case "project_lead":
-		builder.WriteString("模式：项目 Lead 专属指挥会话（直接发消息即可触发，无需 @）。\n")
-	case "project_task":
-		builder.WriteString("模式：项目任务独立执行会话（直接发消息即可触发，无需 @）。\n")
-	default:
-		builder.WriteString("模式：" + modePrompt(topic.Mode) + "\n")
-	}
+	builder.WriteString("模式：" + topicModePrompt(topic.Kind, topic.Mode) + "\n")
 	builder.WriteString("状态：" + statusPrompt(topic.Status) + "\n")
 	fmt.Fprintf(&builder, "这轮轮到你：%s；消息已带到 #%d。\n", triggerPrompt(run.Trigger), run.InputWatermark)
 	if inputs > 0 {
@@ -102,9 +93,37 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	}
 	skipRename := topic.Kind == "bot_home" || topic.Kind == "project_lead" || topic.Kind == "project_task"
 	builder.WriteString(nextStepPrompt(topic.Mode, firstRun && !skipRename, topicID))
-	builder.WriteString(topicStatusBlock(topicID))
+	if topic.Kind != "project_lead" {
+		builder.WriteString(topicStatusBlock(topicID))
+	}
 	builder.WriteString(replyInstruction(topicID, canPost))
 	return builder.String()
+}
+
+func topicModePrompt(kind, mode string) string {
+	switch kind {
+	case "bot_home":
+		return "Bot 常驻主会话（直接发消息即可触发，无需 @）。"
+	case "project_lead":
+		return "项目 Lead 专属指挥会话（直接发消息即可触发，无需 @）。"
+	case "project_task":
+		return "项目任务独立执行会话（直接发消息即可触发，无需 @）。"
+	default:
+		return modePrompt(mode)
+	}
+}
+
+func topicShortModeLabel(kind, mode string) string {
+	switch kind {
+	case "bot_home":
+		return "Bot 主会话"
+	case "project_lead":
+		return "项目 Lead 指挥会话"
+	case "project_task":
+		return "项目任务执行会话"
+	default:
+		return shortModeLabel(mode)
+	}
 }
 
 // replyInstruction says how this turn's words reach the topic.

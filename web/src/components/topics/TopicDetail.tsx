@@ -424,45 +424,47 @@ export function TopicDetail({
             </span>
           )}
 
-          {canEdit && onModeChange ? (
-            <Menu
-              align="start"
-              trigger={({ open }) => (
-                <button
-                  type="button"
-                  className="detail-meta-item"
-                  aria-label={`${t("detail.mode")} ${t(`topic.mode.${topic.mode}`)}`}
-                  aria-expanded={open}
-                >
-                  <MessagesSquare className="meta-ic" aria-hidden="true" />
-                  <span>{t(`topic.mode.${topic.mode}`)}</span>
-                </button>
-              )}
-            >
-              {({ close }) => (
-                <>
-                  <MenuLabel>{t("detail.mode")}</MenuLabel>
-                  {MODES.map((mode) => (
-                    <MenuItem
-                      key={mode}
-                      active={mode === topic.mode}
-                      onSelect={() => {
-                        close();
-                        if (mode !== topic.mode) onModeChange(mode);
-                      }}
-                    >
-                      {t(`topic.mode.${mode}`)}
-                    </MenuItem>
-                  ))}
-                </>
-              )}
-            </Menu>
-          ) : (
-            <span className="detail-meta-item" title={t("detail.mode")}>
-              <MessagesSquare className="meta-ic" aria-hidden="true" />
-              {t(`topic.mode.${topic.mode}`)}
-            </span>
-          )}
+          {!topic.kind || topic.kind === "standard" ? (
+            canEdit && onModeChange ? (
+              <Menu
+                align="start"
+                trigger={({ open }) => (
+                  <button
+                    type="button"
+                    className="detail-meta-item"
+                    aria-label={`${t("detail.mode")} ${t(`topic.mode.${topic.mode}`)}`}
+                    aria-expanded={open}
+                  >
+                    <MessagesSquare className="meta-ic" aria-hidden="true" />
+                    <span>{t(`topic.mode.${topic.mode}`)}</span>
+                  </button>
+                )}
+              >
+                {({ close }) => (
+                  <>
+                    <MenuLabel>{t("detail.mode")}</MenuLabel>
+                    {MODES.map((mode) => (
+                      <MenuItem
+                        key={mode}
+                        active={mode === topic.mode}
+                        onSelect={() => {
+                          close();
+                          if (mode !== topic.mode) onModeChange(mode);
+                        }}
+                      >
+                        {t(`topic.mode.${mode}`)}
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+              </Menu>
+            ) : (
+              <span className="detail-meta-item" title={t("detail.mode")}>
+                <MessagesSquare className="meta-ic" aria-hidden="true" />
+                <span>{t(`topic.mode.${topic.mode}`)}</span>
+              </span>
+            )
+          ) : null}
         </div>
 
         {topic.parent_topic_id ? (
