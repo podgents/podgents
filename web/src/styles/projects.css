@@ -76,6 +76,25 @@
   }
 }
 
+@container project-pane (max-width: 399px) {
+  .project-list-row {
+    gap: 0.5rem;
+    padding-inline: 0.625rem;
+  }
+
+  .project-list-key {
+    width: auto;
+  }
+
+  .project-list-running {
+    padding: 0.25rem;
+  }
+
+  .project-list-running-label {
+    display: none;
+  }
+}
+
 @container project-pane (max-width: 479px) {
   .project-list-assignee {
     display: none;
