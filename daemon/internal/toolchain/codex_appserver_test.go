@@ -161,55 +161,65 @@ func TestCodexAppServerRejectsAppendAfterTurn(t *testing.T) {
 	}
 }
 
-// TestCodexAppServerResumeFallsBackToNewThread starts a new thread and runs its turn when resume fails (thread was cleaned up).
-func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
-	adapter, run, buffer := codexTestRun(t, Request{Prompt: "start", Dir: "/tmp/work"}, "thread-old", true)
-	run.setSession("thread-old")
-	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
+// TestCodexAppServerResumeFailureReportsErrorWithoutNewThread fails the run and closes stdin
+// when thread/resume returns an error, so a delta resume prompt is never executed on a blank thread.
+func TestCodexAppServerResumeFailureReportsErrorWithoutNewThread(t *testing.T) {
+	cases := []struct {
+		name    string
+		message string
+	}{
+		{name: "missing rollout", message: "no rollout found for thread id thread-old"},
+		{name: "other resume error", message: "backend temporarily unavailable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, run, buffer := codexTestRun(t, Request{Prompt: "continue", Dir: "/tmp/work"}, "thread-old", true)
+			run.setSession("thread-old")
+			closed := false
+			run.stdin = &nopWriteCloser{}
+			run.closer = func(w io.WriteCloser) error {
+				closed = true
+				return w.Close()
+			}
+			adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
 
-	resume := lastCodexFrame(t, buffer)
-	if resume["method"] != "thread/resume" {
-		t.Fatalf("resume must reuse the thread id, got %v", resume)
-	}
-	params, _ := resume["params"].(map[string]any)
-	if params["threadId"] != "thread-old" {
-		t.Fatalf("resume params = %v", params)
-	}
-	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
-		t.Fatalf("resume must apply danger-full-access sandbox: %v", params)
-	}
-	// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
-	if params["excludeTurns"] != true {
-		t.Fatalf("resume must ask for thread metadata only, got %v", params)
-	}
-	adapter.parse(`{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"thread not found"}}`, run)
-	fallback := lastCodexFrame(t, buffer)
-	if fallback["method"] != "thread/start" {
-		t.Fatalf("failed resume must fall back to a new thread, got %v", fallback)
-	}
-	fallbackParams, _ := fallback["params"].(map[string]any)
-	if _, exists := fallbackParams["excludeTurns"]; exists {
-		t.Fatalf("a new thread has nothing to exclude, got %v", fallbackParams)
-	}
-	if fallbackParams["sandbox"] != "danger-full-access" {
-		t.Fatalf("fallback thread must use danger-full-access sandbox: %v", fallbackParams)
-	}
-	if run.SessionID() != "" {
-		t.Fatalf("stale session id must be cleared before fallback completes, got %q", run.SessionID())
-	}
+			resume := lastCodexFrame(t, buffer)
+			if resume["method"] != "thread/resume" {
+				t.Fatalf("resume must reuse the thread id, got %v", resume)
+			}
+			params, _ := resume["params"].(map[string]any)
+			if params["threadId"] != "thread-old" {
+				t.Fatalf("resume params = %v", params)
+			}
+			if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
+				t.Fatalf("resume must apply danger-full-access sandbox: %v", params)
+			}
+			// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
+			if params["excludeTurns"] != true {
+				t.Fatalf("resume must ask for thread metadata only, got %v", params)
+			}
 
-	// Verify the fallback thread/start response (id 3) is tracked and immediately starts the turn.
-	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"thread-new"}}}`, run)
-	if run.SessionID() != "thread-new" {
-		t.Fatalf("session = %q, want thread-new after fallback", run.SessionID())
-	}
-	turn := lastCodexFrame(t, buffer)
-	if turn["method"] != "turn/start" {
-		t.Fatalf("fallback thread response must start a turn, got %v", turn)
-	}
-	turnParams, _ := turn["params"].(map[string]any)
-	if turnParams["threadId"] != "thread-new" {
-		t.Fatalf("fallback turn params = %v", turnParams)
+			sentBeforeErr := buffer.Len()
+			events := adapter.parse(`{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"`+tc.message+`"}}`, run)
+			if len(events) != 1 || events[0].Kind != EventError || events[0].RawType != "thread/resume" {
+				t.Fatalf("resume error events = %+v, want single thread/resume EventError", events)
+			}
+			if events[0].Error != tc.message {
+				t.Fatalf("event error = %q, want %q", events[0].Error, tc.message)
+			}
+			if buffer.Len() != sentBeforeErr {
+				t.Fatalf("failed resume must not send thread/start or turn/start, wrote extra frames: %s", buffer.String()[sentBeforeErr:])
+			}
+			if !closed {
+				t.Fatal("failed resume must close app-server stdin")
+			}
+			if !strings.Contains(run.state.failure, "thread/resume failed: "+tc.message) {
+				t.Fatalf("run failure = %q, want thread/resume error detail", run.state.failure)
+			}
+			if run.SessionID() != "thread-old" {
+				t.Fatalf("adapter must leave session clearing to executor classification, got %q", run.SessionID())
+			}
+		})
 	}
 }
 

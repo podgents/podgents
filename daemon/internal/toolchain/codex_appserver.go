@@ -353,23 +353,15 @@ func codexHandleResponseLocked(frame codexFrame, run *Run, session *codexSession
 			run.markFailed("codex app-server initialize failed: " + frame.Error.Message)
 			return []Event{{At: now, Kind: EventError, RawType: "initialize", Error: truncate(frame.Error.Message, 400)}}, true
 		case session.threadReqID:
+			// Surface thread/resume failures directly instead of opening a blank thread with a
+			// delta-only prompt; the executor classifies stale threads for full-context recovery.
+			method := "thread/start"
 			if session.resume {
-				// Resume failure (session cleaned up or machine changed) falls back to a new session, matching Codex's own fallback.
-				session.resume = false
-				session.threadID = ""
-				run.clearSession()
-				requestID, err := session.send("thread/start", session.threadParams())
-				if err != nil {
-					session.closed = true
-					run.markFailed("codex app-server thread/start failed: " + err.Error())
-					return []Event{{At: now, Kind: EventError, RawType: "thread/start", Error: truncate(err.Error(), 400)}}, true
-				}
-				session.threadReqID = requestID
-				return []Event{{At: now, Kind: EventProgress, RawType: "thread.resume_fallback"}}, false
+				method = "thread/resume"
 			}
 			session.closed = true
-			run.markFailed("codex app-server thread/start failed: " + frame.Error.Message)
-			return []Event{{At: now, Kind: EventError, RawType: "thread/start", Error: truncate(frame.Error.Message, 400)}}, true
+			run.markFailed("codex app-server " + method + " failed: " + frame.Error.Message)
+			return []Event{{At: now, Kind: EventError, RawType: method, Error: truncate(frame.Error.Message, 400)}}, true
 		case session.turnReqID:
 			session.closed = true
 			run.markFailed("codex app-server turn/start failed: " + frame.Error.Message)
