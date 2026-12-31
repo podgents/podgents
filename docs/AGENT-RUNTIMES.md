@@ -19,7 +19,7 @@ Rules:
 | Tool | Binary | Protocol | Status | Verified Version | Date | Upstream |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | verified | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | verified | 0.178.0 | 2026-12-17 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | verified | 0.178.0 | 2026-12-31 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | verified | 1.12.0 | 2026-12-26 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | verified | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | verified | - | - | `@qoder-ai/qodercli` |
@@ -85,9 +85,10 @@ row here.
 - Notifications: `thread/started`, `turn/started`, `item/started`, `item/completed`,
   `thread/tokenUsage/updated`, `turn/completed`, `error`.
 - Model catalog: `codex debug models`. Login state: `codex login status`.
-- Non-interactive approval: `thread/start` always sends `approvalPolicy: never` and
-  `sandbox: workspace-write`; approval requests from the server are answered with `-32601` so the
-  upstream fails instead of hanging the turn.
+- Non-interactive approval: `thread/start` and `thread/resume` always send `approvalPolicy: never` and
+  `sandbox: danger-full-access` (matching other PodGents runtimes so shell tools can reach network
+  APIs, host signing agents, and shared repo caches); approval requests from the server are answered
+  with `-32601` so the upstream fails instead of hanging the turn.
 
 ### Pi RPC
 

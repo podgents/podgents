@@ -3,6 +3,7 @@ package toolchain
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 )
@@ -56,8 +57,8 @@ func TestCodexAppServerHandshakeAndTurn(t *testing.T) {
 	if params["cwd"] != "/tmp/work" || params["model"] != "gpt-5" {
 		t.Fatalf("thread params = %v", params)
 	}
-	if params["approvalPolicy"] != "never" || params["sandbox"] != "workspace-write" {
-		t.Fatalf("thread must run non-interactive in a workspace sandbox: %v", params)
+	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
+		t.Fatalf("thread must run non-interactive with danger-full-access sandbox: %v", params)
 	}
 
 	adapter.parse(`{"jsonrpc":"2.0","id":2,"result":{"thread":{"id":"thread-1"}}}`, run)
@@ -160,9 +161,10 @@ func TestCodexAppServerRejectsAppendAfterTurn(t *testing.T) {
 	}
 }
 
-// TestCodexAppServerResumeFallsBackToNewThread starts a new thread when resume fails (thread was cleaned up).
+// TestCodexAppServerResumeFallsBackToNewThread starts a new thread and runs its turn when resume fails (thread was cleaned up).
 func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
 	adapter, run, buffer := codexTestRun(t, Request{Prompt: "start", Dir: "/tmp/work"}, "thread-old", true)
+	run.setSession("thread-old")
 	adapter.parse(`{"jsonrpc":"2.0","id":1,"result":{}}`, run)
 
 	resume := lastCodexFrame(t, buffer)
@@ -172,6 +174,9 @@ func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
 	params, _ := resume["params"].(map[string]any)
 	if params["threadId"] != "thread-old" {
 		t.Fatalf("resume params = %v", params)
+	}
+	if params["approvalPolicy"] != "never" || params["sandbox"] != "danger-full-access" {
+		t.Fatalf("resume must apply danger-full-access sandbox: %v", params)
 	}
 	// The adapter only needs the thread id; replaying the transcript is deprecated upstream.
 	if params["excludeTurns"] != true {
@@ -186,7 +191,51 @@ func TestCodexAppServerResumeFallsBackToNewThread(t *testing.T) {
 	if _, exists := fallbackParams["excludeTurns"]; exists {
 		t.Fatalf("a new thread has nothing to exclude, got %v", fallbackParams)
 	}
+	if fallbackParams["sandbox"] != "danger-full-access" {
+		t.Fatalf("fallback thread must use danger-full-access sandbox: %v", fallbackParams)
+	}
+	if run.SessionID() != "" {
+		t.Fatalf("stale session id must be cleared before fallback completes, got %q", run.SessionID())
+	}
+
+	// Verify the fallback thread/start response (id 3) is tracked and immediately starts the turn.
+	adapter.parse(`{"jsonrpc":"2.0","id":3,"result":{"thread":{"id":"thread-new"}}}`, run)
+	if run.SessionID() != "thread-new" {
+		t.Fatalf("session = %q, want thread-new after fallback", run.SessionID())
+	}
+	turn := lastCodexFrame(t, buffer)
+	if turn["method"] != "turn/start" {
+		t.Fatalf("fallback thread response must start a turn, got %v", turn)
+	}
+	turnParams, _ := turn["params"].(map[string]any)
+	if turnParams["threadId"] != "thread-new" {
+		t.Fatalf("fallback turn params = %v", turnParams)
+	}
 }
+
+// TestCodexAppServerFatalResponseClosesInput closes stdin when handshake or start requests fail so app-server exits cleanly.
+func TestCodexAppServerFatalResponseClosesInput(t *testing.T) {
+	adapter, run, _ := codexTestRun(t, Request{Prompt: "start", Dir: "/tmp/work"}, "", false)
+	closed := false
+	run.stdin = &nopWriteCloser{}
+	run.closer = func(w io.WriteCloser) error {
+		closed = true
+		return w.Close()
+	}
+
+	events := adapter.parse(`{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"bad handshake"}}`, run)
+	if len(events) != 1 || events[0].Kind != EventError {
+		t.Fatalf("initialize error events = %+v", events)
+	}
+	if !closed {
+		t.Fatal("fatal initialize error must close app-server stdin")
+	}
+}
+
+type nopWriteCloser struct{}
+
+func (*nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
+func (*nopWriteCloser) Close() error                { return nil }
 
 // TestCodexAppServerTurnFailure marks a failed turn as failed, not completed.
 func TestCodexAppServerTurnFailure(t *testing.T) {

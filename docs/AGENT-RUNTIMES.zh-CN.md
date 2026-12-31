@@ -15,7 +15,7 @@
 | 工具 | 二进制 | 执行协议 | 状态 | 已核验版本 | 核验日期 | 上游 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | Claude stream-json | 已验证 | 2.1.337 | 2026-12-07 | `@anthropic-ai/claude-code` |
-| Codex | `codex` | Codex app-server | 已验证 | 0.178.0 | 2026-12-17 | `@openai/codex` |
+| Codex | `codex` | Codex app-server | 已验证 | 0.178.0 | 2026-12-31 | `@openai/codex` |
 | Pi | `pi` | Pi RPC | 已验证 | 1.12.0 | 2026-12-26 | `@earendil-works/pi-coding-agent` |
 | Gemini CLI | `gemini` | ACP v1 | 已验证 | 0.73.0 | 2026-12-09 | `@google/gemini-cli` |
 | Qoder CLI | `qodercli` | Claude stream-json | 已验证 | — | — | `@qoder-ai/qodercli` |
@@ -80,7 +80,8 @@
   `thread/tokenUsage/updated`、`turn/completed`、`error`。
 - 模型目录：`codex debug models`。
 - 登录状态：`codex login status`。
-- 非交互授权：`thread/start` 固定带 `approvalPolicy: never` 与 `sandbox: workspace-write`；
+- 非交互授权：`thread/start` 与 `thread/resume` 固定带 `approvalPolicy: never` 与
+  `sandbox: danger-full-access`（与其余运行时一致，避免沙箱阻断网络、GPG/SSH 签名代理与共享仓库缓存）；
   服务端发起的审批类请求一律回 `-32601`，让上游走失败路径而不是把整轮挂住。
 
 ### Pi RPC
