@@ -99,6 +99,13 @@ func (s *Service) CreateSubtopic(ctx context.Context, workspaceID, parentID stri
 	}
 	s.emitMessageEvents(ctx, committed.item, committed.result, "", meta)
 	s.emitSilenceIfNeeded(ctx, workspaceID, committed.item.ID)
+	if committed.item.Kind == KindStandard && !committed.item.Hidden && committed.item.ProjectID != "" && s.projects != nil {
+		scopedTopicID := ""
+		if committed.item.Visibility == "private" {
+			scopedTopicID = committed.item.ID
+		}
+		s.projects.emitProjectTopicChanged(ctx, workspaceID, actor, committed.item.ProjectID, scopedTopicID, meta)
+	}
 	return s.Get(ctx, workspaceID, committed.item.ID, actorUserID)
 }
 

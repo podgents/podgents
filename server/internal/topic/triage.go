@@ -44,6 +44,7 @@ const pendingInteractionsFromWhere = `
 		  AND t.deleted_at IS NULL
 		  AND t.archived_at IS NULL
 		  AND t.status NOT IN ('done', 'cancelled')
+		  AND t.kind <> 'project_task'
 		  AND (
 		      t.visibility = 'public'
 		      OR EXISTS (

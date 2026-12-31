@@ -3,7 +3,9 @@ package run
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/podgents/podgents/server/internal/agent"
 	"github.com/podgents/podgents/server/internal/topic"
 )
 
@@ -84,10 +86,47 @@ func TestRenderProjectTaskContextWithUpstream(t *testing.T) {
 		"PAY-2", "Expose API", "Reviewer", "Use strict JSON tags.",
 		"Implement GET /invoices", "PAY-1", "feat/ledger", "Migration 0040 merged",
 		"podgents project task report p-1 t-2",
+		"不要在任务执行话题中向用户发送确认表单",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("task context missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestProjectLeadPromptsAvoidDirectedModeDriftAndTopicClose(t *testing.T) {
+	leadTopic := topicPromptRow{
+		Kind:           topic.KindProjectLead,
+		Title:          "Billing Engine",
+		Visibility:     "public",
+		Mode:           "directed",
+		Status:         "in_progress",
+		ProjectContext: "## Board\n- PAY-1 done",
+	}
+	intro := promptIntro("lead-topic-1", leadTopic, Run{Trigger: "direct", InputWatermark: 1}, true, 0, true)
+	if strings.Contains(intro, "podgents topic update lead-topic-1 --status") {
+		t.Fatalf("project_lead intro must not instruct closing the command room topic:\n%s", intro)
+	}
+	if strings.Contains(intro, "指定发言") {
+		t.Fatalf("project_lead intro must not describe the room as directed mode:\n%s", intro)
+	}
+
+	exec := &agent.Execution{AgentID: "a-lead", Name: "LeadBot", Tool: "claude-code"}
+	delta := []promptSource{{
+		MessageID: "m2", Sequence: 2, AuthorKind: "system", AuthorID: "system",
+		Body: "任务 PAY-1 已完成。", CreatedAt: time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC),
+	}}
+	resumed := buildTopicResumePrompt(
+		"lead-topic-1", leadTopic, exec, Run{TopicID: "lead-topic-1", Trigger: "direct", InputWatermark: 2},
+		"sha256:same", "sha256:board-updated",
+		&sessionPlan{TopicKind: topic.KindProjectLead, CanResume: true, PrevPrefixHash: "sha256:same", PrevTopicStateHash: "sha256:board-old"},
+		nil, nil, "", delta, map[string]string{}, nil, nil, nil, nil, 0, 0, 0, true,
+	)
+	if strings.Contains(resumed, "指定发言") {
+		t.Fatalf("project_lead resumed prompt must not drift to directed-mode wording:\n%s", resumed)
+	}
+	if !strings.Contains(resumed, "项目 Lead") {
+		t.Fatalf("project_lead resumed prompt missing Lead room mode label:\n%s", resumed)
 	}
 }
 
@@ -105,5 +144,22 @@ func TestHashTopicStateTracksProjectContext(t *testing.T) {
 	h2 := hashTopicState(updated, nil, "")
 	if h1 == h2 {
 		t.Fatalf("expected hashTopicState to change when ProjectContext changes (%s)", h1)
+	}
+}
+
+func TestRespondingGuidelinesSuppressesUserFormsForProjectTask(t *testing.T) {
+	taskRules := respondingGuidelinesForKind(topic.KindProjectTask, "directed", "direct", 1)
+	if strings.Contains(taskRules, "--form-file") || strings.Contains(taskRules, "--blocks-file") {
+		t.Fatalf("project_task guidelines must not instruct sending user forms:\n%s", taskRules)
+	}
+	if !strings.Contains(taskRules, "podgents project task report --status blocked") {
+		t.Fatalf("project_task guidelines must direct blockers to project task report:\n%s", taskRules)
+	}
+
+	for _, kind := range []string{"", topic.KindStandard, topic.KindProjectLead} {
+		rules := respondingGuidelinesForKind(kind, "free", "free", 1)
+		if !strings.Contains(rules, "--form-file") {
+			t.Fatalf("kind %q guidelines must keep --form-file guidance:\n%s", kind, rules)
+		}
 	}
 }

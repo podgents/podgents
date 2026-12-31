@@ -85,16 +85,7 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	builder.WriteString("标题：" + topic.Title + "\n")
 	builder.WriteString("ID：" + topicID + "\n")
 	builder.WriteString("可见性：" + visibilityPrompt(topic.Visibility) + "\n")
-	switch topic.Kind {
-	case "bot_home":
-		builder.WriteString("模式：Bot 常驻主会话（直接发消息即可触发，无需 @）。\n")
-	case "project_lead":
-		builder.WriteString("模式：项目 Lead 专属指挥会话（直接发消息即可触发，无需 @）。\n")
-	case "project_task":
-		builder.WriteString("模式：项目任务独立执行会话（直接发消息即可触发，无需 @）。\n")
-	default:
-		builder.WriteString("模式：" + modePrompt(topic.Mode) + "\n")
-	}
+	builder.WriteString("模式：" + topicModePrompt(topic.Kind, topic.Mode) + "\n")
 	builder.WriteString("状态：" + statusPrompt(topic.Status) + "\n")
 	fmt.Fprintf(&builder, "这轮轮到你：%s；消息已带到 #%d。\n", triggerPrompt(run.Trigger), run.InputWatermark)
 	if inputs > 0 {
@@ -102,9 +93,37 @@ func promptIntro(topicID string, topic topicPromptRow, run Run, firstRun bool, i
 	}
 	skipRename := topic.Kind == "bot_home" || topic.Kind == "project_lead" || topic.Kind == "project_task"
 	builder.WriteString(nextStepPrompt(topic.Mode, firstRun && !skipRename, topicID))
-	builder.WriteString(topicStatusBlock(topicID))
+	if topic.Kind != "project_lead" {
+		builder.WriteString(topicStatusBlock(topicID))
+	}
 	builder.WriteString(replyInstruction(topicID, canPost))
 	return builder.String()
+}
+
+func topicModePrompt(kind, mode string) string {
+	switch kind {
+	case "bot_home":
+		return "Bot 常驻主会话（直接发消息即可触发，无需 @）。"
+	case "project_lead":
+		return "项目 Lead 专属指挥会话（直接发消息即可触发，无需 @）。"
+	case "project_task":
+		return "项目任务独立执行会话（直接发消息即可触发，无需 @）。"
+	default:
+		return modePrompt(mode)
+	}
+}
+
+func topicShortModeLabel(kind, mode string) string {
+	switch kind {
+	case "bot_home":
+		return "Bot 主会话"
+	case "project_lead":
+		return "项目 Lead 指挥会话"
+	case "project_task":
+		return "项目任务执行会话"
+	default:
+		return shortModeLabel(mode)
+	}
 }
 
 // replyInstruction says how this turn's words reach the topic.
@@ -286,6 +305,10 @@ func countAgentParticipants(participants []promptParticipant) int {
 }
 
 func respondingGuidelines(mode, trigger string, agentCount int) string {
+	return respondingGuidelinesForKind("", mode, trigger, agentCount)
+}
+
+func respondingGuidelinesForKind(topicKind, mode, trigger string, agentCount int) string {
 	var builder strings.Builder
 	if mode == "directed" || trigger == "direct" {
 		switch trigger {
@@ -321,7 +344,11 @@ func respondingGuidelines(mode, trigger string, agentCount int) string {
 		"完整方案、代码、清单写成文档附件，正文只留结论和要点。每回合只发一条消息。\n")
 	builder.WriteString("- 没有要说的，只输出 " + v1.NoReplyToken + "，不要输出别的内容，也不要宣布你保持沉默。\n")
 	builder.WriteString("- 只能提及上面列出的成员：在回复里写 @名字 就是请对方接着回应，只在需要它参与时才这样做。\n")
-	builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
+	if topicKind == "project_task" {
+		builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具，也不要向用户发送确认表单或交互式审批卡片；需要决策或遇阻时通过 `podgents project task report --status blocked` 回报给项目 Lead。\n")
+	} else {
+		builder.WriteString("- 不要调用运行器内置的本地阻塞提问工具；需要向用户收集选择、参数或确认时，使用 `podgents topic message post` 的 `--form-file` / `--blocks-file`（`form` / `confirm` / `actions` / 交互式 `checklist`），用户提交后答案会自动回传唤醒你。\n")
+	}
 	builder.WriteString("- 使用话题正在使用的语言。\n")
 	return builder.String()
 }

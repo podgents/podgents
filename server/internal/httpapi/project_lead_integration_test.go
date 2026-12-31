@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -870,6 +871,236 @@ func TestProjectBotEnabledSelfDispatchBrowserIsolation(t *testing.T) {
 	expectStatus(t, memberSameTopicCustom, http.StatusOK, "non-manager may attach to same-topic active takeover session")
 	if str(memberSameTopicCustom.body, "session_name") != customTaskSession {
 		t.Fatalf("member same-topic custom session_name = %q, want %q", str(memberSameTopicCustom.body, "session_name"), customTaskSession)
+	}
+}
+
+// TestProjectTaskFormsHiddenFromTriageAndLeadStaysDirectAfterDone verifies:
+//  1. Interactive form/confirm blocks posted inside project_task topics never appear in user triage.
+//  2. Interactive form blocks posted inside project_lead rooms still appear in user triage.
+//  3. Active project_lead rooms continue auto-triggering Lead on plain user messages even if
+//     the Lead topic status was marked done after completing a task.
+func TestProjectTaskFormsHiddenFromTriageAndLeadStaysDirectAfterDone(t *testing.T) {
+	env := newGovernanceTestEnv(t, "podgents_proj_triage_lead_mode")
+	ownerToken, _, wsID := env.registerAndWorkspace("pt-owner@example.dev", "Owner", "ProjTriageWS")
+	base := "/api/v1/workspaces/" + wsID
+	machineID, machineToken := env.enrollMachine(ownerToken, wsID, "pt-box")
+
+	agentResp := env.req(http.MethodPost, base+"/agents", ownerToken, map[string]any{
+		"name": "LeadRunner", "visibility": "public", "machine_id": machineID, "tool": "claude-code", "enabled": true,
+	})
+	expectStatus(t, agentResp, http.StatusCreated, "create lead agent")
+	leadID := str(agentResp.body, "id")
+	expectStatus(t, env.req(http.MethodPut, base+"/agents/"+leadID+"/permissions", ownerToken, map[string]any{
+		"permission_points": []string{string(v1.PermTopicMessage), string(v1.PermProjectRead), string(v1.PermProjectManage)},
+	}), http.StatusOK, "grant lead perms")
+
+	projResp := env.req(http.MethodPost, base+"/projects", ownerToken, map[string]any{
+		"name": "TriageCheck", "key": "TC", "lead_agent_id": leadID, "dispatch_mode": "autonomous",
+	})
+	expectStatus(t, projResp, http.StatusCreated, "create project")
+	projectID := str(projResp.body, "id")
+	leadTopicID := str(projResp.body, "lead_topic_id")
+
+	taskResp := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks", ownerToken, map[string]any{
+		"title": "Worker task", "status": "todo", "assignee_kind": "agent", "assignee_id": leadID,
+	})
+	expectStatus(t, taskResp, http.StatusCreated, "create task")
+	taskID := str(taskResp.body, "id")
+	dispResp := env.req(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+taskID+"/dispatch", ownerToken, map[string]any{})
+	expectStatus(t, dispResp, http.StatusOK, "dispatch task")
+	taskTopicID := str(dispResp.body, "topic_id")
+
+	// Claim and start/finish the task run so we get a valid run token to post interactive blocks.
+	taskClaim := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "pt-d", "capacity": 1,
+	})
+	expectStatus(t, taskClaim, http.StatusOK, "claim task run")
+	taskLease, _ := taskClaim.body["lease"].(map[string]any)
+	if taskLease == nil || str(taskLease, "topic_id") != taskTopicID {
+		t.Fatalf("expected task lease on %s, got %s", taskTopicID, taskClaim.raw)
+	}
+	if _, guidelines, ok := strings.Cut(str(taskLease, "dynamic_context"), "\n## 如何回应\n"); !ok {
+		t.Fatalf("expected responding guidelines section in task prompt")
+	} else if strings.Contains(guidelines, "--form-file") || !strings.Contains(guidelines, "project task report --status blocked") {
+		t.Fatalf("project_task responding guidelines must replace user-form instructions with Lead blocker report:\n%s", guidelines)
+	}
+	taskRunToken := str(taskLease, "run_token")
+
+	// Post both a form and a confirm block inside the project_task topic.
+	taskFormPost := env.req(http.MethodPost, base+"/topics/"+taskTopicID+"/messages", taskRunToken, map[string]any{
+		"body_format": "markdown",
+		"body":        "Task asks for confirmation",
+		"blocks": []map[string]any{
+			{
+				"id":     "task-form-1",
+				"type":   "form",
+				"title":  "Task Plan Confirmation",
+				"fields": []map[string]any{{"name": "choice", "label": "Choice", "type": "text"}},
+			},
+			{
+				"id":       "task-confirm-1",
+				"type":     "confirm",
+				"title":    "Confirm Task Action",
+				"severity": "danger",
+			},
+		},
+	})
+	expectStatus(t, taskFormPost, http.StatusOK, "post form/confirm in project_task")
+
+	// Neither block from project_task may appear in user's triage inbox.
+	triageBefore := env.req(http.MethodGet, base+"/triage", ownerToken, nil)
+	expectStatus(t, triageBefore, http.StatusOK, "list triage after task form")
+	if items := sliceOf(triageBefore.body["items"]); len(items) != 0 {
+		t.Fatalf("project_task interactive blocks must not appear in user triage, got %s", triageBefore.raw)
+	}
+
+	// Post a form block in the Lead Room; it SHOULD appear in user's triage inbox.
+	leadFormPost := env.req(http.MethodPost, base+"/topics/"+leadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown",
+		"body":        "Lead asks user to confirm plan",
+		"blocks": []map[string]any{
+			{
+				"id":     "lead-form-1",
+				"type":   "form",
+				"title":  "Lead Plan Confirmation",
+				"fields": []map[string]any{{"name": "approve", "label": "Approve", "type": "text"}},
+			},
+		},
+	})
+	expectStatus(t, leadFormPost, http.StatusOK, "post form in project_lead")
+
+	triageAfter := env.req(http.MethodGet, base+"/triage", ownerToken, nil)
+	expectStatus(t, triageAfter, http.StatusOK, "list triage after lead form")
+	triageItems := sliceOf(triageAfter.body["items"])
+	if len(triageItems) != 1 {
+		t.Fatalf("expected exactly 1 triage item (from project_lead only), got %s", triageAfter.raw)
+	}
+	if item, _ := triageItems[0].(map[string]any); str(item, "topic_id") != leadTopicID {
+		t.Fatalf("expected triage item from lead topic %s, got %s", leadTopicID, triageAfter.raw)
+	}
+
+	// Finish the task run and drain any pending lead runs.
+	expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+str(taskLease, "run_id")+"/started", machineToken, map[string]any{
+		"attempt_id": str(taskLease, "attempt_id"), "daemon_instance": "pt-d",
+		"tool": "claude-code", "tool_version": "1.0.0",
+		"session_reuse": "new", "dir_reuse": "new",
+		"session_ref": "sess-pt-1", "dir_ref": str(taskLease, "dir_ref"),
+		"started_at": time.Now().UTC().Format(time.RFC3339),
+	}), http.StatusOK, "start task run")
+	expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+str(taskLease, "run_id")+"/result", machineToken, map[string]any{
+		"attempt_id": str(taskLease, "attempt_id"), "daemon_instance": "pt-d",
+		"state": "succeeded", "outcome": "replied", "duration_ms": 20,
+		"session_ref": "sess-pt-1", "dir_ref": str(taskLease, "dir_ref"),
+		"reply": map[string]any{"body_format": "markdown", "body": "done"},
+	}), http.StatusOK, "finish task run")
+
+	// Drain lead wakeup triggered by the user's message in leadTopicID.
+	leadClaim1 := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "pt-d", "capacity": 1,
+	})
+	if l1, _ := leadClaim1.body["lease"].(map[string]any); l1 != nil {
+		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+str(l1, "run_id")+"/started", machineToken, map[string]any{
+			"attempt_id": str(l1, "attempt_id"), "daemon_instance": "pt-d",
+			"tool": "claude-code", "tool_version": "1.0.0",
+			"session_reuse": "new", "dir_reuse": "new",
+			"session_ref": "sess-lead-1", "dir_ref": str(l1, "dir_ref"),
+			"started_at": time.Now().UTC().Format(time.RFC3339),
+		}), http.StatusOK, "start lead run 1")
+		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+str(l1, "run_id")+"/result", machineToken, map[string]any{
+			"attempt_id": str(l1, "attempt_id"), "daemon_instance": "pt-d",
+			"state": "succeeded", "outcome": "replied", "duration_ms": 20,
+			"session_ref": "sess-lead-1", "dir_ref": str(l1, "dir_ref"),
+			"reply": map[string]any{"body_format": "markdown", "body": "ok"},
+		}), http.StatusOK, "finish lead run 1")
+	}
+
+	// Mark Lead Room topic status=done; sending a plain user message WITHOUT @mention must STILL
+	// auto-trigger Lead directly instead of requiring @mention.
+	expectStatus(t, env.req(http.MethodPatch, base+"/topics/"+leadTopicID, ownerToken, map[string]any{
+		"status": "done",
+	}), http.StatusOK, "mark lead topic done")
+
+	expectStatus(t, env.req(http.MethodPost, base+"/topics/"+leadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown", "body": "Continue with next milestone without mentioning",
+	}), http.StatusOK, "post plain follow-up in done lead topic")
+
+	leadClaim2 := env.req(http.MethodPost, "/api/v1/machines/runs/claim", machineToken, map[string]any{
+		"daemon_instance": "pt-d", "capacity": 1,
+	})
+	expectStatus(t, leadClaim2, http.StatusOK, "claim lead run after done status")
+	l2, _ := leadClaim2.body["lease"].(map[string]any)
+	if l2 == nil || str(l2, "topic_id") != leadTopicID {
+		t.Fatalf("active project_lead must still auto-trigger Lead without @mention after status=done, got %s", leadClaim2.raw)
+	}
+	if strings.Contains(str(l2, "dynamic_context"), "指定发言") {
+		t.Fatalf("resumed project_lead prompt must not tell Lead it switched to directed mode:\n%s", str(l2, "dynamic_context"))
+	}
+
+	// Linked standard topics emit project.updated on create and overview-visible updates,
+	// while private linked topics stay scoped to topic participants.
+	memberToken, _ := env.inviteUser(ownerToken, wsID, "pt-member@example.dev", "Member", "member")
+	latestSeq := func(tok string) int64 {
+		var after int64
+		for {
+			ev := env.req(http.MethodGet, fmt.Sprintf("%s/events?after_sequence=%d&limit=50", base, after), tok, nil)
+			expectStatus(t, ev, http.StatusOK, "list events cursor")
+			cursor, _ := ev.body["cursor"].(map[string]any)
+			if next, ok := cursor["after_sequence"].(float64); ok && int64(next) > after {
+				after = int64(next)
+			}
+			hasMore, _ := cursor["has_more"].(bool)
+			if !hasMore {
+				return after
+			}
+		}
+	}
+	hasProjectUpdated := func(tok string, after int64) bool {
+		ev := env.req(http.MethodGet, fmt.Sprintf("%s/events?after_sequence=%d&limit=50", base, after), tok, nil)
+		expectStatus(t, ev, http.StatusOK, "list project.updated events")
+		for _, raw := range sliceOf(ev.body["items"]) {
+			m, _ := raw.(map[string]any)
+			if str(m, "type") != string(v1.EventProjectUpdated) {
+				continue
+			}
+			subj, _ := m["subject"].(map[string]any)
+			if str(subj, "project_id") == projectID {
+				return true
+			}
+		}
+		return false
+	}
+
+	seqBeforePub := latestSeq(memberToken)
+	pubTopic := env.req(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title": "Public Linked Topic", "visibility": "public", "mode": "free", "project_id": projectID,
+		"first_message": map[string]any{"body_format": "markdown", "body": "hello"},
+	})
+	expectStatus(t, pubTopic, http.StatusCreated, "create linked public topic")
+	pubTopicID := str(pubTopic.body, "id")
+	if !hasProjectUpdated(memberToken, seqBeforePub) {
+		t.Fatalf("expected project.updated event for member after linked public topic creation")
+	}
+
+	seqBeforeRename := latestSeq(memberToken)
+	expectStatus(t, env.req(http.MethodPatch, base+"/topics/"+pubTopicID, ownerToken, map[string]any{
+		"title": "Renamed Linked Topic",
+	}), http.StatusOK, "rename linked public topic")
+	if !hasProjectUpdated(memberToken, seqBeforeRename) {
+		t.Fatalf("expected project.updated event for member after linked public topic rename")
+	}
+
+	seqBeforePriv := latestSeq(ownerToken)
+	memberSeqBeforePriv := latestSeq(memberToken)
+	privTopic := env.req(http.MethodPost, base+"/topics", ownerToken, map[string]any{
+		"title": "Private Linked Topic", "visibility": "private", "mode": "free", "project_id": projectID,
+		"first_message": map[string]any{"body_format": "markdown", "body": "secret"},
+	})
+	expectStatus(t, privTopic, http.StatusCreated, "create linked private topic")
+	if !hasProjectUpdated(ownerToken, seqBeforePriv) {
+		t.Fatalf("expected project.updated event for participant after linked private topic creation")
+	}
+	if hasProjectUpdated(memberToken, memberSeqBeforePriv) {
+		t.Fatalf("non-participant member must not receive project.updated for private linked topic")
 	}
 }
 

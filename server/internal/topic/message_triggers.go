@@ -102,8 +102,7 @@ func (s *Service) recordTriggersTx(ctx context.Context, tx pgx.Tx, topic topicRo
 		}
 	}
 
-	if (topic.Kind == KindBotHome || topic.Kind == KindProjectTask ||
-		(topic.Kind == KindProjectLead && topic.Status != "done" && topic.Status != "cancelled")) &&
+	if (topic.Kind == KindBotHome || topic.Kind == KindProjectTask || topic.Kind == KindProjectLead) &&
 		!automation && msg.AuthorKind == "user" && !agentMentioned &&
 		topic.OwnerKind == "agent" && topic.OwnerID != "" {
 		if _, ok := agents[topic.OwnerID]; ok {

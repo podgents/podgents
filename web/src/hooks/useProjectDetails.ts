@@ -1,8 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { ClientConfig } from "@/lib/api";
 import { getProject, listProjects } from "@/lib/catalog";
 import type { ProjectEventStreamLike } from "./useProjectTasks";
 import { useWsResource } from "./useAsyncResource";
+
+const PROJECT_DETAIL_EVENTS = new Set([
+  "project.updated",
+  "project.task.updated",
+]);
 
 export function useProjectDetails(c: ClientConfig, projectId: string, stream?: ProjectEventStreamLike) {
   const s = useWsResource(
@@ -15,25 +20,52 @@ export function useProjectDetails(c: ClientConfig, projectId: string, stream?: P
     Boolean(projectId),
   );
 
-  const seenCursorRef = useRef(0);
-  useEffect(() => {
-    seenCursorRef.current = 0;
-  }, [projectId]);
+  const seenCursorRef = useRef(stream?.cursor ?? 0);
+  const seenResetRef = useRef(stream?.resetCount ?? 0);
+  const reloadTimerRef = useRef<number | null>(null);
+
+  const clearReloadTimer = useCallback(() => {
+    if (reloadTimerRef.current !== null) {
+      window.clearTimeout(reloadTimerRef.current);
+      reloadTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleReload = useCallback(() => {
+    clearReloadTimer();
+    reloadTimerRef.current = window.setTimeout(() => {
+      reloadTimerRef.current = null;
+      s.reload();
+    }, 250);
+  }, [clearReloadTimer, s.reload]);
 
   useEffect(() => {
-    if (!stream || stream.cursor <= seenCursorRef.current) return;
+    seenCursorRef.current = stream?.cursor ?? 0;
+    seenResetRef.current = stream?.resetCount ?? 0;
+    clearReloadTimer();
+    return clearReloadTimer;
+  }, [clearReloadTimer, projectId]);
+
+  useEffect(() => {
+    if (!projectId || !stream) return;
+    if (typeof stream.resetCount === "number" && stream.resetCount > seenResetRef.current) {
+      seenResetRef.current = stream.resetCount;
+      seenCursorRef.current = stream.cursor;
+      scheduleReload();
+      return;
+    }
+    if (stream.cursor <= seenCursorRef.current) return;
     const prev = seenCursorRef.current;
     seenCursorRef.current = stream.cursor;
     const relevant = stream.events.some(
       (ev) =>
         ev.sequence > prev &&
-        (ev.type === "project.updated" || ev.type === "project.task.updated") &&
+        PROJECT_DETAIL_EVENTS.has(ev.type) &&
         ev.subject?.project_id === projectId,
     );
     if (!relevant) return;
-    const timer = window.setTimeout(() => s.reload(), 300);
-    return () => window.clearTimeout(timer);
-  }, [projectId, s.reload, stream?.cursor, stream?.events]);
+    scheduleReload();
+  }, [projectId, scheduleReload, stream?.cursor, stream?.events, stream?.resetCount]);
 
   return {
     project: s.data?.project ?? null,

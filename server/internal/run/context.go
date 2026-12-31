@@ -359,7 +359,7 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 	}
 
 	builder.WriteString("\n## 如何回应\n")
-	builder.WriteString(respondingGuidelines(topicRow.Mode, run.Trigger, countAgentParticipants(participants)))
+	builder.WriteString(respondingGuidelinesForKind(topicRow.Kind, topicRow.Mode, run.Trigger, countAgentParticipants(participants)))
 	if botCtx != nil && botCtx.Wakeup != nil && botCtx.Wakeup.isAutonomous() {
 		builder.WriteString("- 本次为自主唤醒：若检查后无实质进展、无新发现且不需要人工介入，请勿发消息，仅输出 " + v1.NoReplyToken + " 保持静默。\n")
 	}

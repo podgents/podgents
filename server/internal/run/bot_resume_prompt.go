@@ -53,7 +53,7 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 	var b strings.Builder
 	b.WriteString("[续接会话 · 本轮增量输入]\n")
 	fmt.Fprintf(&b, "话题：%s｜状态：%s｜模式：%s｜这轮轮到你：%s（消息已带到 #%d）\n",
-		topicID, statusPrompt(topicRow.Status), shortModeLabel(topicRow.Mode),
+		topicID, statusPrompt(topicRow.Status), topicShortModeLabel(topicRow.Kind, topicRow.Mode),
 		triggerPrompt(run.Trigger), run.InputWatermark)
 
 	writePermissionDelta(&b, execution, prefixHash, plan)
@@ -62,7 +62,7 @@ func buildTopicResumePrompt(topicID string, topicRow topicPromptRow, execution *
 		b.WriteString("\n### 话题上下文已更新\n")
 		b.WriteString("标题：" + topicRow.Title + "\n")
 		b.WriteString("可见性：" + visibilityPrompt(topicRow.Visibility) + "\n")
-		b.WriteString("模式：" + modePrompt(topicRow.Mode) + "\n")
+		b.WriteString("模式：" + topicModePrompt(topicRow.Kind, topicRow.Mode) + "\n")
 		if strings.TrimSpace(topicRow.Background) != "" {
 			b.WriteString("\n#### 背景\n" + strings.TrimSpace(topicRow.Background) + "\n")
 		} else {
