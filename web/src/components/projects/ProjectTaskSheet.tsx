@@ -15,6 +15,7 @@ import { RichTextInput } from "@/components/ui/rich-text-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { useToast } from "@/components/ui/toast";
+import type { ProjectEventStreamLike } from "@/hooks/useProjectTasks";
 import {
   createProjectTask,
   deleteProjectTask,
@@ -58,6 +59,7 @@ export interface ProjectTaskSheetProps {
   allTasks: ProjectTask[];
   agents: Agent[];
   members: Member[];
+  stream?: ProjectEventStreamLike;
   canManage: boolean;
   onClose: () => void;
   onSaved: (task: ProjectTask) => void;
@@ -78,6 +80,7 @@ export function ProjectTaskSheet({
   allTasks,
   agents,
   members,
+  stream,
   canManage,
   onClose,
   onSaved,
@@ -454,6 +457,7 @@ export function ProjectTaskSheet({
                     <ProjectTaskRuns
                       config={session.config}
                       topicId={task.topic_id}
+                      stream={stream}
                       agents={agents}
                       members={members}
                       onOpenRun={onOpenRun}

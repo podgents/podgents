@@ -193,7 +193,7 @@ func (s *Service) assembleContext(ctx context.Context, q pgx.Tx, workspaceID, to
 		botCtx.ArchiveTotal = archiveTotal
 		latestArchiveEndSeq = maxEndSeq
 	}
-	botBlock := renderBotPromptSection(execution.AgentID, topicRow.Kind, botCtx)
+	botBlock := renderBotPromptSection(execution.AgentID, topicID, topicRow.Kind, botCtx)
 
 	// Select history newest-to-oldest within dynamicBudget, capping archived bot_home tail to a warm anchor.
 	selected := make([]promptSource, 0, len(history))

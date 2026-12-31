@@ -328,6 +328,7 @@ export function TopicConversationBody({
                   {unanchoredActiveTakeovers.map((tk) => (
                     <TopicTakeoverCardItem
                       key={tk.id}
+                      topic={topic}
                       takeover={tk}
                       currentUserId={currentUserId}
                       canManage={canManage}

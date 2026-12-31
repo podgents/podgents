@@ -405,6 +405,7 @@ export function ProjectDetailPage({ projectId }: { projectId: string }) {
         allTasks={tasks}
         agents={agentsState.data ?? []}
         members={members}
+        stream={stream}
         canManage={canManage && !project.archived_at}
         onClose={() => setTaskSheet((cur) => ({ ...cur, open: false }))}
         onSaved={(saved) => {

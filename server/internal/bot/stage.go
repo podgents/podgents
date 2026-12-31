@@ -179,10 +179,7 @@ func (s *Service) AuthorizeTopicStage(ctx context.Context, workspaceID, topicID,
 	botEnabled := botFound && cfg.Enabled
 
 	isManager := isAgentManager(item, actor)
-	defaultSession := v1.TopicBrowserSessionName(topicID, agentID)
-	if topicKind == "bot_home" || botEnabled {
-		defaultSession = v1.BotBrowserSessionName(agentID)
-	}
+	defaultSession := v1.DefaultTopicBrowserSessionName(topicID, topicKind, agentID, botEnabled)
 	sessionName, trimmedTakeover, err := s.resolveStageSession(ctx, workspaceID, agentID, topicID, defaultSession, requestedSession, takeoverID, botEnabled, isManager)
 	if err != nil {
 		return StageTarget{}, err

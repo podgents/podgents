@@ -450,17 +450,27 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 		t.Helper()
 		runID := str(lease, "run_id")
 		attemptID := str(lease, "attempt_id")
+		sessionReuse := "new"
+		dirReuse := "new"
+		sessionRef := "sess-" + runID
+		if avail, _ := lease["session_available"].(bool); avail {
+			sessionReuse = "resumed"
+			dirReuse = "resumed"
+			if prev := str(lease, "session_ref"); prev != "" {
+				sessionRef = prev
+			}
+		}
 		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+runID+"/started", machineToken, map[string]any{
 			"attempt_id": attemptID, "daemon_instance": daemonInstance,
 			"tool": "claude-code", "tool_version": "1.0.0",
-			"session_reuse": "new", "dir_reuse": "new",
-			"session_ref": "sess-" + runID, "dir_ref": str(lease, "dir_ref"),
+			"session_reuse": sessionReuse, "dir_reuse": dirReuse,
+			"session_ref": sessionRef, "dir_ref": str(lease, "dir_ref"),
 			"started_at": time.Now().UTC().Format(time.RFC3339),
 		}), http.StatusOK, "start sec run "+runID)
 		expectStatus(t, env.req(http.MethodPost, "/api/v1/machines/runs/"+runID+"/result", machineToken, map[string]any{
 			"attempt_id": attemptID, "daemon_instance": daemonInstance,
 			"state": "succeeded", "outcome": "replied", "duration_ms": 50,
-			"session_ref": "sess-" + runID, "dir_ref": str(lease, "dir_ref"),
+			"session_ref": sessionRef, "dir_ref": str(lease, "dir_ref"),
 			"reply": map[string]any{"body_format": "markdown", "body": "ok"},
 		}), http.StatusOK, "finish sec run "+runID)
 	}
@@ -577,6 +587,9 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	if leadWakeLease == nil || str(leadWakeLease, "topic_id") != pubLeadTopicID {
 		t.Fatalf("expected Lead Room (%s) wakeup after task report, got %s", pubLeadTopicID, claimLeadReviewWake.raw)
 	}
+	if avail, _ := leadWakeLease["session_available"].(bool); !avail || str(leadWakeLease, "session_ref") != "sess-"+str(pubLease, "run_id") {
+		t.Fatalf("lead room wakeup must resume its own session independently of task run, got %s", claimLeadReviewWake.raw)
+	}
 	// Lead marking the task done from inside the Lead Room must NOT self-wake again.
 	expectStatus(t, env.req(http.MethodPatch, base+"/projects/"+projectID+"/tasks/"+selfTaskID, str(leadWakeLease, "run_token"), map[string]any{
 		"status": "done",
@@ -678,6 +691,138 @@ func TestProjectLeadSecurityAndConcurrencyGuards(t *testing.T) {
 	if claimAfterClear.body["lease"] != nil {
 		t.Fatalf("unbound lead room must not trigger old Lead, got %s", claimAfterClear.raw)
 	}
+}
+
+// TestProjectBotEnabledSelfDispatchBrowserIsolation verifies that a Bot-enabled agent serving as both
+// Project Lead and Task Assignee receives distinct topic-scoped browser sessions across its Lead Room
+// and Task Execution topic in leases, prompt instructions, default takeover requests, and stage tickets.
+func TestProjectBotEnabledSelfDispatchBrowserIsolation(t *testing.T) {
+	env := newBotTestEnv(t, "podgents_project_bot_browser_iso")
+	env.setNow(time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC))
+	env.runs.SetClock(env.now)
+
+	ownerToken, _ := env.registerUser("pbot-owner@example.dev", "Owner")
+	wsID := str(env.request(http.MethodPost, "/api/v1/workspaces", ownerToken, map[string]any{"name": "Project Bot WS"}).body, "id")
+	base := "/api/v1/workspaces/" + wsID
+
+	machineID, machineToken := env.enrollDualToolMachine(ownerToken, wsID, 4)
+	if _, err := env.pool.Exec(context.Background(), `UPDATE machines SET last_seen_at = $2 WHERE id = $1`, machineID, env.now()); err != nil {
+		t.Fatal(err)
+	}
+	botID := env.createDualSlotAgent(ownerToken, wsID, machineID, "BotLead", "private")
+	env.grantAgentPermissions(ownerToken, wsID, botID, []v1.PermissionPoint{
+		v1.PermTopicMessage, v1.PermProjectRead, v1.PermProjectManage,
+	})
+	expectStatus(t, env.request(http.MethodPost, base+"/agents/"+botID+"/bot/enable", ownerToken, map[string]any{}), http.StatusOK, "enable bot")
+
+	projResp := env.request(http.MethodPost, base+"/projects", ownerToken, map[string]any{
+		"name":          "Aquarium",
+		"key":           "AQ",
+		"lead_agent_id": botID,
+		"dispatch_mode": "autonomous",
+	})
+	expectStatus(t, projResp, http.StatusCreated, "create project with bot lead")
+	projectID := str(projResp.body, "id")
+	leadTopicID := str(projResp.body, "lead_topic_id")
+	leadSession := v1.TopicBrowserSessionName(leadTopicID, botID)
+	sharedBotSession := v1.BotBrowserSessionName(botID)
+
+	// Trigger Lead Room run and verify browser_session, prompt, takeover default, and stage ticket all match leadSession.
+	expectStatus(t, env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/messages", ownerToken, map[string]any{
+		"body_format": "markdown", "body": "Start task 1 in an isolated session.",
+	}), http.StatusOK, "post in lead room")
+	leadLease := leaseOf(t, env.claim(machineToken), "claim bot lead run")
+	if str(leadLease, "browser_session") != leadSession {
+		t.Fatalf("lead browser_session = %q, want %q (not %q)", str(leadLease, "browser_session"), leadSession, sharedBotSession)
+	}
+	leadPrompt := str(leadLease, "dynamic_context")
+	if !strings.Contains(leadPrompt, "agent-browser --session "+leadSession) || !strings.Contains(leadPrompt, "--session "+leadSession) {
+		t.Fatalf("lead prompt must instruct topic-scoped session %q:\n%s", leadSession, leadPrompt)
+	}
+	if strings.Contains(leadPrompt, "agent-browser --session "+sharedBotSession) {
+		t.Fatalf("lead prompt must not instruct shared bot session %q:\n%s", sharedBotSession, leadPrompt)
+	}
+	leadRunToken := str(leadLease, "run_token")
+
+	leadTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", leadRunToken, map[string]any{
+		"reason": "Need login in lead room",
+	})
+	expectStatus(t, leadTakeover, http.StatusCreated, "lead default takeover")
+	if str(leadTakeover.body, "session_name") != leadSession {
+		t.Fatalf("lead takeover session_name = %q, want %q", str(leadTakeover.body, "session_name"), leadSession)
+	}
+	leadTakeoverID := str(leadTakeover.body, "id")
+
+	leadStage := env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": botID})
+	expectStatus(t, leadStage, http.StatusOK, "lead stage ticket")
+	if str(leadStage.body, "session_name") != leadSession {
+		t.Fatalf("lead stage ticket session_name = %q, want %q", str(leadStage.body, "session_name"), leadSession)
+	}
+	leadStageTk := env.request(http.MethodPost, base+"/topics/"+leadTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": leadTakeoverID,
+	})
+	expectStatus(t, leadStageTk, http.StatusOK, "lead stage ticket with takeover")
+	if str(leadStageTk.body, "session_name") != leadSession {
+		t.Fatalf("lead takeover stage ticket session_name = %q, want %q", str(leadStageTk.body, "session_name"), leadSession)
+	}
+
+	// Lead dispatches a self-assigned task and finishes its own turn; task run must get its own taskSession.
+	taskResp := env.request(http.MethodPost, base+"/projects/"+projectID+"/tasks", leadRunToken, map[string]any{
+		"title": "Build renderer", "status": "todo", "assignee_kind": "agent", "assignee_id": botID,
+	})
+	expectStatus(t, taskResp, http.StatusCreated, "create self-assigned task")
+	taskID := str(taskResp.body, "id")
+
+	dispResp := env.request(http.MethodPost, base+"/projects/"+projectID+"/tasks/"+taskID+"/dispatch", leadRunToken, map[string]any{})
+	expectStatus(t, dispResp, http.StatusOK, "self-dispatch task")
+	taskTopicID := str(dispResp.body, "topic_id")
+	taskSession := v1.TopicBrowserSessionName(taskTopicID, botID)
+	if taskTopicID == "" || taskTopicID == leadTopicID || taskSession == leadSession {
+		t.Fatalf("expected distinct task topic/session: lead=%s/%s task=%s/%s", leadTopicID, leadSession, taskTopicID, taskSession)
+	}
+
+	taskLease := leaseOf(t, env.claim(machineToken), "claim bot task run")
+	if str(taskLease, "topic_id") != taskTopicID {
+		t.Fatalf("task lease topic_id = %q, want %q", str(taskLease, "topic_id"), taskTopicID)
+	}
+	if str(taskLease, "browser_session") != taskSession {
+		t.Fatalf("task browser_session = %q, want %q", str(taskLease, "browser_session"), taskSession)
+	}
+	taskPrompt := str(taskLease, "dynamic_context")
+	if !strings.Contains(taskPrompt, "agent-browser --session "+taskSession) || !strings.Contains(taskPrompt, "--session "+taskSession) {
+		t.Fatalf("task prompt must instruct topic-scoped session %q:\n%s", taskSession, taskPrompt)
+	}
+	if strings.Contains(taskPrompt, "agent-browser --session "+sharedBotSession) {
+		t.Fatalf("task prompt must not instruct shared bot session %q:\n%s", sharedBotSession, taskPrompt)
+	}
+	taskRunToken := str(taskLease, "run_token")
+
+	taskTakeover := env.request(http.MethodPost, base+"/agents/"+botID+"/bot/takeovers", taskRunToken, map[string]any{
+		"reason": "Need captcha in task topic",
+	})
+	expectStatus(t, taskTakeover, http.StatusCreated, "task default takeover")
+	if str(taskTakeover.body, "session_name") != taskSession {
+		t.Fatalf("task takeover session_name = %q, want %q", str(taskTakeover.body, "session_name"), taskSession)
+	}
+	taskTakeoverID := str(taskTakeover.body, "id")
+
+	taskStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{"agent_id": botID})
+	expectStatus(t, taskStage, http.StatusOK, "task stage ticket")
+	if str(taskStage.body, "session_name") != taskSession {
+		t.Fatalf("task stage ticket session_name = %q, want %q", str(taskStage.body, "session_name"), taskSession)
+	}
+	taskStageTk := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": taskTakeoverID,
+	})
+	expectStatus(t, taskStageTk, http.StatusOK, "task stage ticket with takeover")
+	if str(taskStageTk.body, "session_name") != taskSession {
+		t.Fatalf("task takeover stage ticket session_name = %q, want %q", str(taskStageTk.body, "session_name"), taskSession)
+	}
+	// Takeovers remain scoped to their originating topic.
+	crossStage := env.request(http.MethodPost, base+"/topics/"+taskTopicID+"/stage/tickets", ownerToken, map[string]any{
+		"agent_id": botID, "takeover_id": leadTakeoverID,
+	})
+	expectStatus(t, crossStage, http.StatusNotFound, "lead takeover must not attach to task topic stage")
 }
 
 func sliceOf(v any) []any {

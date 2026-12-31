@@ -14,14 +14,15 @@ import {
   startBotTakeover,
   type BotTakeover,
 } from "@/lib/bot";
-import type { Message } from "@/lib/conversation";
+import type { Message, Topic } from "@/lib/conversation";
 import type { DesktopLiveStageBridge } from "@/lib/desktop";
 import { useI18n } from "@/lib/i18n";
-import { botBrowserSessionName } from "@/lib/topicStage";
+import { defaultTopicBrowserSessionName } from "@/lib/topicStage";
 import { localizeTopicFailure } from "../topicMutations";
 
 export interface UseTopicTakeoverActionsParams {
   config: ClientConfig;
+  topic: Topic | null;
   messages: Message[];
   conversationActions: ReturnType<typeof useConversation>["actions"];
   topicTakeoversState: ReturnType<typeof useTopicTakeovers>;
@@ -38,6 +39,7 @@ export interface UseTopicTakeoverActionsParams {
 /** Handles Bot takeover screen control, release, completion, skip, and unanchored card tracking. */
 export function useTopicTakeoverActions({
   config,
+  topic,
   messages,
   conversationActions,
   topicTakeoversState,
@@ -85,7 +87,7 @@ export function useTopicTakeoverActions({
   const handleTakeTakeoverScreen = useCallback(
     async (takeover: BotTakeover) => {
       if (!workspaceId) return;
-      const requested = takeover.session_name?.trim() || botBrowserSessionName(takeover.agent_id);
+      const requested = takeover.session_name?.trim() || defaultTopicBrowserSessionName(topic, takeover.agent_id, true);
       const useLocalNative = useNativeFloatingStage && Boolean(desktopBridge) && !isVirtualDesktopStageSession(requested);
       if (useLocalNative && desktopBridge) {
         setTakeoverBusyId(takeover.id);
@@ -109,6 +111,7 @@ export function useTopicTakeoverActions({
     },
     [
       workspaceId,
+      topic,
       useNativeFloatingStage,
       desktopBridge,
       config,

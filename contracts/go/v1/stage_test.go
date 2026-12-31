@@ -18,4 +18,18 @@ func TestBrowserSessionNames(t *testing.T) {
 	if IsHostDesktopStageSession("vdesktop") || IsHostDesktopStageSession("bot-abc") {
 		t.Fatal("expected IsHostDesktopStageSession to reject non-host sessions")
 	}
+	const tid = "394662F9-CA22-4691-A1B1-084C61D5634E"
+	const aid = "849C4CE4-959C-4DD1-A814-2514E6E82485"
+	if got := DefaultTopicBrowserSessionName(tid, "project_lead", aid, true); got != "topic-394662f9-849c4ce4" {
+		t.Fatalf("project_lead DefaultTopicBrowserSessionName = %q, want topic-394662f9-849c4ce4", got)
+	}
+	if got := DefaultTopicBrowserSessionName(tid, "project_task", aid, true); got != "topic-394662f9-849c4ce4" {
+		t.Fatalf("project_task DefaultTopicBrowserSessionName = %q, want topic-394662f9-849c4ce4", got)
+	}
+	if got := DefaultTopicBrowserSessionName(tid, "standard", aid, true); got != "bot-849c4ce4959c" {
+		t.Fatalf("standard bot DefaultTopicBrowserSessionName = %q, want bot-849c4ce4959c", got)
+	}
+	if got := DefaultTopicBrowserSessionName(tid, "bot_home", aid, false); got != "bot-849c4ce4959c" {
+		t.Fatalf("bot_home DefaultTopicBrowserSessionName = %q, want bot-849c4ce4959c", got)
+	}
 }

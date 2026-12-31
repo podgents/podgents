@@ -131,7 +131,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
   });
 
   const takeovers = useTopicTakeoverActions({
-    config, messages: conversation.messages, conversationActions: conversation.actions,
+    config, topic, messages: conversation.messages, conversationActions: conversation.actions,
     topicTakeoversState: stage.topicTakeoversState, activeTakeovers: stage.activeTakeovers,
     stageAgents: stage.stageAgents, useNativeFloatingStage: stage.useNativeFloatingStage,
     desktopBridge: stage.desktopBridge, remoteStage: stage.remoteStage,
@@ -165,7 +165,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
       return (
         <div className="mx-4 my-2 desk:mx-6">
           <TopicTakeoverCardItem
-            takeover={item} currentUserId={currentUserId} canManage={canManage}
+            topic={topic} takeover={item} currentUserId={currentUserId} canManage={canManage}
             canOpenScreen={takeovers.canOpenTakeoverScreen(item)} busy={takeovers.takeoverBusyId === item.id}
             onTakeScreen={takeovers.handleTakeTakeoverScreen} onOpenScreen={takeovers.handleOpenTakeoverScreen}
             onRelease={takeovers.handleReleaseTakeover} onComplete={takeovers.handleCompleteTakeover}
@@ -174,7 +174,7 @@ export function TopicConversationPane(props: TopicConversationPaneProps) {
         </div>
       );
     },
-    [stage.takeoverById, currentUserId, canManage, takeovers],
+    [topic, stage.takeoverById, currentUserId, canManage, takeovers],
   );
 
   const quoteToDraft = useCallback(

@@ -4,13 +4,22 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { ProjectEditorSheet } from "@/components/projects/ProjectEditorSheet";
 import { ProjectTaskSheet } from "@/components/projects/ProjectTaskSheet";
 import { DEFAULT_NAV } from "@/components/shell/nav";
+import { buildDirectory } from "@/components/topics/directory";
+import { filterTopicLocalSessions, resolveStageSessionName } from "@/components/topics/conversation/stageResolvers";
 import type { Agent, Machine, Project, ProjectTask } from "@/lib/catalog";
 import type { Run, Topic } from "@/lib/conversation";
 import type { App } from "@/lib/delivery";
+import type { DesktopLiveStageSessionSummary } from "@/lib/desktop";
 import type { Member } from "@/lib/identity";
+import {
+  botBrowserSessionName,
+  defaultTopicBrowserSessionName,
+  topicBrowserSessionName,
+} from "@/lib/topicStage";
 import { ProjectDetailPage } from "@/pages/ProjectDetailPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { makeAgent, makeMachine, makeTopic, TEST_NOW } from "@/test/fixtures";
+import type { EventEnvelope } from "@contracts/event-envelope";
 
 function sampleRun(overrides: Partial<Run>): Run {
   return {
@@ -119,7 +128,7 @@ vi.mock("@/hooks/useDelivery", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/useControlPlane", () => ({
   useMeta: () => ({ meta: null, loading: false, failure: null }),
-  useEventStream: () => ({ connected: true, lastEvent: null, subscribe: () => () => undefined }),
+  useEventStream: () => ({ connected: true, status: "live", events: [], cursor: 0, lastEvent: null, retry: vi.fn(), subscribe: () => () => undefined }),
 }));
 vi.mock("@/hooks/useProjectDetails", () => ({
   useProjectDetails: () => ({
@@ -613,5 +622,162 @@ describe("Lead Agent project workbench UI", () => {
     const row = await screen.findByRole("button", { name: /WorkerBot 的运行/ });
     fireEvent.click(row);
     expect(onOpenRun).toHaveBeenCalledWith("task-topic-1", "run-task-1");
+  });
+
+  it("refreshes ProjectTaskSheet runs on matching topic run events and manual refresh", async () => {
+    mocks.listTopicRuns
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        sampleRun({
+          id: "run-task-live",
+          topic_id: "task-topic-1",
+          agent_id: "a-worker",
+          state: "running",
+        }),
+      ])
+      .mockResolvedValueOnce([
+        sampleRun({
+          id: "run-task-live",
+          topic_id: "task-topic-1",
+          agent_id: "a-worker",
+          state: "succeeded",
+          result_preview: "Migration verified",
+        }),
+      ]);
+
+    const onOpenRun = vi.fn();
+    const view = renderApp(
+      <ProjectTaskSheet
+        open
+        projectId="p-lead"
+        projectName="Payment Platform"
+        task={SAMPLE_TASKS[0]!}
+        allTasks={SAMPLE_TASKS}
+        agents={mocks.agents}
+        members={mocks.members}
+        stream={{ events: [], cursor: 0 }}
+        canManage
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+        onOpenTopic={vi.fn()}
+        onOpenRun={onOpenRun}
+      />,
+      { locale: "zh-CN", withSession: false },
+    );
+
+    expect(await screen.findByText("还没有执行记录")).toBeTruthy();
+
+    // Machine claims and starts the task run; SSE delivers run.started for task-topic-1.
+    const startedEvent = {
+      sequence: 10,
+      type: "run.started",
+      subject: { topic_id: "task-topic-1", run_id: "run-task-live" },
+    } as unknown as EventEnvelope;
+    view.rerender(
+      <ProjectTaskSheet
+        open
+        projectId="p-lead"
+        projectName="Payment Platform"
+        task={SAMPLE_TASKS[0]!}
+        allTasks={SAMPLE_TASKS}
+        agents={mocks.agents}
+        members={mocks.members}
+        stream={{ events: [startedEvent], cursor: 10 }}
+        canManage
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        onDeleted={vi.fn()}
+        onOpenTopic={vi.fn()}
+        onOpenRun={onOpenRun}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: /WorkerBot 的运行/ })).toBeTruthy();
+
+    // Manual refresh updates the list immediately to the finished run preview.
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("Migration verified")).toBeTruthy();
+  });
+
+  it("isolates browser sessions per project topic even when the Lead and Assignee share a Bot-enabled agent", () => {
+    const botId = "849c4ce4-959c-4dd1-a814-2514e6e82485";
+    const leadTopicId = "394662f9-ca22-4691-a1b1-084c61d5634e";
+    const taskTopicId = "11223344-ca22-4691-a1b1-084c61d5634e";
+    const homeTopicId = "99887766-ca22-4691-a1b1-084c61d5634e";
+
+    const sharedBotSession = botBrowserSessionName(botId);
+    const leadSession = topicBrowserSessionName(leadTopicId, botId);
+    const taskSession = topicBrowserSessionName(taskTopicId, botId);
+
+    const botAgent = makeAgent({
+      id: botId,
+      name: "BotLead",
+      enabled: true,
+      can_use: true,
+      bot: { enabled: true, autonomy_paused: false, state: "working" },
+    });
+    const leadTopic = makeTopic({
+      id: leadTopicId,
+      kind: "project_lead",
+      participants: [{ kind: "agent", id: botId, name: "BotLead", role: "member", is_bot: true }],
+    });
+    const taskTopic = makeTopic({
+      id: taskTopicId,
+      kind: "project_task",
+      participants: [{ kind: "agent", id: botId, name: "BotLead", role: "member", is_bot: true }],
+    });
+    const homeTopic = makeTopic({
+      id: homeTopicId,
+      kind: "bot_home",
+      participants: [{ kind: "agent", id: botId, name: "BotLead", role: "member", is_bot: true }],
+    });
+
+    expect(defaultTopicBrowserSessionName(leadTopic, botId, true)).toBe(leadSession);
+    expect(defaultTopicBrowserSessionName(taskTopic, botId, true)).toBe(taskSession);
+    expect(defaultTopicBrowserSessionName(homeTopic, botId, true)).toBe(sharedBotSession);
+    expect(leadSession).not.toBe(taskSession);
+    expect(leadSession).not.toBe(sharedBotSession);
+
+    const allLocalSessions: DesktopLiveStageSessionSummary[] = [
+      { id: `browser:${sharedBotSession}`, kind: "browser", title: "Home", sessionName: sharedBotSession, topicId: taskTopicId, agentId: botId, active: true, updatedAt: 3 },
+      { id: `browser:${leadSession}`, kind: "browser", title: "Lead", sessionName: leadSession, agentId: botId, active: true, updatedAt: 2 },
+      { id: `browser:${taskSession}`, kind: "browser", title: "Task", sessionName: taskSession, agentId: botId, active: true, updatedAt: 1 },
+    ];
+    const agentById = new Map([[botId, botAgent]]);
+
+    expect(filterTopicLocalSessions(allLocalSessions, leadTopic, leadTopic.participants, agentById).map((s) => s.sessionName)).toEqual([leadSession]);
+    expect(filterTopicLocalSessions(allLocalSessions, taskTopic, taskTopic.participants, agentById).map((s) => s.sessionName)).toEqual([taskSession]);
+    expect(filterTopicLocalSessions(allLocalSessions, homeTopic, homeTopic.participants, agentById).map((s) => s.sessionName)).toEqual([sharedBotSession]);
+
+    const directory = buildDirectory(leadTopic, mocks.members, [botAgent]);
+    const stageAgent = { id: botId, name: "BotLead", active: true, virtualDesktopEnabled: false };
+    expect(resolveStageSessionName({
+      topic: leadTopic,
+      effectiveStageAgent: stageAgent,
+      resolvedStageSurface: "browser",
+      takeoverTarget: null,
+      primaryActiveTakeover: null,
+      selectedAgentRecord: botAgent,
+      directory,
+    })).toBe(leadSession);
+    expect(resolveStageSessionName({
+      topic: taskTopic,
+      effectiveStageAgent: stageAgent,
+      resolvedStageSurface: "browser",
+      takeoverTarget: null,
+      primaryActiveTakeover: null,
+      selectedAgentRecord: botAgent,
+      directory,
+    })).toBe(taskSession);
+    expect(resolveStageSessionName({
+      topic: homeTopic,
+      effectiveStageAgent: stageAgent,
+      resolvedStageSurface: "browser",
+      takeoverTarget: null,
+      primaryActiveTakeover: null,
+      selectedAgentRecord: botAgent,
+      directory,
+    })).toBe(sharedBotSession);
   });
 });

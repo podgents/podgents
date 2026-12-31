@@ -2,9 +2,11 @@ import { memo } from "react";
 
 import { BotTakeoverCard } from "@/components/bot/BotTakeoverCard";
 import type { BotTakeover } from "@/lib/bot";
-import { botBrowserSessionName } from "@/lib/topicStage";
+import type { Topic } from "@/lib/conversation";
+import { defaultTopicBrowserSessionName } from "@/lib/topicStage";
 
 export interface TopicTakeoverCardProps {
+  topic: Pick<Topic, "id" | "kind"> | null;
   takeover: BotTakeover;
   currentUserId: string | null;
   canManage: boolean;
@@ -19,6 +21,7 @@ export interface TopicTakeoverCardProps {
 
 /** Shared BotTakeoverCard wrapper used for both anchored system notes and unanchored tail notices. */
 export const TopicTakeoverCardItem = memo(function TopicTakeoverCardItem({
+  topic,
   takeover,
   currentUserId,
   canManage,
@@ -36,7 +39,7 @@ export const TopicTakeoverCardItem = memo(function TopicTakeoverCardItem({
       currentUserId={currentUserId}
       canManage={canManage}
       canOpenScreen={canOpenScreen}
-      defaultSessionName={botBrowserSessionName(takeover.agent_id)}
+      defaultSessionName={defaultTopicBrowserSessionName(topic, takeover.agent_id, true)}
       busy={busy}
       onTakeScreen={(tk) => void onTakeScreen(tk)}
       onOpenScreen={onOpenScreen}

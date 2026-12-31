@@ -15,6 +15,19 @@ export function topicBrowserSessionName(topicId: string, agentId: string): strin
   const [t, a] = [compact(topicId, 8), compact(agentId, 8)];
   return t && a ? `topic-${t}-${a}` : t ? `topic-${t}` : a ? `agent-${a}` : "default";
 }
+export const isProjectTopicKind = (kind?: string | null): boolean =>
+  kind === "project_lead" || kind === "project_task";
+/** Returns the default browser session name for an agent in a topic, isolating project lead and task topics per topic. */
+export function defaultTopicBrowserSessionName(
+  topic: { id: string; kind?: string | null } | null | undefined,
+  agentId: string,
+  isBot: boolean,
+): string {
+  if (!topic) return isBot ? botBrowserSessionName(agentId) : topicBrowserSessionName("", agentId);
+  if (isProjectTopicKind(topic.kind)) return topicBrowserSessionName(topic.id, agentId);
+  if (topic.kind === "bot_home" || isBot) return botBrowserSessionName(agentId);
+  return topicBrowserSessionName(topic.id, agentId);
+}
 export const readTopicStageDisplayMode = (): StageDisplayMode => (readStorage(TOPIC_STAGE_MODE_STORAGE_KEY) === "window" ? "window" : "embedded");
 export function writeTopicStageDisplayMode(mode: StageDisplayMode): void {
   if (typeof window === "undefined") return;

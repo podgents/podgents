@@ -13,7 +13,12 @@ import { isActiveRun, type Run, type Topic } from "@/lib/conversation";
 import type { DesktopLiveStageSessionSummary } from "@/lib/desktop";
 
 type TopicParticipant = Topic["participants"][number];
-import { botBrowserSessionName, topicBrowserSessionName } from "@/lib/topicStage";
+import {
+  botBrowserSessionName,
+  defaultTopicBrowserSessionName,
+  isProjectTopicKind,
+  topicBrowserSessionName,
+} from "@/lib/topicStage";
 
 /** Resolves the most relevant host machine for a topic agent from active runs, bindings, or pool slots. */
 export function resolveAgentMachine(
@@ -50,11 +55,21 @@ export function filterTopicLocalSessions(
   agentById: Map<string, Agent>,
 ): DesktopLiveStageSessionSummary[] {
   if (!topic) return [];
+  const isolateProjectBrowser = isProjectTopicKind(topic.kind);
   return allSessions.filter((item) => {
+    if (
+      isolateProjectBrowser &&
+      item.kind === "browser" &&
+      item.sessionName &&
+      agentParticipants.some((p) => botBrowserSessionName(p.id) === item.sessionName)
+    ) {
+      return false;
+    }
     if (item.topicId === topic.id) return true;
     if (item.kind === "browser" && item.sessionName) {
       return agentParticipants.some((p) => {
         if (topicBrowserSessionName(topic.id, p.id) === item.sessionName) return true;
+        if (isolateProjectBrowser) return false;
         const isBot = Boolean(p.is_bot || agentById.get(p.id)?.bot?.enabled);
         return isBot && botBrowserSessionName(p.id) === item.sessionName;
       });
@@ -209,5 +224,5 @@ export function resolveStageSessionName(params: {
     return takeoverTarget.sessionName;
   }
   const isBot = Boolean(selectedAgentRecord?.bot?.enabled || directory.get("agent", effectiveStageAgent.id).isBot);
-  return isBot ? botBrowserSessionName(effectiveStageAgent.id) : topicBrowserSessionName(topic.id, effectiveStageAgent.id);
+  return defaultTopicBrowserSessionName(topic, effectiveStageAgent.id, isBot);
 }

@@ -9,6 +9,7 @@ import {
   resolveAgentBrowserRunDir,
   StageWatcher,
 } from "../src/stage-watcher";
+import { matchBrowserRunRecord } from "../src/stage-watcher/provenance";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -571,5 +572,20 @@ describe("StageWatcher", () => {
       fs.rmSync(stageRunsDir, { recursive: true, force: true });
       fs.rmSync(vdesktopDir, { recursive: true, force: true });
     }
+  });
+
+  it("does not attribute a shared bot browser session to a run record bound to a topic-scoped session", () => {
+    const agentId = "849c4ce4-959c-4dd1-a814-2514e6e82485";
+    const taskRecord = {
+      topicId: "11223344-ca22-4691-a1b1-084c61d5634e",
+      topicTitle: "PAY-1",
+      agentId,
+      agentName: "BotLead",
+      browserSession: "topic-11223344-849c4ce4",
+      active: true,
+      updatedAt: 1_700_000_500_000,
+    };
+    expect(matchBrowserRunRecord("bot-849c4ce4959c", [taskRecord])).toBeUndefined();
+    expect(matchBrowserRunRecord("topic-11223344-849c4ce4", [taskRecord])).toEqual(taskRecord);
   });
 });

@@ -11009,7 +11009,7 @@ components:
         id: { type: string }
         workspace_id: { type: string }
         parent_topic_id: { type: string }
-        kind: { type: string, enum: [standard, bot_home] }
+        kind: { type: string, enum: [standard, bot_home, project_lead, project_task] }
         title: { type: string }
         visibility: { type: string, enum: [public, private] }
         status: { type: string, enum: [todo, in_progress, awaiting_feedback, done, cancelled] }
